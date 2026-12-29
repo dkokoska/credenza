@@ -352,6 +352,12 @@ body[data-credenza-theme]:not([data-credenza-theme="midnight"]) {
 [data-credenza-theme]:not([data-credenza-theme="midnight"]) .bg-\[\#0b1120\],
 [data-credenza-theme]:not([data-credenza-theme="midnight"]) [class^="bg-[#0b1120]/"],
 [data-credenza-theme]:not([data-credenza-theme="midnight"]) [class*=" bg-[#0b1120]/"],
+[data-credenza-theme]:not([data-credenza-theme="midnight"]) .bg-\[\#060a14\],
+[data-credenza-theme]:not([data-credenza-theme="midnight"]) [class^="bg-[#060a14]/"],
+[data-credenza-theme]:not([data-credenza-theme="midnight"]) [class*=" bg-[#060a14]/"],
+[data-credenza-theme]:not([data-credenza-theme="midnight"]) .bg-\[\#050912\],
+[data-credenza-theme]:not([data-credenza-theme="midnight"]) [class^="bg-[#050912]/"],
+[data-credenza-theme]:not([data-credenza-theme="midnight"]) [class*=" bg-[#050912]/"],
 [data-credenza-theme]:not([data-credenza-theme="midnight"]) .bg-\[\#070b14\],
 [data-credenza-theme]:not([data-credenza-theme="midnight"]) .bg-\[\#080d1a\],
 [data-credenza-theme]:not([data-credenza-theme="midnight"]) .bg-\[\#0a0f1c\],
@@ -361,6 +367,11 @@ body[data-credenza-theme]:not([data-credenza-theme="midnight"]) {
 
 [data-credenza-theme]:not([data-credenza-theme="midnight"]) .bg-\[\#0d1424\],
 [data-credenza-theme]:not([data-credenza-theme="midnight"]) .bg-\[\#090f1d\],
+[data-credenza-theme]:not([data-credenza-theme="midnight"]) .bg-\[\#09101d\],
+[data-credenza-theme]:not([data-credenza-theme="midnight"]) .bg-\[\#070d1a\],
+[data-credenza-theme]:not([data-credenza-theme="midnight"]) .bg-\[\#070d1c\],
+[data-credenza-theme]:not([data-credenza-theme="midnight"]) .bg-\[\#081020\],
+[data-credenza-theme]:not([data-credenza-theme="midnight"]) .bg-\[\#0b1220\],
 [data-credenza-theme]:not([data-credenza-theme="midnight"]) .bg-\[\#0f172a\],
 [data-credenza-theme]:not([data-credenza-theme="midnight"]) .bg-\[\#111827\],
 [data-credenza-theme]:not([data-credenza-theme="midnight"]) .bg-slate-900,
@@ -373,7 +384,17 @@ body[data-credenza-theme]:not([data-credenza-theme="midnight"]) {
 [data-credenza-theme]:not([data-credenza-theme="midnight"]) [class^="bg-[#0d1424]/"],
 [data-credenza-theme]:not([data-credenza-theme="midnight"]) [class*=" bg-[#0d1424]/"],
 [data-credenza-theme]:not([data-credenza-theme="midnight"]) [class^="bg-[#090f1d]/"],
-[data-credenza-theme]:not([data-credenza-theme="midnight"]) [class*=" bg-[#090f1d]/"] {
+[data-credenza-theme]:not([data-credenza-theme="midnight"]) [class*=" bg-[#090f1d]/"],
+[data-credenza-theme]:not([data-credenza-theme="midnight"]) [class^="bg-[#09101d]/"],
+[data-credenza-theme]:not([data-credenza-theme="midnight"]) [class*=" bg-[#09101d]/"],
+[data-credenza-theme]:not([data-credenza-theme="midnight"]) [class^="bg-[#070d1a]/"],
+[data-credenza-theme]:not([data-credenza-theme="midnight"]) [class*=" bg-[#070d1a]/"],
+[data-credenza-theme]:not([data-credenza-theme="midnight"]) [class^="bg-[#070d1c]/"],
+[data-credenza-theme]:not([data-credenza-theme="midnight"]) [class*=" bg-[#070d1c]/"],
+[data-credenza-theme]:not([data-credenza-theme="midnight"]) [class^="bg-[#081020]/"],
+[data-credenza-theme]:not([data-credenza-theme="midnight"]) [class*=" bg-[#081020]/"],
+[data-credenza-theme]:not([data-credenza-theme="midnight"]) [class^="bg-[#0b1220]/"],
+[data-credenza-theme]:not([data-credenza-theme="midnight"]) [class*=" bg-[#0b1220]/"] {
   background-color: var(--cz-surface-soft) !important;
 }
 
@@ -502,4 +523,29 @@ html[data-credenza-theme] .metis-glass-surface[data-metis-glass="on"] .bg-\[\#0c
 .no-scrollbar {
   -ms-overflow-style: none;
   scrollbar-width: none;
+}
+
+.app-drag-region {
+  -webkit-app-region: drag;
+  app-region: drag;
+}
+
+.app-no-drag {
+  -webkit-app-region: no-drag;
+  app-region: no-drag;
+}
+
+.app-titlebar-safe-top {
+  padding-top: max(0.75rem, env(titlebar-area-height, 0px));
+}
+
+.app-wco-drag-strip {
+  display: none;
+}
+
+@media (display-mode: window-controls-overlay) {
+  .app-wco-drag-strip {
+    display: flex;
+    height: env(titlebar-area-height, 32px);
+  }
 }

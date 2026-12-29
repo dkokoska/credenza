@@ -294,3 +294,50 @@ def test_mood_select_pushes_ui_command(monkeypatch):
     _, cmds = metis_router.get_ui_commands_since(seq_before)
     assert any(c.get("type") == "mood_changed" and c.get("mood") == "war_room" for c in cmds)
     conn.close()
+
+
+def test_lively_prioritizes_nudges_and_rotates_youtube_with_movers(monkeypatch):
+    conn = _make_conn()
+    monkeypatch.setattr(metis_mood, "is_alpha_unlocked_in_context", lambda: False)
+
+    # Add a 2nd fresh YouTube video and a fresh sitroom_odds_shock nudge
+    conn.execute(
+        "INSERT INTO youtube_analyses VALUES ('vid2', 'Second Video', 'Chan Two', 'Bullish', 'Summary 2', '2026-12-28T20:00:00+00:00')"
+    )
+    conn.execute(
+        "INSERT INTO youtube_analyses VALUES ('vid3', 'Third Video', 'Chan Three', 'Neutral', 'Summary 3', '2026-12-28T21:00:00+00:00')"
+    )
+    conn.execute(
+        "INSERT INTO metis_nudges (category, severity, title, body, action_hash, read, dismissed, dedup_key, created_at) "
+        "VALUES ('sitroom_odds_shock', 'high', 'Odds Shock (+20 pts): Test Market', 'Details', '#/sitroom/desk', 0, 0, 'shock:1', '2026-12-28T21:05:00+00:00')"
+    )
+    conn.commit()
+
+    # 1. High-signal unread nudge takes priority over YouTube
+    d1 = metis_mood.evaluate_mood_heartbeat(conn, force=True, mood_override="lively")
+    assert d1["dropped"] is True
+    assert d1["drop"]["kind"] == "sitroom_odds_shock"
+
+    # 2. Next drop picks YouTube, then rotates to NVDA stock mover instead of back-to-back YouTube
+    d2 = metis_mood.evaluate_mood_heartbeat(conn, force=True, mood_override="lively")
+    assert d2["dropped"] is True
+    assert d2["drop"]["kind"] == "youtube"
+
+    d3 = metis_mood.evaluate_mood_heartbeat(conn, force=True, mood_override="lively")
+    assert d3["dropped"] is True
+    assert d3["drop"]["kind"] == "stock_move"
+    assert "NVDA" in d3["drop"]["headline"]
+
+    # 3. After 2 consecutive YouTube drops with no movers/nudges left, force=False skips a 3rd YouTube spam
+    conn.execute("DELETE FROM stocks WHERE symbol = 'NVDA'")
+    conn.execute("DELETE FROM metis_mood_drops")
+    conn.execute(
+        "INSERT INTO metis_mood_drops (mood, kind, headline, spoken_text, dedup_key, action_hash, debate_hash, chime_kind, speak_allowed, created_at) "
+        "VALUES ('lively', 'youtube', 'YT 1', 'YT 1', 'yt:old1', '', '', 'mood_lively', 1, '2026-12-28T10:00:00+00:00'), "
+        "       ('lively', 'youtube', 'YT 2', 'YT 2', 'yt:old2', '', '', 'mood_lively', 1, '2026-12-28T10:20:00+00:00')"
+    )
+    conn.execute("UPDATE metis_nudges SET dismissed = 1")
+    conn.commit()
+    d_skip = metis_mood.evaluate_mood_heartbeat(conn, force=False, mood_override="lively")
+    assert d_skip["dropped"] is False
+    conn.close()

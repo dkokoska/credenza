@@ -1328,6 +1328,46 @@ function buildPtBuilderContext(st: AlphaDemoState, symbol: string): PtBuilderCon
     mos_discount_pct: 5,
     haircut_note: seed.cycle_risk === "Elevated" ? "Cycle normalization buffer" : "",
     thesis_note: seed.summary,
+    valuation_mode: "dcf_evidence",
+    dcf_inputs: {
+      accounting_lens: "operating_owner_dcf",
+      metric_label: "EPS",
+      metric0: seed.ntm_eps,
+      g0_pct: Math.round((stock.eps_growth_fwd ?? 0.14) * 1000) / 10,
+      g_term_pct: 3.0,
+      decay: 0.74,
+      hurdle_pct: 9.2,
+      oe_conv: 0.88,
+      exit_reinv_keep: 0.80,
+      disabled_evidence_ids: [],
+      evidence_items: [
+        {
+          id: "filing_brief",
+          source: "10-Q Brief",
+          sentiment: "positive",
+          delta_usd: Math.round(seed.price * 0.04 * 100) / 100,
+          lever_summary: "g +1.5pp · fade +0.05 · r -25bps",
+          detail: "Backlog acceleration and expanding recurring gross margin in latest 10-Q.",
+          age_days: 18,
+          decay: 1.0,
+        },
+        {
+          id: "call_brief",
+          source: "Earnings Call",
+          sentiment: "positive",
+          delta_usd: Math.round(seed.price * 0.025 * 100) / 100,
+          lever_summary: "g +1.2pp · fade +0.02 · r -20bps",
+          detail: "Management raised full-year operating margin and FCF conversion guidance.",
+          age_days: 22,
+          decay: 1.0,
+        },
+      ],
+    },
+    sotp_segments: [
+      { id: "seg_1", name: "Core Business", metric_type: "revenue", value_b: 58, multiple: 4.5, enabled: true, note: "72% starter split" },
+      { id: "seg_2", name: "Growth / Cloud Segment", metric_type: "revenue", value_b: 22, multiple: 9.5, enabled: true, note: "28% starter split" },
+    ],
+    shares_out_m: 1500,
     fcf_per_share: seed.fcf_ps,
     fcf_source: "NTM",
     ntm_eps: seed.ntm_eps,
@@ -1394,8 +1434,51 @@ function buildPtBuilderContext(st: AlphaDemoState, symbol: string): PtBuilderCon
       peer_median_pcf: rawGroup.median_pcf,
       discount_rate: 9.2,
       confidence: "High",
-      weighting_regime: "Growth-Led",
-      methodology_summary: "Blended NTM FCF, Forward P/E, EV/EBITDA, and Street consensus anchors.",
+      weighting_regime: "Operating DCF",
+      accounting_lens: "operating_owner_dcf",
+      moat_score: 84,
+      pure_quant_target: Math.round(algoPt * 0.92 * 100) / 100,
+      evidence_delta_usd: Math.round((algoPt - algoPt * 0.92) * 100) / 100,
+      evidence_delta_pct: 0.087,
+      evidence_adjustments: [
+        {
+          id: "filing_brief",
+          source: "10-Q Brief",
+          sentiment: "positive",
+          delta_usd: Math.round((algoPt * 0.055) * 100) / 100,
+          lever_summary: "g +1.5pp · fade +0.05 · r -25bps",
+          detail: "Backlog acceleration and expanding recurring gross margin in latest 10-Q.",
+          age_days: 18,
+          decay: 1.0,
+        },
+        {
+          id: "call_brief",
+          source: "Earnings Call",
+          sentiment: "positive",
+          delta_usd: Math.round((algoPt - algoPt * 0.92 - algoPt * 0.055) * 100) / 100,
+          lever_summary: "g +1.2pp · fade +0.02 · r -20bps",
+          detail: "Management raised full-year operating margin and FCF conversion guidance.",
+          age_days: 22,
+          decay: 1.0,
+        },
+      ],
+      reverse_dcf: {
+        implied_5y_growth_pct: 12.4,
+        implied_exit_multiple: 21.8,
+        assumed_exit_multiple: 18.5,
+        consensus_5y_growth_pct: 14.0,
+        metric_label: "EPS",
+        exit_unit: "x",
+        market_bar_label: "Underpriced Bar",
+        summary: "Market prices in +12.4%/yr 5Y EPS growth (18.5x exit), or 21.8x exit at +14.0%/yr consensus.",
+      },
+      cross_checks: {
+        peer_implied_pt: Math.round(seed.street_pt * 0.96 * 100) / 100,
+        peer_median_pe: rawGroup.median_pe,
+        peer_group_scope: "Industry",
+        wall_street_target: seed.street_pt,
+      },
+      methodology_summary: "Operating DCF 10Y Economic DCF (moat 84, 9.2% hurdle) + cached 10-Q & call evidence adjustments.",
       anchors: [],
     },
     algo_haircut_pct: defaultInputs.cyclical_haircut_pct,
@@ -3611,6 +3694,43 @@ export function handleStocksDemoRequest(req: DemoParsedRequest): unknown | undef
       dividend_events: [],
     } as CatalystsResponse;
   }
+  const synthMatch = path.match(/^\/api\/stocks\/pt-builder\/([^/]+)\/synthesize-evidence$/);
+  if (synthMatch) {
+    const sym = decodeURIComponent(synthMatch[1]).toUpperCase();
+    const ctx = buildPtBuilderContext(st, sym);
+    if (method === "DELETE") {
+      return { symbol: sym, cleared: true, price_target: ctx.algo_pt };
+    }
+    return {
+      symbol: sym,
+      cached: false,
+      synthesis: {
+        symbol: sym,
+        g0_delta_pct: 1.8,
+        decay_delta: 0.04,
+        hurdle_delta_bps: -25,
+        margin_delta_pct: 1.5,
+        summary: `Demo AI synthesis combines 10-Q backlog acceleration and constructive call commentary for ${sym}.`,
+      },
+      price_target: ctx.algo_pt,
+    };
+  }
+
+  const sotpMatch = path.match(/^\/api\/stocks\/pt-builder\/([^/]+)\/draft-sotp$/);
+  if (sotpMatch && method === "POST") {
+    const sym = decodeURIComponent(sotpMatch[1]).toUpperCase();
+    return {
+      symbol: sym,
+      source: "ai_10q",
+      shares_out_m: 1500,
+      segments: [
+        { id: "seg_1", name: "Core Operating Business", metric_type: "revenue", value_b: 60, multiple: 4.2, enabled: true, note: "" },
+        { id: "seg_2", name: "High-Margin Platform / Cloud", metric_type: "revenue", value_b: 24, multiple: 10.5, enabled: true, note: "" },
+      ],
+      rationale: `Demo 10-Q segment draft for ${sym}.`,
+    };
+  }
+
   const durMatch = path.match(/^\/api\/stocks\/([^/]+)\/durability$/);
   if (durMatch) {
     const sym = decodeURIComponent(durMatch[1]).toUpperCase();
@@ -3723,6 +3843,65 @@ export function handleStocksDemoRequest(req: DemoParsedRequest): unknown | undef
       company_profile: { company_name: stock.name, description: stock.top_reasons[0], sector: stock.sector, industry: stock.industry, website: "https://example.com", headquarters: "United States", exchange: "NASDAQ", officers: [], gross_margin: 0.62, operating_margin: 0.35, roe: 0.32 },
     };
     return detail;
+  }
+
+  if (path === "/api/markets/alexandria/budget" && method === "GET") {
+    return {
+      configured: false,
+      usage_date_et: todayIsoDate(),
+      daily_used: 0,
+      daily_cap: 100,
+      daily_remaining: 100,
+      call_count: 0,
+      team_remaining_credits: null,
+      team_plan_credits: null,
+    };
+  }
+
+  if (path === "/api/markets/fedwatch" && method === "GET") {
+    return {
+      ok: true,
+      cached: true,
+      stale: false,
+      credits_cost: 0,
+      fedwatch: null,
+      budget: {
+        configured: false,
+        usage_date_et: todayIsoDate(),
+        daily_used: 0,
+        daily_cap: 100,
+        daily_remaining: 100,
+        call_count: 0,
+      },
+    };
+  }
+
+  if (path === "/api/markets/fx-ecb" && method === "GET") {
+    return {
+      ok: true,
+      cached: true,
+      stale: false,
+      fx: null,
+    };
+  }
+
+  const altDataMatch = path.match(/^\/api\/stocks\/([^/]+)\/alt-data(?:\/fetch)?$/);
+  if (altDataMatch && (method === "GET" || method === "POST")) {
+    return {
+      symbol: decodeURIComponent(altDataMatch[1]).toUpperCase(),
+      congress: null,
+      institutions: null,
+      targets: null,
+      benzinga_wiims: null,
+      budget: {
+        configured: false,
+        usage_date_et: todayIsoDate(),
+        daily_used: 0,
+        daily_cap: 100,
+        daily_remaining: 100,
+        call_count: 0,
+      },
+    };
   }
 
   if (path === "/api/portfolio/xray" && method === "GET") {

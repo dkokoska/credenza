@@ -397,7 +397,7 @@ def send_verdict_to_telegram(
     if watch:
         lines.extend(["", f"<b>Watchpoint:</b> {watch}"])
 
-    res = send_telegram_push(conn, "\n".join(lines).strip(), silent=False, parse_mode="HTML")
+    res = send_telegram_push(conn, "\n".join(lines).strip(), silent=False, parse_mode="HTML", preformatted_html=True)
     if res.get("ok") and debate_id is not None:
         init_metis_debate_schema(conn)
         conn.execute(
@@ -483,74 +483,84 @@ def get_debate_launchers(conn: sqlite3.Connection) -> Dict[str, Any]:
     stocks: List[Dict[str, Any]] = []
     theaters: List[Dict[str, Any]] = []
 
-    if not is_briefcase_standalone() and _safe_table_exists(conn, "stocks"):
-        seen_syms = set()
-        # Only pull personal holdings when Alpha is explicitly unlocked
-        if alpha_unlocked and _safe_table_exists(conn, "portfolio_holdings"):
-            try:
-                rows = conn.execute(
-                    """
-                    SELECT h.symbol, s.name, s.price, s.change_pct, s.composite_score, s.signal_tier
-                    FROM portfolio_holdings h
-                    LEFT JOIN stocks s ON UPPER(s.symbol) = UPPER(h.symbol)
-                    WHERE h.shares > 0
-                    ORDER BY COALESCE(h.shares * COALESCE(s.price, h.avg_cost, 0), 0) DESC
-                    LIMIT 6
-                    """
-                ).fetchall()
-                for r in rows:
-                    sym = str(r["symbol"] or "").upper().strip()
-                    if not sym or sym in seen_syms:
-                        continue
-                    seen_syms.add(sym)
-                    stocks.append(
-                        {
-                            "symbol": sym,
-                            "name": str(r["name"] or sym)[:48],
-                            "price": round(float(r["price"]), 2) if r["price"] is not None else None,
-                            "change_pct": round(float(r["change_pct"]), 2) if r["change_pct"] is not None else None,
-                            "composite_score": round(float(r["composite_score"]), 1) if r["composite_score"] is not None else None,
-                            "signal_tier": str(r["signal_tier"] or ""),
-                            "is_holding": True,
-                        }
-                    )
-            except Exception as exc:
-                logger.debug("Debate launchers holdings lookup skipped: %s", exc)
+    if not is_briefcase_standalone():
+        from ..apps.stocks.db import alpha_conn_for
 
-        # Fill remaining slots up to 8 with public watchlist/top-scored stocks (no personal data)
-        if len(stocks) < 8:
-            try:
-                limit = 8 - len(stocks) + len(seen_syms)
-                rows = conn.execute(
-                    """
-                    SELECT symbol, name, price, change_pct, composite_score, signal_tier
-                    FROM stocks
-                    WHERE COALESCE(is_benchmark, 0) = 0 AND price IS NOT NULL
-                    ORDER BY COALESCE(in_watchlist, 0) DESC, COALESCE(composite_score, 0) DESC, symbol ASC
-                    LIMIT ?
-                    """,
-                    (limit,),
-                ).fetchall()
-                for r in rows:
-                    sym = str(r["symbol"] or "").upper().strip()
-                    if not sym or sym in seen_syms:
-                        continue
-                    seen_syms.add(sym)
-                    stocks.append(
-                        {
-                            "symbol": sym,
-                            "name": str(r["name"] or sym)[:48],
-                            "price": round(float(r["price"]), 2) if r["price"] is not None else None,
-                            "change_pct": round(float(r["change_pct"]), 2) if r["change_pct"] is not None else None,
-                            "composite_score": round(float(r["composite_score"]), 1) if r["composite_score"] is not None else None,
-                            "signal_tier": str(r["signal_tier"] or ""),
-                            "is_holding": False,
-                        }
-                    )
-                    if len(stocks) >= 8:
-                        break
-            except Exception as exc:
-                logger.debug("Debate launchers watchlist lookup skipped: %s", exc)
+        def _chg_pts(v: Any) -> Optional[float]:
+            if v is None:
+                return None
+            fv = float(v)
+            return round(fv * 100.0 if abs(fv) <= 0.50 else fv, 2)
+
+        seen_syms = set()
+        with alpha_conn_for(conn) as aconn:
+            if _safe_table_exists(aconn, "stocks"):
+                # Only pull personal holdings when Alpha is explicitly unlocked
+                if alpha_unlocked and _safe_table_exists(aconn, "portfolio_holdings"):
+                    try:
+                        rows = aconn.execute(
+                            """
+                            SELECT h.symbol, s.name, s.price, s.change_pct, s.composite_score, s.signal_tier
+                            FROM portfolio_holdings h
+                            LEFT JOIN stocks s ON UPPER(s.symbol) = UPPER(h.symbol)
+                            WHERE h.shares > 0
+                            ORDER BY COALESCE(h.shares * COALESCE(s.price, h.avg_cost, 0), 0) DESC
+                            LIMIT 6
+                            """
+                        ).fetchall()
+                        for r in rows:
+                            sym = str(r["symbol"] or "").upper().strip()
+                            if not sym or sym in seen_syms:
+                                continue
+                            seen_syms.add(sym)
+                            stocks.append(
+                                {
+                                    "symbol": sym,
+                                    "name": str(r["name"] or sym)[:48],
+                                    "price": round(float(r["price"]), 2) if r["price"] is not None else None,
+                                    "change_pct": _chg_pts(r["change_pct"]),
+                                    "composite_score": round(float(r["composite_score"]), 1) if r["composite_score"] is not None else None,
+                                    "signal_tier": str(r["signal_tier"] or ""),
+                                    "is_holding": True,
+                                }
+                            )
+                    except Exception as exc:
+                        logger.debug("Debate launchers holdings lookup skipped: %s", exc)
+
+                # Fill remaining slots up to 8 with public watchlist/top-scored stocks (no personal data)
+                if len(stocks) < 8:
+                    try:
+                        limit = 8 - len(stocks) + len(seen_syms)
+                        rows = aconn.execute(
+                            """
+                            SELECT symbol, name, price, change_pct, composite_score, signal_tier
+                            FROM stocks
+                            WHERE COALESCE(is_benchmark, 0) = 0 AND price IS NOT NULL
+                            ORDER BY COALESCE(in_watchlist, 0) DESC, COALESCE(composite_score, 0) DESC, symbol ASC
+                            LIMIT ?
+                            """,
+                            (limit,),
+                        ).fetchall()
+                        for r in rows:
+                            sym = str(r["symbol"] or "").upper().strip()
+                            if not sym or sym in seen_syms:
+                                continue
+                            seen_syms.add(sym)
+                            stocks.append(
+                                {
+                                    "symbol": sym,
+                                    "name": str(r["name"] or sym)[:48],
+                                    "price": round(float(r["price"]), 2) if r["price"] is not None else None,
+                                    "change_pct": _chg_pts(r["change_pct"]),
+                                    "composite_score": round(float(r["composite_score"]), 1) if r["composite_score"] is not None else None,
+                                    "signal_tier": str(r["signal_tier"] or ""),
+                                    "is_holding": False,
+                                }
+                            )
+                            if len(stocks) >= 8:
+                                break
+                    except Exception as exc:
+                        logger.debug("Debate launchers watchlist lookup skipped: %s", exc)
 
     if not is_alpha_standalone() and _safe_table_exists(conn, "sitroom_sitrep_cache"):
         try:
@@ -641,62 +651,66 @@ def gather_debate_context(
             m_sym = re.search(r"\b([A-Z]{1,5})\b", topic or "")
             if m_sym:
                 sym = m_sym.group(1)
-        if sym and _safe_table_exists(conn, "stocks"):
-            row = conn.execute("SELECT * FROM stocks WHERE UPPER(symbol) = ? LIMIT 1", (sym,)).fetchone()
-            if row:
-                d = dict(row)
-                lines = [
-                    f"Stock: {d.get('symbol')} ({d.get('name') or sym}) | Sector: {d.get('sector') or 'N/A'} | Industry: {d.get('industry') or 'N/A'}",
-                    f"Price: {d.get('price')} | Day Chg%: {d.get('change_pct')} | 3M Perf%: {d.get('perf_3m')} | 52W Range: {d.get('week52_low')} - {d.get('week52_high')}",
-                    f"Market Cap: {d.get('market_cap')} | Fwd P/E: {d.get('pe_fwd')} | Fwd PEG: {d.get('peg_fwd')} | P/CF: {d.get('price_to_cf')} | Fwd EPS Growth: {d.get('eps_growth_fwd')}",
-                    f"Scores: Composite={d.get('composite_score')} ({d.get('signal_tier')}), Val={d.get('valuation_score')}, Growth={d.get('growth_score')}, Health={d.get('health_score')}, Tech={d.get('technical_score')}, Durability={d.get('durability_score')}",
-                    f"Risk/Balance: Beta={d.get('beta_24m')} | Debt/FCF={d.get('debt_to_fcf')} | LT Debt/Cap={d.get('lt_debt_to_cap')} | Short Interest={d.get('short_interest')} | RSI-14={d.get('rsi_14')}",
-                    f"Model Targets: Bear={d.get('model_bear_target')} | Base={d.get('model_base_target')} | Bull={d.get('model_bull_target')} | R/R={d.get('model_asymmetry_rr')} | Cycle Risk={d.get('cycle_risk_level')}",
-                    f"Dividend: Yield TTM={d.get('yield_ttm')} | Fwd Yield={d.get('yield_fwd')} | Payout={d.get('payout_ratio')} | Next Earnings={d.get('next_earnings_date')}",
-                ]
-                chunks.append("\n".join(lines))
-                sources.append(f"Alpha Screener ({sym})")
+        if sym and not is_briefcase_standalone():
+            from ..apps.stocks.db import alpha_conn_for
 
-            if _safe_table_exists(conn, "stock_company_profiles"):
-                pr = conn.execute(
-                    "SELECT profile_json FROM stock_company_profiles WHERE UPPER(symbol) = ? LIMIT 1",
-                    (sym,),
-                ).fetchone()
-                if pr and pr["profile_json"]:
-                    try:
-                        pobj = json.loads(pr["profile_json"])
-                        summary = str(pobj.get("description") or pobj.get("business_summary") or pobj.get("summary") or "")[:900]
-                        if summary:
-                            chunks.append(f"Company Profile: {summary}")
-                            sources.append(f"Company Profile ({sym})")
-                    except Exception:
-                        pass
+            with alpha_conn_for(conn) as aconn:
+                if _safe_table_exists(aconn, "stocks"):
+                    row = aconn.execute("SELECT * FROM stocks WHERE UPPER(symbol) = ? LIMIT 1", (sym,)).fetchone()
+                    if row:
+                        d = dict(row)
+                        lines = [
+                            f"Stock: {d.get('symbol')} ({d.get('name') or sym}) | Sector: {d.get('sector') or 'N/A'} | Industry: {d.get('industry') or 'N/A'}",
+                            f"Price: {d.get('price')} | Day Chg%: {d.get('change_pct')} | 3M Perf%: {d.get('perf_3m')} | 52W Range: {d.get('week52_low')} - {d.get('week52_high')}",
+                            f"Market Cap: {d.get('market_cap')} | Fwd P/E: {d.get('pe_fwd')} | Fwd PEG: {d.get('peg_fwd')} | P/CF: {d.get('price_to_cf')} | Fwd EPS Growth: {d.get('eps_growth_fwd')}",
+                            f"Scores: Composite={d.get('composite_score')} ({d.get('signal_tier')}), Val={d.get('valuation_score')}, Growth={d.get('growth_score')}, Health={d.get('health_score')}, Tech={d.get('technical_score')}, Durability={d.get('durability_score')}",
+                            f"Risk/Balance: Beta={d.get('beta_24m')} | Debt/FCF={d.get('debt_to_fcf')} | LT Debt/Cap={d.get('lt_debt_to_cap')} | Short Interest={d.get('short_interest')} | RSI-14={d.get('rsi_14')}",
+                            f"Model Targets: Bear={d.get('model_bear_target')} | Base={d.get('model_base_target')} | Bull={d.get('model_bull_target')} | R/R={d.get('model_asymmetry_rr')} | Cycle Risk={d.get('cycle_risk_level')}",
+                            f"Dividend: Yield TTM={d.get('yield_ttm')} | Fwd Yield={d.get('yield_fwd')} | Payout={d.get('payout_ratio')} | Next Earnings={d.get('next_earnings_date')}",
+                        ]
+                        chunks.append("\n".join(lines))
+                        sources.append(f"Alpha Screener ({sym})")
 
-            # Personal holding/prebuy data ONLY when Alpha is unlocked
-            if alpha_unlocked:
-                if _safe_table_exists(conn, "portfolio_holdings"):
-                    hr = conn.execute(
-                        "SELECT shares, avg_cost, stop_loss, price_target, target_weight_pct, sleeve, notes FROM portfolio_holdings WHERE UPPER(symbol) = ? LIMIT 1",
-                        (sym,),
-                    ).fetchone()
-                    if hr and (hr["shares"] or 0) > 0:
-                        chunks.append(
-                            f"David's Position (Alpha unlocked): shares={hr['shares']}, avg_cost={hr['avg_cost']}, "
-                            f"target={hr['price_target']}, stop_loss={hr['stop_loss']}, target_wt%={hr['target_weight_pct']}, "
-                            f"sleeve={hr['sleeve'] or 'core'}, thesis_notes={str(hr['notes'] or '')[:350]}"
-                        )
-                        sources.append(f"Alpha Position ({sym})")
-                if _safe_table_exists(conn, "prebuy_items"):
-                    pb = conn.execute(
-                        "SELECT stage, target_entry, stop_loss, price_target, notes FROM prebuy_items WHERE UPPER(symbol) = ? LIMIT 1",
-                        (sym,),
-                    ).fetchone()
-                    if pb:
-                        chunks.append(
-                            f"Pre-Buy Queue (Alpha unlocked): stage={pb['stage']}, target_entry={pb['target_entry']}, "
-                            f"stop_loss={pb['stop_loss']}, target={pb['price_target']}, notes={str(pb['notes'] or '')[:250]}"
-                        )
-                        sources.append(f"Pre-Buy ({sym})")
+                    if _safe_table_exists(aconn, "stock_company_profiles"):
+                        pr = aconn.execute(
+                            "SELECT profile_json FROM stock_company_profiles WHERE UPPER(symbol) = ? LIMIT 1",
+                            (sym,),
+                        ).fetchone()
+                        if pr and pr["profile_json"]:
+                            try:
+                                pobj = json.loads(pr["profile_json"])
+                                summary = str(pobj.get("description") or pobj.get("business_summary") or pobj.get("summary") or "")[:900]
+                                if summary:
+                                    chunks.append(f"Company Profile: {summary}")
+                                    sources.append(f"Company Profile ({sym})")
+                            except Exception:
+                                pass
+
+                    # Personal holding/prebuy data ONLY when Alpha is unlocked
+                    if alpha_unlocked:
+                        if _safe_table_exists(aconn, "portfolio_holdings"):
+                            hr = aconn.execute(
+                                "SELECT shares, avg_cost, stop_loss, price_target, target_weight_pct, sleeve, notes FROM portfolio_holdings WHERE UPPER(symbol) = ? LIMIT 1",
+                                (sym,),
+                            ).fetchone()
+                            if hr and (hr["shares"] or 0) > 0:
+                                chunks.append(
+                                    f"David's Position (Alpha unlocked): shares={hr['shares']}, avg_cost={hr['avg_cost']}, "
+                                    f"target={hr['price_target']}, stop_loss={hr['stop_loss']}, target_wt%={hr['target_weight_pct']}, "
+                                    f"sleeve={hr['sleeve'] or 'core'}, thesis_notes={str(hr['notes'] or '')[:350]}"
+                                )
+                                sources.append(f"Alpha Position ({sym})")
+                        if _safe_table_exists(aconn, "prebuy_items"):
+                            pb = aconn.execute(
+                                "SELECT stage, target_entry, stop_loss, price_target, notes FROM prebuy_items WHERE UPPER(symbol) = ? LIMIT 1",
+                                (sym,),
+                            ).fetchone()
+                            if pb:
+                                chunks.append(
+                                    f"Pre-Buy Queue (Alpha unlocked): stage={pb['stage']}, target_entry={pb['target_entry']}, "
+                                    f"stop_loss={pb['stop_loss']}, target={pb['price_target']}, notes={str(pb['notes'] or '')[:250]}"
+                                )
+                                sources.append(f"Pre-Buy ({sym})")
 
     elif m == "briefcase":
         th_key = (theater or "").strip()

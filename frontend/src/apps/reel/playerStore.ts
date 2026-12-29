@@ -1,6 +1,15 @@
 import { useSyncExternalStore } from "react";
 import type { ReelQueueItem, ReelSponsorSegment, ReelVideoItem } from "./types";
 
+interface DocumentPictureInPictureApi {
+  requestWindow: (options?: { width?: number; height?: number }) => Promise<Window>;
+  window?: Window | null;
+}
+
+export function supportsDocumentPiP(): boolean {
+  return typeof window !== "undefined" && "documentPictureInPicture" in window;
+}
+
 export interface ReelContextVideo {
   video_id: string;
   title: string;
@@ -22,6 +31,8 @@ export interface ReelInboxSnapshot {
   items: ReelVideoItem[];
   total: number;
   scrollY: number;
+  page?: number;
+  pageSize?: number;
 }
 
 export const REEL_POPOUT_CHANNEL = "credenza-reel-popout";
@@ -71,6 +82,28 @@ export interface ReelPlayerState {
   popoutVideoId: string | null;
   inlineOverride: boolean;
   theaterSlotEl: HTMLDivElement | null;
+}
+
+export const VOLUME_SLIDER_MAX = 45;
+
+/**
+ * Piecewise-tapered slider mapping so 0–20% volume spans 44% of the track in 1% steps.
+ * - 0..20  -> 0..20%   (1% step)
+ * - 21..30 -> 22..40%  (2% step)
+ * - 31..45 -> 44..100% (4% step)
+ */
+export function volumeSliderToPct(pos: number): number {
+  const p = Math.max(0, Math.min(VOLUME_SLIDER_MAX, Math.round(pos)));
+  if (p <= 20) return p;
+  if (p <= 30) return 20 + (p - 20) * 2;
+  return 40 + (p - 30) * 4;
+}
+
+export function volumePctToSlider(vol: number): number {
+  const v = Math.max(0, Math.min(100, Math.round(vol)));
+  if (v <= 20) return v;
+  if (v <= 40) return Math.round(20 + (v - 20) / 2);
+  return Math.round(30 + (v - 40) / 4);
 }
 
 const BRIGHTNESS_KEY = "reel_brightness";
@@ -333,9 +366,22 @@ export const reelPlayerStore = {
     emit();
   },
 
+  nudgeVolume: (delta: number): void => {
+    reelPlayerStore.setVolume((state.muted ? 0 : state.volume) + delta);
+  },
+
   toggleMute: (): void => {
     const next = !state.muted;
-    state = { ...state, muted: next };
+    const nextVol = !next && state.volume === 0 ? 5 : state.volume;
+    if (!next && state.volume === 0) {
+      try {
+        window.localStorage.setItem(VOLUME_KEY, String(nextVol));
+      } catch {
+        // ignore
+      }
+      imperativeHandle?.setVolume?.(nextVol);
+    }
+    state = { ...state, muted: next, volume: nextVol };
     imperativeHandle?.setMuted?.(next);
     emit();
   },
@@ -435,6 +481,70 @@ export const reelPlayerStore = {
       channelTitle: state.channelTitle,
       startSeconds: cur,
     });
+  },
+
+  openDocumentPiP: async (): Promise<boolean> => {
+    if (!state.videoId || !supportsDocumentPiP()) return false;
+    const dpip = (window as unknown as { documentPictureInPicture?: DocumentPictureInPictureApi })
+      .documentPictureInPicture;
+    if (!dpip) return false;
+
+    const cur = Math.max(0, Math.floor(imperativeHandle?.getCurrentTime() ?? state.startSeconds ?? 0));
+    const { width, height } = readPopoutSize();
+    const vid = state.videoId;
+    const videoTitle = state.title;
+
+    if (popoutWinRef && !popoutWinRef.closed) {
+      try {
+        popoutWinRef.close();
+      } catch {
+        // ignore
+      }
+      popoutWinRef = null;
+    }
+    imperativeHandle?.pause();
+
+    try {
+      const pipWin = await dpip.requestWindow({ width, height });
+      pipWin.document.title = videoTitle ? `${videoTitle} — Reel` : "Reel Player";
+      pipWin.document.documentElement.style.cssText =
+        "margin:0;padding:0;width:100%;height:100%;overflow:hidden;background:#020617;";
+      pipWin.document.body.style.cssText =
+        "margin:0;padding:0;width:100%;height:100%;overflow:hidden;background:#020617;";
+
+      const iframe = pipWin.document.createElement("iframe");
+      iframe.src = `${window.location.origin}${window.location.pathname}#/reel/watch/${encodeURIComponent(vid)}?popout=1&pip=1&t=${cur}`;
+      iframe.allow = "autoplay; fullscreen; picture-in-picture; encrypted-media";
+      iframe.allowFullscreen = true;
+      iframe.style.cssText =
+        "width:100vw;height:100vh;border:0;display:block;background:#020617;";
+      pipWin.document.body.appendChild(iframe);
+
+      pipWin.addEventListener("pagehide", () => {
+        try {
+          if (pipWin.outerWidth > 200 && pipWin.outerHeight > 120) {
+            window.localStorage.setItem(
+              POPOUT_SIZE_KEY,
+              JSON.stringify({ width: pipWin.outerWidth, height: pipWin.outerHeight })
+            );
+          }
+        } catch {
+          // ignore
+        }
+        if (popoutWinRef === pipWin) {
+          popoutWinRef = null;
+          state = { ...state, popoutAlive: false, popoutVideoId: null };
+          emit();
+        }
+      });
+
+      popoutWinRef = pipWin;
+      state = { ...state, popoutAlive: true, popoutVideoId: vid, inlineOverride: false };
+      emit();
+      return true;
+    } catch {
+      return false;
+    }
   },
 
   focusPopout: (): void => {

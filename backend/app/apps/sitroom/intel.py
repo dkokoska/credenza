@@ -43,11 +43,13 @@ MAX_ITEMS_PER_FEED = 20
 MAX_ARTICLE_AGE_DAYS = 14
 _HEADERS = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"}
 
+from ...core.cache_utils import BoundedTTLCache
+
 _INTEL_LOCK = threading.Lock()
 _REFRESH_LOCK = threading.Lock()
 _SNAPSHOT_DB_LOCK = threading.Lock()
-_GDELT_GEO_CACHE: Dict[Tuple[str, str], Tuple[datetime, List[Dict[str, Any]], bool]] = {}
-_GDELT_TIMELINE_CACHE: Dict[Tuple[str, str], Tuple[datetime, List[Dict[str, Any]], bool]] = {}
+_GDELT_GEO_CACHE: BoundedTTLCache[Tuple[str, str], Tuple[datetime, List[Dict[str, Any]], bool]] = BoundedTTLCache(maxsize=256)
+_GDELT_TIMELINE_CACHE: BoundedTTLCache[Tuple[str, str], Tuple[datetime, List[Dict[str, Any]], bool]] = BoundedTTLCache(maxsize=256)
 _GDELT_COOLDOWN_UNTIL: Optional[datetime] = None
 _RSS_CACHE: Dict[str, Any] = {
     "sig": None,

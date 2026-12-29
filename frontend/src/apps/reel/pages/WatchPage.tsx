@@ -8,6 +8,7 @@ import {
   ListPlus,
   Maximize2,
   MessageSquare,
+  PictureInPicture2,
   Play,
   Search,
   SkipBack,
@@ -19,11 +20,21 @@ import {
   Tv,
   UserCheck,
   UserPlus,
+  Volume2,
+  VolumeX,
   X,
 } from "lucide-react";
 import { FolderTabShell } from "../../../core/components/FolderTabBar";
 import { reelApi } from "../api";
-import { reelPlayerStore, useReelPlayerState } from "../playerStore";
+import { SendToAppMenu, type ReelSendResult } from "../components/SendToAppMenu";
+import {
+  reelPlayerStore,
+  supportsDocumentPiP,
+  useReelPlayerState,
+  VOLUME_SLIDER_MAX,
+  volumePctToSlider,
+  volumeSliderToPct,
+} from "../playerStore";
 import {
   formatDuration,
   formatRelativeDate,
@@ -51,6 +62,8 @@ interface Props {
   onSendToTv: (videoId: string) => void;
   onOpenChannel: (channelId: string, channelTitle: string) => void;
   onNavigateHash: (hash: string) => void;
+  onSentToApp?: (result: ReelSendResult) => void;
+  onSendToAppError?: (err: string) => void;
 }
 
 type RailTab = "queue" | "transcript" | "brief" | "comments";
@@ -66,6 +79,8 @@ export const WatchPage: React.FC<Props> = ({
   onSendToTv,
   onOpenChannel,
   onNavigateHash,
+  onSentToApp,
+  onSendToAppError,
 }) => {
   const ps = useReelPlayerState();
   const slotRef = useRef<HTMLDivElement | null>(null);
@@ -363,8 +378,43 @@ export const WatchPage: React.FC<Props> = ({
           </div>
         ) : (
           <>
+            {/* Low-Range Tapered Volume Slider */}
+            <div
+              className="ml-auto flex items-center gap-2 px-2.5 py-1 rounded-lg bg-slate-900/90 border border-slate-800"
+              onWheel={(e) => {
+                e.preventDefault();
+                reelPlayerStore.nudgeVolume(e.deltaY < 0 ? 1 : -1);
+              }}
+              title="Expanded low-volume taper (0–20% in 1% steps). Scroll wheel nudges ±1%."
+            >
+              <button
+                type="button"
+                onClick={() => reelPlayerStore.toggleMute()}
+                title={ps.muted || ps.volume === 0 ? "Unmute" : "Mute"}
+                aria-label={ps.muted || ps.volume === 0 ? "Unmute" : "Mute"}
+                className="inline-flex items-center gap-1 text-[11px] font-mono tabular-nums text-cyan-300 hover:text-cyan-200 min-w-[44px]"
+              >
+                {ps.muted || ps.volume === 0 ? (
+                  <VolumeX className="w-3.5 h-3.5 text-rose-400" />
+                ) : (
+                  <Volume2 className="w-3.5 h-3.5" />
+                )}
+                <span>{ps.muted ? 0 : ps.volume}%</span>
+              </button>
+              <input
+                type="range"
+                min={0}
+                max={VOLUME_SLIDER_MAX}
+                step={1}
+                value={ps.muted ? 0 : volumePctToSlider(ps.volume)}
+                onChange={(e) => reelPlayerStore.setVolume(volumeSliderToPct(Number(e.target.value)))}
+                aria-label="Volume"
+                className="w-24 accent-cyan-400 cursor-pointer"
+              />
+            </div>
+
             {/* Pure Brightness Slider */}
-            <div className="ml-auto flex items-center gap-2 px-2.5 py-1 rounded-lg bg-slate-900/90 border border-slate-800">
+            <div className="flex items-center gap-2 px-2.5 py-1 rounded-lg bg-slate-900/90 border border-slate-800">
               <button
                 type="button"
                 onClick={() => reelPlayerStore.setBrightness(100)}
@@ -385,6 +435,18 @@ export const WatchPage: React.FC<Props> = ({
                 className="w-24 accent-amber-400 cursor-pointer"
               />
             </div>
+
+            {supportsDocumentPiP() && (
+              <button
+                type="button"
+                onClick={() => void reelPlayerStore.openDocumentPiP()}
+                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-rose-500/15 hover:bg-rose-500/25 border border-rose-500/40 text-rose-200 font-semibold transition"
+                title="Float always-on-top with no URL bar (Document Picture-in-Picture)"
+              >
+                <PictureInPicture2 className="w-3.5 h-3.5" />
+                Float
+              </button>
+            )}
 
             <button
               type="button"
@@ -587,6 +649,25 @@ export const WatchPage: React.FC<Props> = ({
                     Send to TV
                   </button>
                 )}
+
+                <SendToAppMenu
+                  variant="button"
+                  align="right"
+                  video={{
+                    videoId,
+                    title: detail?.title || ps.title || videoId,
+                    channelId: detail?.channel_id || ps.channelId,
+                    channelTitle: detail?.channel_title || ps.channelTitle,
+                    thumbnailUrl: detail?.thumbnail_url,
+                    publishedAt: detail?.published_at,
+                    folderName: detail?.folder_name,
+                    credenzaApps: detail?.credenza_apps,
+                    briefSummary: brief?.summary,
+                    briefTakeaways: brief?.takeaways,
+                  }}
+                  onSent={onSentToApp}
+                  onError={onSendToAppError}
+                />
 
                 <a
                   href={`https://www.youtube.com/watch?v=${videoId}`}
@@ -796,19 +877,39 @@ export const WatchPage: React.FC<Props> = ({
 
             {railTab === "brief" && (
               <div className="space-y-3">
-                <div className="flex items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="text-[11px] text-slate-400">
                     {brief ? `Cached · ${brief.model_used || "AI"}` : "On-demand summary (uses local LLM / Gemini)"}
                   </div>
-                  <button
-                    type="button"
-                    onClick={() => void handleGenerateBrief(Boolean(brief))}
-                    disabled={briefLoading}
-                    className="px-2.5 py-1 rounded-lg bg-rose-500 hover:bg-rose-400 disabled:opacity-50 text-slate-950 text-[11px] font-bold inline-flex items-center gap-1 transition"
-                  >
-                    <Sparkles className="w-3 h-3" />
-                    {briefLoading ? "Summarizing…" : brief ? "Regenerate" : "Summarize"}
-                  </button>
+                  <div className="flex items-center gap-1.5">
+                    <SendToAppMenu
+                      variant="button"
+                      align="right"
+                      video={{
+                        videoId,
+                        title: detail?.title || ps.title || videoId,
+                        channelId: detail?.channel_id || ps.channelId,
+                        channelTitle: detail?.channel_title || ps.channelTitle,
+                        thumbnailUrl: detail?.thumbnail_url,
+                        publishedAt: detail?.published_at,
+                        folderName: detail?.folder_name,
+                        credenzaApps: detail?.credenza_apps,
+                        briefSummary: brief?.summary,
+                        briefTakeaways: brief?.takeaways,
+                      }}
+                      onSent={onSentToApp}
+                      onError={onSendToAppError}
+                    />
+                    <button
+                      type="button"
+                      onClick={() => void handleGenerateBrief(Boolean(brief))}
+                      disabled={briefLoading}
+                      className="px-2.5 py-1 rounded-lg bg-rose-500 hover:bg-rose-400 disabled:opacity-50 text-slate-950 text-[11px] font-bold inline-flex items-center gap-1 transition"
+                    >
+                      <Sparkles className="w-3 h-3" />
+                      {briefLoading ? "Summarizing…" : brief ? "Regenerate" : "Summarize"}
+                    </button>
+                  </div>
                 </div>
 
                 {briefError && (

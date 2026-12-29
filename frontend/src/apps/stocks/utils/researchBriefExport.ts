@@ -217,23 +217,110 @@ export function buildTargetLockMarkdown(
   preview: PtBuilderOutput
 ): string {
   const stamp = new Date().toISOString().slice(0, 10);
+  const mode = inputs.valuation_mode || "multiples";
+  const modeLabel =
+    mode === "dcf_evidence"
+      ? "DCF + Evidence"
+      : mode === "sotp"
+      ? "Sum-of-the-Parts (SOTP)"
+      : "Multiples Workbench";
   const lines: string[] = [
     `# Target Lock Brief — ${ctx.symbol}`,
-    `*Alpha Valuation Model · Generated ${stamp}*`,
+    `*Alpha Valuation Model (${modeLabel}) · Generated ${stamp}*`,
     "",
     "| Valuation Band | Price Target | Upside / Downside |",
     "| --- | --- | --- |",
     `| Bear PT | ${fmtUsd(preview.bear_pt)} | ${fmtPct(preview.downside_to_bear_pct, true)} |`,
     `| **Base PT** | **${fmtUsd(preview.final_base_pt)}** | **${fmtPct(preview.upside_to_base_pct, true)}** |`,
     `| Bull PT | ${fmtUsd(preview.bull_pt)} | ${fmtPct(preview.upside_to_bull_pct, true)} |`,
+  ];
+
+  if (mode === "dcf_evidence" && inputs.dcf_inputs) {
+    const d = inputs.dcf_inputs;
+    const disabled = new Set(d.disabled_evidence_ids || []);
+    const activeEv = (d.evidence_items || []).filter((e) => !disabled.has(e.id));
+    lines.push(
+      "",
+      "## 10Y Economic DCF Dials",
+      "",
+      "| Parameter | Value |",
+      "| --- | --- |",
+      `| Accounting Lens | ${d.accounting_lens.replace(/_/g, " ")} |`,
+      `| Starting ${d.metric_label} | ${fmtUsd(d.metric0)} |`,
+      `| Growth g0 | ${d.g0_pct.toFixed(1)}% |`,
+      `| Terminal g | ${d.g_term_pct.toFixed(2)}% |`,
+      `| Fade Persistence | ${d.decay.toFixed(2)} |`,
+      `| Hurdle Rate r | ${d.hurdle_pct.toFixed(2)}% |`,
+      `| Owner Cash Conversion | ${d.oe_conv.toFixed(2)} |`,
+      `| Pure Quant DCF | ${fmtUsd(preview.dcf_pure_quant_pt)} |`,
+      `| Net Evidence Adjustment | ${preview.dcf_evidence_delta_usd != null ? `${preview.dcf_evidence_delta_usd >= 0 ? "+" : ""}${fmtUsd(preview.dcf_evidence_delta_usd)}` : "—"} |`
+    );
+    if (activeEv.length > 0) {
+      lines.push("", "### Active Evidence Adjustments");
+      for (const ev of activeEv) {
+        const sign = ev.delta_usd >= 0 ? "+" : "";
+        lines.push(`- **${ev.source}** (${sign}${fmtUsd(ev.delta_usd)} · ${ev.lever_summary}): ${ev.detail}`);
+      }
+    }
+    if (preview.reverse_dcf) {
+      lines.push(
+        "",
+        `- **5Y Reverse DCF:** ${preview.reverse_dcf.market_bar_label} — ${preview.reverse_dcf.summary}`
+      );
+    }
+  } else if (mode === "sotp" && inputs.sotp_segments?.length) {
+    const activeSegs = inputs.sotp_segments.filter((s) => s.enabled);
+    lines.push(
+      "",
+      "## Sum-of-the-Parts Breakdown",
+      "",
+      "| Segment | Metric | Annual ($B) | Multiple | Implied EV ($B) |",
+      "| --- | --- | --- | --- | --- |"
+    );
+    for (const seg of activeSegs) {
+      const evB = seg.value_b * seg.multiple;
+      lines.push(
+        `| ${seg.name} | ${seg.metric_type.toUpperCase()} | $${seg.value_b.toFixed(2)}B | ${seg.multiple.toFixed(1)}x | $${evB.toFixed(1)}B |`
+      );
+    }
+    lines.push(
+      "",
+      `- **Total EV:** ${preview.sotp_total_ev_b != null ? `$${preview.sotp_total_ev_b.toFixed(1)}B` : "—"}`,
+      `- **Net Debt / Share:** ${fmtUsd(inputs.net_debt_per_share)}`,
+      `- **Diluted Shares:** ${inputs.shares_out_m != null ? `${inputs.shares_out_m.toFixed(2)}M` : "—"}`,
+      `- **Implied Equity Value:** ${preview.sotp_equity_b != null ? `$${preview.sotp_equity_b.toFixed(2)}B` : "—"}`
+    );
+  } else if (mode === "multiples") {
+    const activeMethods = (preview.methods || []).filter((m) => m.available);
+    if (activeMethods.length > 0) {
+      lines.push(
+        "",
+        "## Active Valuation Lenses",
+        "",
+        "| Lens | Eff. Weight | Implied PT | Formula |",
+        "| --- | --- | --- | --- |"
+      );
+      for (const m of activeMethods) {
+        lines.push(
+          `| ${m.label} | ${m.effective_weight_pct.toFixed(0)}% | ${fmtUsd(m.implied_price)} | ${m.formula_text} |`
+        );
+      }
+    }
+  }
+
+  lines.push(
     "",
     "## Key Inputs & Risk Controls",
-    `- **Current Price:** ${fmtUsd(ctx.current_price)}`,
-    `- **Peer Group:** ${inputs.override_group || ctx.raw_peer_group?.label || ctx.raw_peer_group?.key || "—"}`,
+    `- **Current Price:** ${fmtUsd(ctx.current_price)}`
+  );
+  if (mode === "multiples") {
+    lines.push(`- **Peer Group:** ${inputs.override_group || ctx.raw_peer_group?.label || ctx.raw_peer_group?.key || "—"}`);
+  }
+  lines.push(
     `- **Asymmetry R/R:** ${preview.asymmetry_rr != null ? preview.asymmetry_rr.toFixed(2) : "—"}x`,
     `- **Cyclical Haircut:** ${(inputs.cyclical_haircut_pct ?? 0).toFixed(1)}%`,
-    `- **Margin of Safety Discount:** ${(inputs.mos_discount_pct ?? 0).toFixed(1)}%`,
-  ];
+    `- **Margin of Safety Discount:** ${(inputs.mos_discount_pct ?? 0).toFixed(1)}%`
+  );
 
   if (inputs.subtract_sbc_from_fcf && inputs.sbc_per_share != null && inputs.sbc_per_share > 0) {
     lines.push(`- **Owner Earnings Adjustment:** FCF − SBC (-${fmtUsd(inputs.sbc_per_share)}/sh)`);

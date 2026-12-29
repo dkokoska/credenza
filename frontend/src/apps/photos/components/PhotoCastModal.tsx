@@ -12,6 +12,7 @@ import {
   Tv,
   X,
 } from "lucide-react";
+import { SafeSvg } from "../../../core/components/SafeSvg";
 import { photosApi } from "../api";
 import type {
   CastFilterPreset,
@@ -731,9 +732,9 @@ export const PhotoCastModal: React.FC<Props> = ({
           {qrResult && (
             <div className="rounded-xl border border-amber-500/40 bg-slate-950 p-4 flex flex-col sm:flex-row items-center gap-4">
               {qrResult.qr_svg && (
-                <div
+                <SafeSvg
+                  svg={qrResult.qr_svg}
                   className="w-28 h-28 rounded-lg overflow-hidden shrink-0 bg-slate-900 p-1"
-                  dangerouslySetInnerHTML={{ __html: qrResult.qr_svg }}
                 />
               )}
               <div className="space-y-1.5 min-w-0 flex-1">

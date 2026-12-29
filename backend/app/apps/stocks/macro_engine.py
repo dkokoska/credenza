@@ -2312,21 +2312,40 @@ _MACRO_REFRESH_LOCK = threading.Lock()
 
 def get_macro_horizon(conn: sqlite3.Connection, force_refresh: bool = False) -> Dict[str, Any]:
     """Return 4h-cached Macro Horizon telemetry & regime synthesis, refreshing concurrently when stale."""
+    def _attach_live_overlays(snap: Dict[str, Any]) -> Dict[str, Any]:
+        try:
+            from .alexandria_intel import get_cme_fedwatch
+
+            fw_res = get_cme_fedwatch(force=False)
+            if fw_res.get("fedwatch") is not None:
+                snap["fedwatch"] = fw_res["fedwatch"]
+        except Exception:
+            pass
+        try:
+            from .frankfurter_fx import get_ecb_fx_snapshot
+
+            fx_res = get_ecb_fx_snapshot(force=False)
+            if fx_res.get("fx") is not None:
+                snap["fx_ecb"] = fx_res["fx"]
+        except Exception:
+            pass
+        return snap
+
     if not force_refresh:
         cached = get_cached_macro_horizon(conn)
         if _is_cache_fresh(cached):
-            return cached  # type: ignore[return-value]
+            return _attach_live_overlays(cached)  # type: ignore[arg-type]
 
     with _MACRO_REFRESH_LOCK:
         if not force_refresh:
             cached2 = get_cached_macro_horizon(conn)
             if _is_cache_fresh(cached2):
-                return cached2  # type: ignore[return-value]
+                return _attach_live_overlays(cached2)  # type: ignore[arg-type]
         raw = _collect_all_macro_sources(conn)
         snapshot = _synthesize_macro_horizon(conn, raw)
         _save_macro_snapshot(conn, snapshot)
         snapshot["history"] = _load_macro_history(conn)
-        return snapshot
+        return _attach_live_overlays(snapshot)
 
 
 # ---------------------------------------------------------------------------

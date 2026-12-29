@@ -2,10 +2,14 @@ import type { MetisAmbientMood, MetisMoodDrop } from "./types";
 
 const LEADER_KEY = "credenza_metis_ambient_leader_v1";
 const SPOKEN_KEY = "credenza_metis_ambient_spoken_ids_v1";
+const NUDGE_LEADER_KEY = "credenza_metis_nudge_leader_v1";
+const SPOKEN_NUDGE_KEY = "credenza_metis_spoken_nudge_ids_v1";
 const CHANNEL_NAME = "credenza-metis-ambient";
 const LEASE_TTL_MS = 12_000;
+const NUDGE_LEASE_TTL_MS = 18_000;
 
 export type AmbientSurface = "companion" | "totem" | "studio";
+export type NudgeSpeakerSurface = "companion" | "totem" | "studio" | "widget";
 
 interface LeaderLease {
   tabId: string;
@@ -14,10 +18,24 @@ interface LeaderLease {
   expiresAt: number;
 }
 
+interface NudgeLeaderLease {
+  tabId: string;
+  surface: NudgeSpeakerSurface;
+  priority: number;
+  expiresAt: number;
+}
+
 const SURFACE_PRIORITY: Record<AmbientSurface, number> = {
   companion: 2,
   totem: 1.5,
   studio: 1,
+};
+
+const NUDGE_SURFACE_PRIORITY: Record<NudgeSpeakerSurface, number> = {
+  companion: 3,
+  totem: 2,
+  studio: 1.5,
+  widget: 1,
 };
 
 let sharedChannel: BroadcastChannel | null = null;
@@ -103,6 +121,80 @@ export function markSpokenDropId(id: number): void {
   const next = Array.from(new Set([...readSpokenIds(), id])).slice(-60);
   try {
     window.localStorage.setItem(SPOKEN_KEY, JSON.stringify(next));
+  } catch {
+    // ignore
+  }
+}
+
+function readNudgeLease(): NudgeLeaderLease | null {
+  try {
+    const raw = window.localStorage.getItem(NUDGE_LEADER_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as NudgeLeaderLease;
+    if (!parsed || typeof parsed.tabId !== "string" || typeof parsed.expiresAt !== "number") {
+      return null;
+    }
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
+function writeNudgeLease(lease: NudgeLeaderLease): void {
+  try {
+    window.localStorage.setItem(NUDGE_LEADER_KEY, JSON.stringify(lease));
+  } catch {
+    // ignore storage errors
+  }
+}
+
+/**
+ * Claim single-speaker desk-alert (nudge) leadership across browser tabs.
+ * Priority: companion (3) > totem (2) > studio (1.5) > widget (1).
+ */
+export function claimNudgeLeader(surface: NudgeSpeakerSurface, tabId: string): boolean {
+  const now = Date.now();
+  const myPrio = NUDGE_SURFACE_PRIORITY[surface] ?? 0;
+  const cur = readNudgeLease();
+  if (!cur || cur.expiresAt <= now || cur.tabId === tabId || myPrio > cur.priority) {
+    writeNudgeLease({ tabId, surface, priority: myPrio, expiresAt: now + NUDGE_LEASE_TTL_MS });
+    return true;
+  }
+  return false;
+}
+
+export function releaseNudgeLeader(tabId: string): void {
+  const cur = readNudgeLease();
+  if (cur && cur.tabId === tabId) {
+    try {
+      window.localStorage.removeItem(NUDGE_LEADER_KEY);
+    } catch {
+      // ignore
+    }
+  }
+}
+
+function readSpokenNudgeIds(): number[] {
+  try {
+    const raw = window.localStorage.getItem(SPOKEN_NUDGE_KEY);
+    if (!raw) return [];
+    const arr = JSON.parse(raw);
+    return Array.isArray(arr) ? arr.filter((x): x is number => typeof x === "number") : [];
+  } catch {
+    return [];
+  }
+}
+
+export function hasSpokenNudgeId(id: number): boolean {
+  return readSpokenNudgeIds().includes(id);
+}
+
+export function markSpokenNudgeIds(ids: number[]): void {
+  const valid = ids.filter((x): x is number => typeof x === "number");
+  if (valid.length === 0) return;
+  const next = Array.from(new Set([...readSpokenNudgeIds(), ...valid])).slice(-80);
+  try {
+    window.localStorage.setItem(SPOKEN_NUDGE_KEY, JSON.stringify(next));
   } catch {
     // ignore
   }

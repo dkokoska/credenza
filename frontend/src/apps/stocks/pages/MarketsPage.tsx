@@ -21,6 +21,7 @@ import {
   YAxis,
 } from "recharts";
 import { api } from "../api";
+import { EcbFxRatesCard } from "../components/EcbFxRatesCard";
 import { CandlestickChart } from "../components/CandlestickChart";
 import { MarketHeatmap } from "../components/MarketHeatmap";
 import { PerformanceStrip } from "../components/PerformanceStrip";
@@ -222,7 +223,7 @@ const AssetTableCard: React.FC<{
         <table className="w-full text-xs">
           <thead>
             <tr className="border-b border-slate-800/80 text-[10px] font-semibold uppercase tracking-wider text-slate-400">
-              <th className="py-2.5 px-4 text-left">
+              <th className="py-2.5 px-4 text-left sticky left-0 z-10 bg-[#0d1424] border-r border-slate-800/60">
                 <button onClick={() => toggleSort("name")} className="inline-flex items-center gap-1 hover:text-slate-200">
                   Asset <SortIcon col="name" />
                 </button>
@@ -266,7 +267,7 @@ const AssetTableCard: React.FC<{
                   className="hover:bg-slate-800/45 cursor-pointer transition"
                   title={`Open interactive chart for ${item.name}`}
                 >
-                  <td className="py-2.5 px-4">
+                  <td className="py-2.5 px-4 sticky left-0 z-10 bg-[#0d1424] border-r border-slate-800/60">
                     <div className="flex items-center gap-1.5">
                       <span className="font-semibold text-slate-100">{item.name}</span>
                       {isLeader && (
@@ -1045,6 +1046,11 @@ export const MarketsPage: React.FC<MarketsProps> = ({
                   setSelectedAsset(item);
                 }}
               />
+            )}
+            {activeRegion === "fx_rates" && (
+              <div className="lg:col-span-2">
+                <EcbFxRatesCard />
+              </div>
             )}
             {(activeRegion === "all" || activeRegion === "europe") && (
               <AssetTableCard

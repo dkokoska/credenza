@@ -2,6 +2,8 @@ import React, { useCallback, useEffect, useRef, useState } from "react";
 import {
   FileText,
   ListVideo,
+  Maximize2,
+  Minimize2,
   RefreshCw,
   SkipForward,
   Sparkles,
@@ -16,6 +18,9 @@ import {
   REEL_POPOUT_CHANNEL,
   reelPlayerStore,
   useReelPlayerState,
+  VOLUME_SLIDER_MAX,
+  volumePctToSlider,
+  volumeSliderToPct,
   type ReelPopoutMessage,
 } from "../playerStore";
 import {
@@ -511,7 +516,22 @@ export const ReelPopoutPlayer: React.FC<{ videoId: string; startSeconds?: number
   const [sponsorEnabled, setSponsorEnabled] = useState(true);
   const [sponsorSegments, setSponsorSegments] = useState<ReelSponsorSegment[]>([]);
   const [skipToast, setSkipToast] = useState<{ label: string; fromSec: number } | null>(null);
+  const [isFullscreen, setIsFullscreen] = useState(false);
   const demoMode = IS_DEMO_MODE;
+
+  useEffect(() => {
+    const onFsChange = () => setIsFullscreen(Boolean(document.fullscreenElement));
+    document.addEventListener("fullscreenchange", onFsChange);
+    return () => document.removeEventListener("fullscreenchange", onFsChange);
+  }, []);
+
+  const toggleFullscreen = useCallback(() => {
+    if (document.fullscreenElement) {
+      void document.exitFullscreen().catch(() => undefined);
+    } else {
+      void document.documentElement.requestFullscreen().catch(() => undefined);
+    }
+  }, []);
 
   const activeVideoIdRef = useRef(activeVideoId);
   activeVideoIdRef.current = activeVideoId;
@@ -976,6 +996,9 @@ export const ReelPopoutPlayer: React.FC<{ videoId: string; startSeconds?: number
 
   return (
     <div className="h-screen w-screen bg-black flex flex-col overflow-hidden">
+      <div className="app-wco-drag-strip shrink-0 w-full bg-[#060a14] border-b border-slate-800/70 app-drag-region items-center px-3 text-[10.5px] font-semibold text-slate-400 truncate">
+        {title || "Reel Player"}
+      </div>
       <div
         className="flex-1 min-h-0 relative"
         style={{ filter: ps.brightness !== 100 ? `brightness(${ps.brightness}%)` : undefined }}
@@ -1243,11 +1266,18 @@ export const ReelPopoutPlayer: React.FC<{ videoId: string; startSeconds?: number
           </button>
         </div>
 
-        <div className="flex items-center gap-1.5 shrink-0">
+        <div
+          className="flex items-center gap-1.5 shrink-0"
+          onWheel={(e) => {
+            e.preventDefault();
+            reelPlayerStore.nudgeVolume(e.deltaY < 0 ? 1 : -1);
+          }}
+          title="Expanded low-volume taper (0–20% in 1% steps). Scroll wheel nudges ±1%."
+        >
           <button
             type="button"
             onClick={() => reelPlayerStore.toggleMute()}
-            className="text-slate-300 hover:text-white inline-flex items-center"
+            className="text-slate-300 hover:text-white inline-flex items-center gap-1 text-[11px] font-mono tabular-nums min-w-[44px]"
             title={ps.muted || ps.volume === 0 ? "Unmute" : "Mute"}
             aria-label={ps.muted || ps.volume === 0 ? "Unmute" : "Mute"}
           >
@@ -1256,15 +1286,18 @@ export const ReelPopoutPlayer: React.FC<{ videoId: string; startSeconds?: number
             ) : (
               <Volume2 className="w-3.5 h-3.5 text-cyan-300" />
             )}
+            <span className={ps.muted || ps.volume === 0 ? "text-rose-300" : "text-cyan-300"}>
+              {ps.muted ? 0 : ps.volume}%
+            </span>
           </button>
           <input
             type="range"
             min={0}
-            max={100}
-            step={2}
-            value={ps.muted ? 0 : ps.volume}
-            onChange={(e) => reelPlayerStore.setVolume(Number(e.target.value))}
-            className="w-20 accent-cyan-400 cursor-pointer"
+            max={VOLUME_SLIDER_MAX}
+            step={1}
+            value={ps.muted ? 0 : volumePctToSlider(ps.volume)}
+            onChange={(e) => reelPlayerStore.setVolume(volumeSliderToPct(Number(e.target.value)))}
+            className="w-28 accent-cyan-400 cursor-pointer"
             aria-label="Volume"
           />
         </div>
@@ -1293,7 +1326,24 @@ export const ReelPopoutPlayer: React.FC<{ videoId: string; startSeconds?: number
 
         <button
           type="button"
-          onClick={() => window.close()}
+          onClick={toggleFullscreen}
+          className="p-1 rounded bg-slate-800 hover:bg-slate-700 text-slate-200 shrink-0 transition"
+          title={isFullscreen ? "Exit Fullscreen" : "Fullscreen (zero title bar)"}
+          aria-label={isFullscreen ? "Exit Fullscreen" : "Fullscreen"}
+        >
+          {isFullscreen ? <Minimize2 className="w-3.5 h-3.5" /> : <Maximize2 className="w-3.5 h-3.5" />}
+        </button>
+
+        <button
+          type="button"
+          onClick={() => {
+            try {
+              if (window.top && window.top !== window) window.top.close();
+              else window.close();
+            } catch {
+              window.close();
+            }
+          }}
           className="px-2 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-slate-200 text-[11px] shrink-0"
         >
           Close

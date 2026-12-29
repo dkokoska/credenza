@@ -1,6 +1,7 @@
 import React, { useMemo } from "react";
 import { ArrowRightLeft, ShieldCheck, TriangleAlert } from "lucide-react";
 import type { EndgamePlan, EndgameProjectionResponse } from "../types";
+import { InfoTooltip } from "./InfoTooltip";
 
 interface Props {
   plan: EndgamePlan;
@@ -42,7 +43,9 @@ export const EndgameTaxAndSsPanel: React.FC<Props> = ({
           <div className="flex items-center gap-2">
             <ArrowRightLeft className="w-4 h-4 text-cyan-400" />
             <h3 className="text-xs font-bold uppercase tracking-wider text-slate-200">
-              Roth Conversion Optimizer &amp; Medicare IRMAA Radar
+              <InfoTooltip term="roth_conversion" showIcon>
+                Roth Conversion Optimizer &amp; Medicare IRMAA Radar
+              </InfoTooltip>
             </h3>
           </div>
           <div className="inline-flex rounded-lg bg-slate-950 border border-slate-800 p-0.5 text-[11px]">
@@ -86,7 +89,11 @@ export const EndgameTaxAndSsPanel: React.FC<Props> = ({
           </div>
 
           <div className="bg-slate-900/65 border border-slate-800 rounded-lg p-2.5">
-            <div className="text-[10px] text-slate-400">IRMAA Breach Years</div>
+            <div className="text-[10px] text-slate-400">
+              <InfoTooltip term="medicare_irmaa" showIcon>
+                IRMAA Breach Years
+              </InfoTooltip>
+            </div>
             <div
               className={`text-sm font-bold tabular-nums mt-0.5 ${
                 s.irmaa_breach_years === 0 ? "text-emerald-400" : "text-amber-300"
@@ -147,7 +154,9 @@ export const EndgameTaxAndSsPanel: React.FC<Props> = ({
           <div className="flex items-center gap-2">
             <ShieldCheck className="w-4 h-4 text-indigo-400" />
             <h3 className="text-xs font-bold uppercase tracking-wider text-slate-200">
-              Dual SS Claiming Breakeven &amp; Survivor Matrix
+              <InfoTooltip term="ss_breakeven" showIcon>
+                Dual SS Claiming Breakeven &amp; Survivor Matrix
+              </InfoTooltip>
             </h3>
           </div>
           <span className="text-[10px] text-slate-400">

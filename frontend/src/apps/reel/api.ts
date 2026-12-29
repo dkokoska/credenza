@@ -156,10 +156,13 @@ export const reelApi = {
   deleteSavedQuery: (id: number) =>
     request<{ deleted: number }>(`/api/reel/saved-queries/${id}`, { method: "DELETE" }),
 
-  autoCategorizeChannels: (onlyUnfiled = true) =>
+  autoCategorizeChannels: (onlyUnfiled = true, includeCredenza?: boolean) =>
     request<ReelAutoCategorizeProposal>("/api/reel/channels/auto-categorize", {
       method: "POST",
-      body: JSON.stringify({ only_unfiled: onlyUnfiled }),
+      body: JSON.stringify({
+        only_unfiled: onlyUnfiled,
+        ...(includeCredenza !== undefined ? { include_credenza: includeCredenza } : {}),
+      }),
       timeoutMs: 180000,
     }),
 

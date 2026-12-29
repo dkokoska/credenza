@@ -37,6 +37,7 @@ import { sitroomApi } from "../../sitroom/api";
 import type { SymbolGeoExposureResponse } from "../../sitroom/types";
 import { AiRatingBadge, hasQuantAiDivergence } from "../components/AiRatingBadge";
 import { AiStockMemoCard } from "../components/AiStockMemoCard";
+import { AlexandriaAltDataCard } from "../components/AlexandriaAltDataCard";
 import { FinnhubPulseCard } from "../components/FinnhubPulseCard";
 import { FinraShortFlowCard } from "../components/FinraShortFlowCard";
 import { InvestmentThesisCard } from "../components/InvestmentThesisCard";
@@ -188,6 +189,7 @@ export const StockDetailPage: React.FC<Props> = ({
   const [retailBuzz, setRetailBuzz] = useState<SymbolRetailBuzzResponse | null>(null);
   const [exportOpen, setExportOpen] = useState(false);
   const [exportCopied, setExportCopied] = useState(false);
+  const [synthesizingPt, setSynthesizingPt] = useState(false);
   const exportRef = useRef<HTMLDivElement | null>(null);
   const guardReqIdRef = useRef(0);
 
@@ -1829,6 +1831,35 @@ export const StockDetailPage: React.FC<Props> = ({
               onTogglePlotOnChart={() => setPlotModelTargets((v) => !v)}
               onViewOnChart={() => setDetailTab("overview")}
               onEditPt={onEditPt ? () => onEditPt(s.symbol) : undefined}
+              synthesizing={synthesizingPt}
+              onSynthesizeEvidence={async (force = false) => {
+                setSynthesizingPt(true);
+                try {
+                  const res = await api.synthesizePtEvidence(s.symbol, force);
+                  if (res.price_target) {
+                    setDurability((prev) =>
+                      prev ? { ...prev, price_target: res.price_target } : prev
+                    );
+                  }
+                } catch (err) {
+                  setError(err instanceof Error ? err.message : "AI Valuation Synthesis failed.");
+                } finally {
+                  setSynthesizingPt(false);
+                }
+              }}
+              onClearSynthesis={async () => {
+                setSynthesizingPt(true);
+                try {
+                  const res = await api.clearPtSynthesis(s.symbol);
+                  if (res.price_target) {
+                    setDurability((prev) =>
+                      prev ? { ...prev, price_target: res.price_target } : prev
+                    );
+                  }
+                } finally {
+                  setSynthesizingPt(false);
+                }
+              }}
               onStageFromModel={
                 onUpdatePreBuyPlan ? (patch) => onUpdatePreBuyPlan(s.symbol, patch) : undefined
               }
@@ -1882,6 +1913,8 @@ export const StockDetailPage: React.FC<Props> = ({
           />
 
           <StockInsiderCard symbol={s.symbol} hasRecentForm4={s.has_recent_form4} />
+
+          <AlexandriaAltDataCard symbol={s.symbol} />
 
           {ytMentions.length > 0 && (
             <div className="bg-slate-900/70 border border-slate-800 rounded-xl p-4 space-y-3">

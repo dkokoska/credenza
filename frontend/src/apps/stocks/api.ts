@@ -28,6 +28,10 @@ import type {
   LocalWatchlistDigestResponse,
   MacroAiForecastResponse,
   MacroHorizonResponse,
+  AlexandriaBudgetStatus,
+  CmeFedWatchResponse,
+  EcbFxResponse,
+  TickerAltDataResponse,
   MarketChartResponse,
   MarketsOverviewResponse,
   MorningBriefResponse,
@@ -179,6 +183,20 @@ export const api = {
     request<MarketsOverviewResponse>(`/api/markets/overview?force_refresh=${forceRefresh ? "true" : "false"}`),
   getMacroHorizon: (forceRefresh = false) =>
     request<MacroHorizonResponse>(`/api/markets/macro-horizon?force_refresh=${forceRefresh ? "true" : "false"}`),
+  getFedWatch: (forceRefresh = false) =>
+    request<CmeFedWatchResponse>(`/api/markets/fedwatch?force_refresh=${forceRefresh ? "true" : "false"}`),
+  getEcbFx: (forceRefresh = false) =>
+    request<EcbFxResponse>(`/api/markets/fx-ecb?force_refresh=${forceRefresh ? "true" : "false"}`),
+  getAlexandriaBudget: (includeRemote = false) =>
+    request<AlexandriaBudgetStatus>(`/api/markets/alexandria/budget?include_remote=${includeRemote ? "true" : "false"}`),
+  getTickerAltData: (symbol: string) =>
+    request<TickerAltDataResponse>(`/api/stocks/${encodeURIComponent(symbol)}/alt-data`),
+  fetchTickerAltData: (symbol: string, sections: string[], force = false) =>
+    request<TickerAltDataResponse>(`/api/stocks/${encodeURIComponent(symbol)}/alt-data/fetch`, {
+      method: "POST",
+      body: JSON.stringify({ sections, force }),
+      timeoutMs: 60_000,
+    }),
   getCachedMacroForecast: () =>
     request<MacroAiForecastResponse | null>("/api/markets/macro-horizon/forecast"),
   generateMacroForecast: (force_refresh = false, local_only = false) =>
@@ -854,6 +872,21 @@ export const api = {
     request<PtBuilderContextResponse>(`/api/stocks/pt-builder/${encodeURIComponent(symbol)}`, {
       method: "DELETE",
     }),
+  synthesizePtEvidence: (symbol: string, forceRefresh = false) =>
+    request<import("./types").PtSynthesisResponse>(
+      `/api/stocks/pt-builder/${encodeURIComponent(symbol)}/synthesize-evidence${forceRefresh ? "?force_refresh=true" : ""}`,
+      { method: "POST" }
+    ),
+  clearPtSynthesis: (symbol: string) =>
+    request<import("./types").PtSynthesisResponse>(
+      `/api/stocks/pt-builder/${encodeURIComponent(symbol)}/synthesize-evidence`,
+      { method: "DELETE" }
+    ),
+  draftPtSotp: (symbol: string) =>
+    request<import("./types").PtSotpDraftResponse>(
+      `/api/stocks/pt-builder/${encodeURIComponent(symbol)}/draft-sotp`,
+      { method: "POST" }
+    ),
   getInvestorPlaybook: () =>
     request<InvestorProfileSettings>("/api/settings/playbook"),
   saveInvestorPlaybook: (payload: InvestorProfileSettings) =>

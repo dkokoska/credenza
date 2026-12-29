@@ -24,7 +24,17 @@ export const ChannelsPage: React.FC<Props> = ({
   onSubscriptionsChanged,
 }) => {
   const [channels, setChannels] = useState<ReelChannelItem[]>([]);
-  const [includeCredenza, setIncludeCredenza] = useState(true);
+  const [includeCredenza, setIncludeCredenza] = useState<boolean>(
+    () => status?.include_credenza_channels ?? true
+  );
+  const syncedCredenzaPrefRef = useRef<boolean>(Boolean(status));
+
+  useEffect(() => {
+    if (status && !syncedCredenzaPrefRef.current) {
+      syncedCredenzaPrefRef.current = true;
+      setIncludeCredenza(status.include_credenza_channels);
+    }
+  }, [status]);
   const [filterText, setFilterText] = useState("");
   const [folderFilter, setFolderFilter] = useState("");
   const [newFolderName, setNewFolderName] = useState("");
@@ -55,8 +65,8 @@ export const ChannelsPage: React.FC<Props> = ({
   const filteredChannels = useMemo(() => {
     const q = filterText.trim().toLowerCase();
     return channels.filter((ch) => {
-      if (folderFilter === "unfiled" && (ch.folder_id != null || ch.is_credenza_virtual)) return false;
-      if (folderFilter === "credenza" && !ch.is_credenza_virtual) return false;
+      if (folderFilter === "unfiled" && ch.folder_id != null) return false;
+      if (folderFilter === "credenza" && !ch.is_credenza_virtual && !(ch.credenza_apps && ch.credenza_apps.length > 0)) return false;
       if (folderFilter && folderFilter !== "unfiled" && folderFilter !== "credenza" && String(ch.folder_id) !== folderFilter) {
         return false;
       }
@@ -131,7 +141,7 @@ export const ChannelsPage: React.FC<Props> = ({
     setBusy("ai");
     setMsg(null);
     try {
-      const res = await reelApi.autoCategorizeChannels(onlyUnfiledAi);
+      const res = await reelApi.autoCategorizeChannels(onlyUnfiledAi, includeCredenza);
       if (res.total_channels === 0) {
         setMsg({ kind: "ok", text: "All matching channels are already categorized." });
       } else {
@@ -209,7 +219,6 @@ export const ChannelsPage: React.FC<Props> = ({
   };
 
   const handleAssignFolder = async (ch: ReelChannelItem, value: string) => {
-    if (ch.is_credenza_virtual) return;
     try {
       const updated = await reelApi.updateChannel(
         ch.channel_id,
@@ -218,6 +227,7 @@ export const ChannelsPage: React.FC<Props> = ({
       setChannels((prev) => prev.map((x) => (x.channel_id === ch.channel_id ? updated : x)));
       const nextFolders = await reelApi.getFolders();
       onFoldersChanged(nextFolders);
+      onSubscriptionsChanged();
     } catch {
       // ignore
     }
@@ -263,7 +273,11 @@ export const ChannelsPage: React.FC<Props> = ({
             AI Topic Organizer
           </div>
           <div className="text-[11px] text-slate-400">
-            Automatically group your {channels.filter((c) => !c.is_credenza_virtual).length} channels into clean Topic Folders (preview &amp; edit before applying).
+            Automatically group your {channels.length} channels
+            {channels.filter((c) => c.folder_id == null).length > 0 && (
+              <> ({channels.filter((c) => c.folder_id == null).length} unfiled)</>
+            )}{" "}
+            into clean Topic Folders (preview &amp; edit before applying).
           </div>
         </div>
         <div className="flex flex-wrap items-center gap-2">
@@ -561,21 +575,19 @@ export const ChannelsPage: React.FC<Props> = ({
           ) : (
             filteredChannels.map((ch) => (
               <div key={ch.channel_id} className="px-3.5 py-2 flex flex-wrap items-center gap-3 text-xs">
-                {!ch.is_credenza_virtual && (
-                  <input
-                    type="checkbox"
-                    checked={selectedIds.has(ch.channel_id)}
-                    onChange={(e) => {
-                      setSelectedIds((prev) => {
-                        const next = new Set(prev);
-                        if (e.target.checked) next.add(ch.channel_id);
-                        else next.delete(ch.channel_id);
-                        return next;
-                      });
-                    }}
-                    className="accent-rose-500 shrink-0"
-                  />
-                )}
+                <input
+                  type="checkbox"
+                  checked={selectedIds.has(ch.channel_id)}
+                  onChange={(e) => {
+                    setSelectedIds((prev) => {
+                      const next = new Set(prev);
+                      if (e.target.checked) next.add(ch.channel_id);
+                      else next.delete(ch.channel_id);
+                      return next;
+                    });
+                  }}
+                  className="accent-rose-500 shrink-0"
+                />
                 <div className="min-w-0 flex-1">
                   <div className="font-semibold text-slate-100 flex items-center gap-1.5">
                     <button
@@ -585,7 +597,7 @@ export const ChannelsPage: React.FC<Props> = ({
                     >
                       {ch.title}
                     </button>
-                    {ch.is_credenza_virtual && (
+                    {(ch.is_credenza_virtual || (ch.credenza_apps && ch.credenza_apps.length > 0)) && (
                       <span className="px-1.5 py-0.5 rounded bg-cyan-500/15 border border-cyan-500/35 text-[9.5px] font-bold text-cyan-300">
                         {(ch.credenza_apps || []).join(" · ") || "Credenza"}
                       </span>
@@ -598,24 +610,24 @@ export const ChannelsPage: React.FC<Props> = ({
                   </div>
                   <div className="text-[10.5px] text-slate-500 truncate">
                     {ch.handle || ch.channel_id}
-                    {!ch.is_credenza_virtual && ` • ${ch.video_count} videos cached`}
+                    {(!ch.is_credenza_virtual || ch.video_count > 0) && ` • ${ch.video_count} videos cached`}
                   </div>
                 </div>
 
-                {!ch.is_credenza_virtual && (
-                  <div className="flex items-center gap-2 shrink-0">
-                    <select
-                      value={ch.folder_id ? String(ch.folder_id) : ""}
-                      onChange={(e) => void handleAssignFolder(ch, e.target.value)}
-                      className="px-2 py-1 rounded-md bg-slate-950 border border-slate-800 text-[11px] text-slate-200"
-                    >
-                      <option value="">Unfiled</option>
-                      {folders.map((f) => (
-                        <option key={f.id} value={String(f.id)}>
-                          {f.name}
-                        </option>
-                      ))}
-                    </select>
+                <div className="flex items-center gap-2 shrink-0">
+                  <select
+                    value={ch.folder_id ? String(ch.folder_id) : ""}
+                    onChange={(e) => void handleAssignFolder(ch, e.target.value)}
+                    className="px-2 py-1 rounded-md bg-slate-950 border border-slate-800 text-[11px] text-slate-200"
+                  >
+                    <option value="">Unfiled</option>
+                    {folders.map((f) => (
+                      <option key={f.id} value={String(f.id)}>
+                        {f.name}
+                      </option>
+                    ))}
+                  </select>
+                  {!ch.is_credenza_virtual ? (
                     <button
                       type="button"
                       onClick={() => void handleRemoveChannel(ch)}
@@ -624,8 +636,10 @@ export const ChannelsPage: React.FC<Props> = ({
                     >
                       <Trash2 className="w-3.5 h-3.5" />
                     </button>
-                  </div>
-                )}
+                  ) : (
+                    <span className="w-[22px] shrink-0" aria-hidden="true" />
+                  )}
+                </div>
               </div>
             ))
           )}

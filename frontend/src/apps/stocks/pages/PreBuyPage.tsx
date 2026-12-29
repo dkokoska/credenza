@@ -29,6 +29,7 @@ import {
 import { FolderTabShell } from "../../../core/components/FolderTabBar";
 import { api } from "../api";
 import { AiRatingBadge } from "../components/AiRatingBadge";
+import { InfoTooltip } from "../components/InfoTooltip";
 import { PriceSparkline1W } from "../components/PriceSparkline1W";
 import { PlaybookGuardrailsStrip, type PlaybookFilterMode } from "../components/PlaybookGuardrailsStrip";
 import { PromoteToPortfolioModal } from "../components/PromoteToPortfolioModal";
@@ -951,7 +952,9 @@ export const PreBuyPage: React.FC<Props> = ({
               <div className="flex items-center justify-between">
                 <span className="text-xs font-bold uppercase tracking-wider text-cyan-300 flex items-center gap-1.5">
                   <Plus className="w-3.5 h-3.5" />
-                  Stage New Candidate &amp; Trade Plan
+                  <InfoTooltip term="antechamber_stages" showIcon>
+                    Stage New Candidate &amp; Trade Plan
+                  </InfoTooltip>
                 </span>
                 {queueTotal > 0 && (
                   <button

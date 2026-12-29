@@ -287,12 +287,17 @@ export function App() {
     }
   }, [hash, route, enabledApps, navigateHash]);
 
+  const lastNonMetisHashRef = useRef<string>("");
+
   useEffect(() => {
     if (!route.isSystem && !route.isCompanion && !route.isTotem && !route.isBriefing && !route.isMetis && route.appId && enabledApps.some((a) => a.id === route.appId)) {
       setLastAppId(route.appId);
     }
     if (!route.isSystem && !route.isCompanion && !route.isTotem && !route.isBriefing && !route.isMetis && hash) {
       setLastNonSystemHash(hash);
+    }
+    if (!route.isMetis && !route.isCompanion && !route.isTotem) {
+      lastNonMetisHashRef.current = hash || "#/";
     }
   }, [route, hash, enabledApps]);
 
@@ -381,6 +386,15 @@ export function App() {
       navigateHash("#/system");
     }
   }, [route.isSystem, navigateBackOr, navigateHash, lastNonSystemHash, sidebarApp.defaultHash]);
+
+  const handleToggleMetis = useCallback(() => {
+    if (route.isMetis) {
+      const target = lastNonMetisHashRef.current || lastNonSystemHash || sidebarApp.defaultHash || "#/";
+      navigateHash(target);
+    } else {
+      navigateHash("#/metis");
+    }
+  }, [route.isMetis, lastNonSystemHash, sidebarApp.defaultHash, navigateHash]);
 
   const [searchStr, setSearchStr] = useState<string>(() => window.location.search || "");
   const isTvSearchView = useMemo(() => {
@@ -534,6 +548,7 @@ export function App() {
         onNavigateHash={navigateHash}
         onSwitchApp={handleSwitchApp}
         onToggleSystem={handleToggleSystem}
+        onToggleMetis={handleToggleMetis}
       />
 
       <div className="flex-1 flex flex-col min-w-0 pb-16 md:pb-0">

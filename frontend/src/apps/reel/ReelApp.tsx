@@ -1,5 +1,5 @@
-import React, { useCallback, useEffect, useState } from "react";
-import { CheckCircle2, Settings2, Tv } from "lucide-react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
+import { CheckCircle2, ExternalLink, Settings2, Tv } from "lucide-react";
 import { StandardAgentWorkspace } from "../../core/components/StandardAgentWorkspace";
 import type { AppShellProps } from "../../core/types";
 import { watchroomApi } from "../watchroom/api";
@@ -7,6 +7,7 @@ import { useWatchRoomTvDevices } from "../watchroom/tvStore";
 import { reelApi } from "./api";
 import { ChannelDrawer } from "./components/ChannelDrawer";
 import { ReelPopoutPlayer } from "./components/ReelGlobalPlayer";
+import type { ReelSendResult } from "./components/SendToAppMenu";
 import { SetupDrawer } from "./components/SetupDrawer";
 import { ChannelsPage } from "./pages/ChannelsPage";
 import { InboxPage } from "./pages/InboxPage";
@@ -43,7 +44,8 @@ export const ReelApp: React.FC<AppShellProps> = ({ activeTab, hash, onNavigateHa
   const [savedQueries, setSavedQueries] = useState<ReelSavedQueryItem[]>([]);
   const [setupOpen, setSetupOpen] = useState(false);
   const [feedRevision, setFeedRevision] = useState(0);
-  const [tvToast, setTvToast] = useState<string | null>(null);
+  const [toast, setToast] = useState<{ text: string; actionLabel?: string; actionHash?: string } | null>(null);
+  const toastTimerRef = useRef<number | null>(null);
   const [drawerChannel, setDrawerChannel] = useState<{ id: string; title: string } | null>(null);
 
   const parsedHash = parseWatchHash(hash);
@@ -103,10 +105,17 @@ export const ReelApp: React.FC<AppShellProps> = ({ activeTab, hash, onNavigateHa
       .catch(() => reelPlayerStore.setSponsorBlock(Boolean(status?.sponsorblock_enabled ?? true), []));
   }, [ps.videoId, status?.sponsorblock_enabled, parsedHash.isPopout]);
 
-  const showToast = useCallback((text: string) => {
-    setTvToast(text);
-    window.setTimeout(() => setTvToast(null), 3200);
+  const showToast = useCallback((text: string, actionLabel?: string, actionHash?: string) => {
+    setToast({ text, actionLabel, actionHash });
+    if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
+    toastTimerRef.current = window.setTimeout(() => setToast(null), actionHash ? 5500 : 3200);
   }, []);
+
+  const handleVideoSent = useCallback(
+    (res: ReelSendResult) => showToast(res.message, `Open in ${res.appLabel}`, res.targetHash),
+    [showToast]
+  );
+  const handleVideoSendError = useCallback((err: string) => showToast(err), [showToast]);
 
   const handlePlayVideoId = useCallback(
     (
@@ -270,9 +279,23 @@ export const ReelApp: React.FC<AppShellProps> = ({ activeTab, hash, onNavigateHa
     <main className="flex-1 p-4 lg:p-6 max-w-[1600px] w-full mx-auto flex flex-col gap-3.5">
       {/* Slim Top Utility Strip */}
       <div className="flex flex-wrap items-center justify-end gap-2 text-xs">
-        {tvToast && (
-          <span className="mr-auto px-2.5 py-1 rounded-lg bg-emerald-500/15 border border-emerald-500/35 text-emerald-200 text-[11px] font-medium">
-            {tvToast}
+        {toast && (
+          <span className="mr-auto inline-flex items-center gap-2 px-2.5 py-1 rounded-lg bg-emerald-500/15 border border-emerald-500/35 text-emerald-200 text-[11px] font-medium">
+            <span>{toast.text}</span>
+            {toast.actionHash && toast.actionLabel && (
+              <button
+                type="button"
+                onClick={() => {
+                  const dest = toast.actionHash!;
+                  setToast(null);
+                  onNavigateHash(dest);
+                }}
+                className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-emerald-400/20 hover:bg-emerald-400/30 border border-emerald-400/40 text-emerald-100 text-[10.5px] font-bold transition"
+              >
+                {toast.actionLabel}
+                <ExternalLink className="w-2.5 h-2.5" />
+              </button>
+            )}
           </span>
         )}
 
@@ -348,6 +371,8 @@ export const ReelApp: React.FC<AppShellProps> = ({ activeTab, hash, onNavigateHa
             onOpenChannel={(id, title) => setDrawerChannel({ id, title })}
             onSaveQuery={handleSaveQuery}
             onDeleteSavedQuery={handleDeleteSavedQuery}
+            onSentToApp={handleVideoSent}
+            onSendToAppError={handleVideoSendError}
           />
         )}
         {activeTab === "reel_watch" && (
@@ -362,6 +387,8 @@ export const ReelApp: React.FC<AppShellProps> = ({ activeTab, hash, onNavigateHa
             onSendToTv={(vid) => void handleSendToTvId(vid)}
             onOpenChannel={(id, title) => setDrawerChannel({ id, title })}
             onNavigateHash={onNavigateHash}
+            onSentToApp={handleVideoSent}
+            onSendToAppError={handleVideoSendError}
           />
         )}
         {activeTab === "reel_search" && (
@@ -407,6 +434,8 @@ export const ReelApp: React.FC<AppShellProps> = ({ activeTab, hash, onNavigateHa
             onQueueVideo={(v) => void handleQueueVideo(v)}
             onSendToTv={handleSendToTv}
             onOpenSetup={() => setSetupOpen(true)}
+            onSentToApp={handleVideoSent}
+            onSendToAppError={handleVideoSendError}
           />
         )}
         {activeTab === "reel_channels" && (
@@ -442,9 +471,16 @@ export const ReelApp: React.FC<AppShellProps> = ({ activeTab, hash, onNavigateHa
         folders={folders}
         status={status}
         onClose={() => setDrawerChannel(null)}
+        onSelectChannel={(id, title) => setDrawerChannel({ id, title })}
         onPlayVideo={(vid, meta) =>
           handlePlayVideoId(vid, { ...meta, returnHash: hash || "#/reel/inbox", returnLabel: "Back" })
         }
+        onOpenDetails={(vid, meta) =>
+          handleOpenDetails(vid, { ...meta, returnHash: hash || "#/reel/inbox", returnLabel: "Back" })
+        }
+        onQueueVideo={(v) => void handleQueueVideo(v)}
+        onSentToApp={handleVideoSent}
+        onSendToAppError={handleVideoSendError}
         onSubscriptionsChanged={() => {
           void loadBootstrap();
           setFeedRevision((r) => r + 1);

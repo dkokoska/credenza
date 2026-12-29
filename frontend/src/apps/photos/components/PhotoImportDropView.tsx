@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useState } from "react";
 import { Archive, FolderOpen, HardDrive, RefreshCw, Smartphone, Upload } from "lucide-react";
+import { SafeSvg } from "../../../core/components/SafeSvg";
 import { photosApi } from "../api";
 import type {
   ImportProgressStatus,
@@ -532,9 +533,9 @@ export const PhotoImportDropView: React.FC<Props> = ({ stats, albums, onImported
         {/* Phone Wi-Fi QR Drop */}
         <div className="lg:col-span-5 rounded-xl border border-slate-800 bg-[#0d1424] p-4 flex items-center gap-4">
           {dropInfo?.upload_qr_svg ? (
-            <div
+            <SafeSvg
+              svg={dropInfo.upload_qr_svg}
               className="w-32 h-32 shrink-0 rounded-lg overflow-hidden border border-slate-700 bg-slate-900 p-1"
-              dangerouslySetInnerHTML={{ __html: dropInfo.upload_qr_svg }}
             />
           ) : (
             <div className="w-32 h-32 shrink-0 rounded-lg bg-slate-900 border border-slate-800" />

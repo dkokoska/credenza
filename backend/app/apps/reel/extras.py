@@ -18,7 +18,16 @@ from ...core.llm import (
     get_effective_input_char_budget,
     require_gemini_key,
 )
-from .db import create_folder, get_sponsorblock_categories, list_channels, list_folders, utc_now_iso
+from .db import (
+    create_folder,
+    get_credenza_folder_map,
+    get_sponsorblock_categories,
+    list_channels,
+    list_folders,
+    load_credenza_suite_channels,
+    set_credenza_channel_folder,
+    utc_now_iso,
+)
 from .youtube_client import format_time_label, get_video_detail, parse_description_chapters
 
 _SPONSORBLOCK_BASE = "https://sponsor.ajay.app/api/skipSegments"
@@ -338,8 +347,22 @@ def propose_channel_categories(
     conn: sqlite3.Connection,
     *,
     only_unfiled: bool = True,
+    include_credenza: bool = False,
 ) -> Dict[str, Any]:
     all_channels = list_channels(conn)
+    if include_credenza:
+        existing_cids = {c["channel_id"] for c in all_channels}
+        cf_map = get_credenza_folder_map(conn)
+        for cch in load_credenza_suite_channels():
+            cid = cch["channel_id"]
+            if cid in existing_cids:
+                continue
+            ov = cf_map.get(cid)
+            cch = dict(cch)
+            cch["folder_id"] = ov["folder_id"] if ov else None
+            cch["folder_name"] = ov["folder_name"] if ov else None
+            cch["folder_color"] = ov["folder_color"] if ov else None
+            all_channels.append(cch)
     targets = [c for c in all_channels if (c.get("folder_id") is None if only_unfiled else True)]
     if not targets:
         return {"folders": [], "assignments": [], "model_used": "", "total_channels": 0}
@@ -437,6 +460,7 @@ def apply_channel_categories(
     assignments: List[Dict[str, str]],
 ) -> Dict[str, Any]:
     existing = {f["name"].strip().lower(): f for f in list_folders(conn)}
+    credenza_cids = {c["channel_id"] for c in load_credenza_suite_channels()}
     created = 0
     updated = 0
     for idx_seed, item in enumerate(assignments):
@@ -456,6 +480,9 @@ def apply_channel_categories(
             (fid, cid),
         )
         if cur.rowcount > 0:
+            updated += 1
+        elif cid in credenza_cids:
+            set_credenza_channel_folder(conn, cid, fid, commit=False)
             updated += 1
     conn.commit()
     return {

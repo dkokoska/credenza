@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import {
+  ChevronLeft,
   ChevronRight,
   EyeOff,
   Folder,
@@ -13,6 +14,7 @@ import {
 } from "lucide-react";
 import { reelApi } from "../api";
 import { VideoCard } from "../components/VideoCard";
+import type { ReelSendResult } from "../components/SendToAppMenu";
 import { reelPlayerStore, type ReelContextVideo } from "../playerStore";
 import type {
   ReelFolderItem,
@@ -37,6 +39,8 @@ interface Props {
   onOpenChannel: (channelId: string, channelTitle: string) => void;
   onSaveQuery: (query: string) => Promise<void>;
   onDeleteSavedQuery: (id: number) => Promise<void>;
+  onSentToApp?: (result: ReelSendResult) => void;
+  onSendToAppError?: (err: string) => void;
 }
 
 export const InboxPage: React.FC<Props> = ({
@@ -54,6 +58,8 @@ export const InboxPage: React.FC<Props> = ({
   onOpenChannel,
   onSaveQuery,
   onDeleteSavedQuery,
+  onSentToApp,
+  onSendToAppError,
 }) => {
   const initialSnap = useRef(reelPlayerStore.getInboxSnapshot());
   const [items, setItems] = useState<ReelVideoItem[]>(() => initialSnap.current?.items ?? []);
@@ -66,14 +72,14 @@ export const InboxPage: React.FC<Props> = ({
   const [hideShorts, setHideShorts] = useState<boolean>(
     () => initialSnap.current?.hideShorts ?? (status?.hide_shorts_default ?? true)
   );
-  const [includeCredenza, setIncludeCredenza] = useState<boolean>(
-    () => initialSnap.current?.includeCredenza ?? (status?.include_credenza_channels ?? false)
-  );
+  const includeCredenza: boolean | undefined = status ? status.include_credenza_channels : undefined;
   const [searchText, setSearchText] = useState(() => initialSnap.current?.searchText ?? "");
   const [durationBucket, setDurationBucket] = useState<string>(() => initialSnap.current?.durationBucket ?? "all");
   const [recencyDays, setRecencyDays] = useState<number | null>(() => initialSnap.current?.recencyDays ?? null);
   const [sortBy, setSortBy] = useState<string>(() => initialSnap.current?.sortBy ?? "newest");
   const [viewMode, setViewMode] = useState<"grid" | "hubs">(() => initialSnap.current?.viewMode ?? "grid");
+  const [page, setPage] = useState<number>(() => Math.max(1, initialSnap.current?.page ?? 1));
+  const [pageSize, setPageSize] = useState<number>(() => initialSnap.current?.pageSize ?? 60);
   const [pasteUrl, setPasteUrl] = useState("");
   const [resolvingUrl, setResolvingUrl] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -81,6 +87,23 @@ export const InboxPage: React.FC<Props> = ({
   const autoRefreshedRef = useRef(false);
   const credenzaRefreshedRef = useRef(false);
   const restoredScrollRef = useRef(false);
+  const didMountFiltersRef = useRef(false);
+  const prevHideShortsDefaultRef = useRef<boolean | undefined>(status?.hide_shorts_default);
+
+  useEffect(() => {
+    if (status && prevHideShortsDefaultRef.current !== status.hide_shorts_default) {
+      prevHideShortsDefaultRef.current = status.hide_shorts_default;
+      setHideShorts(status.hide_shorts_default);
+    }
+  }, [status?.hide_shorts_default]);
+
+  useEffect(() => {
+    if (!didMountFiltersRef.current) {
+      didMountFiltersRef.current = true;
+      return;
+    }
+    setPage(1);
+  }, [folderFilter, unwatchedOnly, hideShorts, includeCredenza, searchText, durationBucket, recencyDays, sortBy, pageSize]);
 
   // Restore scroll position once when returning from Watch
   useEffect(() => {
@@ -98,7 +121,7 @@ export const InboxPage: React.FC<Props> = ({
         folderFilter,
         unwatchedOnly,
         hideShorts,
-        includeCredenza,
+        includeCredenza: Boolean(includeCredenza),
         searchText,
         durationBucket,
         recencyDays,
@@ -107,6 +130,8 @@ export const InboxPage: React.FC<Props> = ({
         items,
         total,
         scrollY: window.scrollY,
+        page,
+        pageSize,
       });
     };
     saveSnap();
@@ -127,6 +152,8 @@ export const InboxPage: React.FC<Props> = ({
     viewMode,
     items,
     total,
+    page,
+    pageSize,
   ]);
 
   const loadFeed = useCallback(
@@ -157,11 +184,15 @@ export const InboxPage: React.FC<Props> = ({
             durationBucket,
             recencyDays,
             sortBy,
-            limit: 60,
+            limit: pageSize,
+            offset: (page - 1) * pageSize,
             refresh: opts?.refresh,
           });
           setItems(res.items);
           setTotal(res.total);
+          if (res.total > 0 && (page - 1) * pageSize >= res.total) {
+            setPage(Math.max(1, Math.ceil(res.total / pageSize)));
+          }
           if (res.sync_errors.length > 0 && opts?.refresh) {
             setError(`Refreshed with ${res.sync_errors.length} channel error(s).`);
           }
@@ -183,6 +214,8 @@ export const InboxPage: React.FC<Props> = ({
       durationBucket,
       recencyDays,
       sortBy,
+      page,
+      pageSize,
     ]
   );
 
@@ -265,6 +298,30 @@ export const InboxPage: React.FC<Props> = ({
 
   const showingHubs =
     viewMode === "hubs" && !folderFilter && !searchText.trim() && durationBucket === "all" && !recencyDays;
+
+  const totalPages = Math.max(1, Math.ceil(total / pageSize));
+  const rangeStart = total === 0 ? 0 : (page - 1) * pageSize + 1;
+  const rangeEnd = Math.min(total, page * pageSize);
+
+  const goToPage = (nextPage: number) => {
+    const clamped = Math.max(1, Math.min(totalPages, nextPage));
+    if (clamped === page) return;
+    setPage(clamped);
+    window.scrollTo({ top: 0, behavior: "smooth" });
+  };
+
+  const pageNumbers: Array<number | "ellipsis"> = [];
+  if (totalPages <= 7) {
+    for (let i = 1; i <= totalPages; i += 1) pageNumbers.push(i);
+  } else {
+    pageNumbers.push(1);
+    if (page > 3) pageNumbers.push("ellipsis");
+    for (let i = Math.max(2, page - 1); i <= Math.min(totalPages - 1, page + 1); i += 1) {
+      pageNumbers.push(i);
+    }
+    if (page < totalPages - 2) pageNumbers.push("ellipsis");
+    pageNumbers.push(totalPages);
+  }
 
   return (
     <div className="space-y-3">
@@ -463,7 +520,6 @@ export const InboxPage: React.FC<Props> = ({
         <button
           type="button"
           onClick={() => {
-            if (!includeCredenza) setIncludeCredenza(true);
             setFolderFilter("credenza");
             setViewMode("grid");
           }}
@@ -503,7 +559,38 @@ export const InboxPage: React.FC<Props> = ({
           </span>
         ))}
 
-        <span className="ml-auto text-[11px] text-slate-500 tabular-nums">{total} videos</span>
+        <div className="ml-auto flex items-center gap-2 text-[11px] text-slate-400 tabular-nums">
+          <span>
+            {!showingHubs && total > 0
+              ? `${rangeStart.toLocaleString()}–${rangeEnd.toLocaleString()} of ${total.toLocaleString()}`
+              : `${total.toLocaleString()} videos`}
+          </span>
+          {!showingHubs && totalPages > 1 && (
+            <div className="inline-flex items-center rounded-md border border-slate-800 bg-slate-900 overflow-hidden">
+              <button
+                type="button"
+                onClick={() => goToPage(page - 1)}
+                disabled={page <= 1}
+                title="Previous page"
+                className="p-1 hover:bg-slate-800 disabled:opacity-35 text-slate-300 transition"
+              >
+                <ChevronLeft className="w-3.5 h-3.5" />
+              </button>
+              <span className="px-1.5 text-[10.5px] font-mono text-slate-300 border-x border-slate-800">
+                {page}/{totalPages}
+              </span>
+              <button
+                type="button"
+                onClick={() => goToPage(page + 1)}
+                disabled={page >= totalPages}
+                title="Next page"
+                className="p-1 hover:bg-slate-800 disabled:opacity-35 text-slate-300 transition"
+              >
+                <ChevronRight className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          )}
+        </div>
       </div>
 
       {error && (
@@ -558,6 +645,8 @@ export const InboxPage: React.FC<Props> = ({
                       onToggleWatched={handleToggleWatched}
                       onSendToTv={onSendToTv}
                       onOpenChannel={onOpenChannel}
+                      onSentToApp={onSentToApp}
+                      onSendToAppError={onSendToAppError}
                     />
                   ))}
                 </div>
@@ -589,8 +678,8 @@ export const InboxPage: React.FC<Props> = ({
             <button
               type="button"
               onClick={() => {
-                setIncludeCredenza(true);
                 setFolderFilter("credenza");
+                setViewMode("grid");
               }}
               className="px-3.5 py-1.5 rounded-lg bg-cyan-500/15 hover:bg-cyan-500/25 border border-cyan-500/40 text-cyan-200 text-xs font-semibold transition"
             >
@@ -599,25 +688,98 @@ export const InboxPage: React.FC<Props> = ({
           </div>
         </div>
       ) : (
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-3">
-          {items.map((video) => (
-            <VideoCard
-              key={video.video_id}
-              video={video}
-              hasActiveTv={hasActiveTv}
-              onPlay={(v) => onPlayVideo(v, contextListFrom(items))}
-              onOpenDetails={(v) => onOpenDetails(v, contextListFrom(items))}
-              onQueue={(v) => {
-                onQueueVideo(v);
-                setItems((prev) =>
-                  prev.map((x) => (x.video_id === v.video_id ? { ...x, in_queue: true } : x))
-                );
-              }}
-              onToggleWatched={handleToggleWatched}
-              onSendToTv={onSendToTv}
-              onOpenChannel={onOpenChannel}
-            />
-          ))}
+        <div className="space-y-4">
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-3">
+            {items.map((video) => (
+              <VideoCard
+                key={video.video_id}
+                video={video}
+                hasActiveTv={hasActiveTv}
+                onPlay={(v) => onPlayVideo(v, contextListFrom(items))}
+                onOpenDetails={(v) => onOpenDetails(v, contextListFrom(items))}
+                onQueue={(v) => {
+                  onQueueVideo(v);
+                  setItems((prev) =>
+                    prev.map((x) => (x.video_id === v.video_id ? { ...x, in_queue: true } : x))
+                  );
+                }}
+                onToggleWatched={handleToggleWatched}
+                onSendToTv={onSendToTv}
+                onOpenChannel={onOpenChannel}
+                onSentToApp={onSentToApp}
+                onSendToAppError={onSendToAppError}
+              />
+            ))}
+          </div>
+
+          {total > 0 && (
+            <div className="flex flex-wrap items-center justify-between gap-3 pt-2 pb-4 border-t border-slate-800/80 text-xs">
+              <div className="text-slate-400 tabular-nums">
+                Showing{" "}
+                <span className="font-semibold text-slate-200">
+                  {rangeStart.toLocaleString()}–{rangeEnd.toLocaleString()}
+                </span>{" "}
+                of <span className="font-semibold text-slate-200">{total.toLocaleString()}</span> videos
+              </div>
+
+              {totalPages > 1 && (
+                <div className="flex items-center gap-1">
+                  <button
+                    type="button"
+                    onClick={() => goToPage(page - 1)}
+                    disabled={page <= 1}
+                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 disabled:opacity-35 border border-slate-800 text-slate-200 font-medium transition"
+                  >
+                    <ChevronLeft className="w-3.5 h-3.5" />
+                    Prev
+                  </button>
+
+                  {pageNumbers.map((pn, idx) =>
+                    pn === "ellipsis" ? (
+                      <span key={`e-${idx}`} className="px-1.5 text-slate-500 select-none">
+                        …
+                      </span>
+                    ) : (
+                      <button
+                        key={pn}
+                        type="button"
+                        onClick={() => goToPage(pn)}
+                        className={`min-w-[32px] px-2 py-1.5 rounded-lg border text-xs font-semibold tabular-nums transition ${
+                          pn === page
+                            ? "bg-rose-500 border-rose-400 text-slate-950"
+                            : "bg-slate-900 hover:bg-slate-800 border-slate-800 text-slate-300"
+                        }`}
+                      >
+                        {pn}
+                      </button>
+                    )
+                  )}
+
+                  <button
+                    type="button"
+                    onClick={() => goToPage(page + 1)}
+                    disabled={page >= totalPages}
+                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 disabled:opacity-35 border border-slate-800 text-slate-200 font-medium transition"
+                  >
+                    Next
+                    <ChevronRight className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              )}
+
+              <select
+                value={pageSize}
+                onChange={(e) => setPageSize(Number(e.target.value))}
+                className="px-2 py-1.5 rounded-lg bg-slate-900 border border-slate-800 text-xs text-slate-200"
+                title="Videos per page"
+              >
+                <option value={24}>24 / page</option>
+                <option value={48}>48 / page</option>
+                <option value={60}>60 / page</option>
+                <option value={120}>120 / page</option>
+              </select>
+            </div>
+          )}
         </div>
       )}
     </div>

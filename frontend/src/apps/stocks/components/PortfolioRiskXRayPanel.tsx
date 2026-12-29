@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useState } from "react";
 import { AlertTriangle, RefreshCw, ShieldAlert } from "lucide-react";
 import { api } from "../api";
 import type { PortfolioRiskXRayResponse } from "../types";
+import { InfoTooltip } from "./InfoTooltip";
 
 interface Props {
   onSelectStock: (symbol: string) => void;
@@ -87,14 +88,22 @@ export const PortfolioRiskXRayPanel: React.FC<Props> = ({ onSelectStock }) => {
         <>
           <div className="grid grid-cols-2 md:grid-cols-4 gap-3 tabular-nums">
             <div className="rounded-lg bg-slate-950/75 border border-slate-800 p-3">
-              <div className="text-[10px] uppercase text-slate-500">Annualized Vol</div>
+              <div className="text-[10px] uppercase text-slate-500">
+                <InfoTooltip term="annualized_vol" showIcon>
+                  Annualized Vol
+                </InfoTooltip>
+              </div>
               <div className="text-lg font-bold text-slate-100 mt-0.5">
                 {data.annualized_vol_pct != null ? `${data.annualized_vol_pct.toFixed(1)}%` : "—"}
               </div>
               <div className="text-[10px] text-slate-400">{data.sample_days} trading days</div>
             </div>
             <div className="rounded-lg bg-slate-950/75 border border-slate-800 p-3">
-              <div className="text-[10px] uppercase text-slate-500">95% Daily VaR / CVaR</div>
+              <div className="text-[10px] uppercase text-slate-500">
+                <InfoTooltip term="var_cvar_95" showIcon>
+                  95% Daily VaR / CVaR
+                </InfoTooltip>
+              </div>
               <div className="text-lg font-bold text-rose-300 mt-0.5">
                 {data.var_95_daily_pct != null ? `${data.var_95_daily_pct.toFixed(2)}%` : "—"}
               </div>
@@ -103,7 +112,11 @@ export const PortfolioRiskXRayPanel: React.FC<Props> = ({ onSelectStock }) => {
               </div>
             </div>
             <div className="rounded-lg bg-slate-950/75 border border-slate-800 p-3">
-              <div className="text-[10px] uppercase text-slate-500">Max Drawdown</div>
+              <div className="text-[10px] uppercase text-slate-500">
+                <InfoTooltip term="max_drawdown" showIcon>
+                  Max Drawdown
+                </InfoTooltip>
+              </div>
               <div className="text-lg font-bold text-amber-300 mt-0.5">
                 {data.max_drawdown_pct != null ? `${data.max_drawdown_pct.toFixed(2)}%` : "—"}
               </div>
@@ -112,7 +125,11 @@ export const PortfolioRiskXRayPanel: React.FC<Props> = ({ onSelectStock }) => {
               </div>
             </div>
             <div className="rounded-lg bg-slate-950/75 border border-slate-800 p-3">
-              <div className="text-[10px] uppercase text-slate-500">Sharpe (4% RF)</div>
+              <div className="text-[10px] uppercase text-slate-500">
+                <InfoTooltip term="sharpe_ratio" showIcon>
+                  Sharpe (4% RF)
+                </InfoTooltip>
+              </div>
               <div className="text-lg font-bold text-emerald-300 mt-0.5">
                 {data.sharpe_ratio != null ? data.sharpe_ratio.toFixed(2) : "—"}
               </div>

@@ -1,5 +1,6 @@
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timedelta, timezone
+import json
 import sqlite3
 import statistics
 import threading
@@ -426,7 +427,6 @@ def _extract_cycle_valuation(
     if market_cap and market_cap > 0 and latest_rev and latest_rev > 0 and median_op and median_op > 0:
         norm_ni = latest_rev * median_op * (1.0 - eff_tax)
         if norm_ni > 0:
-            valuation_num = market_cap
             debt_val = total_debt
             cash_val = total_cash
             if debt_val is None or cash_val is None:
@@ -449,8 +449,12 @@ def _extract_cycle_valuation(
                 except Exception:
                     pass
             if debt_val is not None and cash_val is not None:
-                valuation_num = max(market_cap * 0.5, market_cap + float(debt_val) - float(cash_val))
-            normalized_pe = round(valuation_num / norm_ni, 2)
+                net_debt = max(0.0, float(debt_val) - float(cash_val))
+                int_drag = min(norm_ni * 0.45, net_debt * 0.05 * (1.0 - eff_tax))
+                equity_norm_ni = max(norm_ni * 0.40, norm_ni - int_drag)
+                normalized_pe = round(market_cap / equity_norm_ni, 2)
+            else:
+                normalized_pe = round(market_cap / norm_ni, 2)
 
     cycle_pe_premium: Optional[float] = None
     if normalized_pe and forward_pe and forward_pe > 0:
@@ -607,7 +611,15 @@ def _compute_durability_assessment(
     norm_pe = cycle_val.get("normalized_pe")
     fwd_pe = cycle_val.get("forward_pe")
     if op_bps is not None and op_bps >= 1000 and pe_prem is not None and pe_prem >= 0.30:
-        score -= 12
+        next_eps_g = consensus.get("next_year_eps_growth")
+        rev_trend = consensus.get("revision_trend")
+        is_structural_expansion = (
+            next_eps_g is not None
+            and next_eps_g >= 0.15
+            and rev_trend != "Cutting"
+            and (eps_decel is None or eps_decel > -0.25)
+        )
+        score -= 6 if is_structural_expansion else 12
         flags.append({
             "id": "peak_margins",
             "label": f"Mid-Cycle P/E {norm_pe:.0f}x",
@@ -619,11 +631,16 @@ def _compute_durability_assessment(
                 else "Operating margin is well above multi-year median"
             ),
         })
-        notes.append(
-            f"Peak margins mask true valuation: normalized mid-cycle P/E ~{norm_pe:.1f}x vs {fwd_pe:.1f}x forward."
-            if norm_pe and fwd_pe
-            else "Current operating margin is materially above multi-year median."
-        )
+        if is_structural_expansion:
+            notes.append(
+                f"Margin expansion above median (+{op_bps:.0f} bps) supported by +{next_eps_g * 100:.0f}% +1Y EPS growth."
+            )
+        else:
+            notes.append(
+                f"Peak margins mask true valuation: normalized mid-cycle P/E ~{norm_pe:.1f}x vs {fwd_pe:.1f}x forward."
+                if norm_pe and fwd_pe
+                else "Current operating margin is materially above multi-year median."
+            )
 
     gm_off = cycle_val.get("gross_margin_off_peak_bps")
     if gm_off is not None and gm_off <= -200:
@@ -661,14 +678,37 @@ def _compute_durability_assessment(
     fcf_conv = bs.get("fcf_to_net_income")
     if fcf_conv is not None:
         if fcf_conv < 0.70:
-            score -= 10
-            flags.append({
-                "id": "weak_fcf_conv",
-                "label": f"FCF/NI {fcf_conv:.2f}x",
-                "tone": "rose",
-                "title": "TTM Free Cash Flow is converting below 70% of Net Income",
-            })
-            notes.append(f"Weak cash conversion: TTM FCF/Net Income is {fcf_conv:.2f}x.")
+            capex_to_rev = bs.get("capex_to_revenue")
+            latest_rev_yoy = bs.get("latest_rev_yoy")
+            is_growth_capex = (
+                capex_to_rev is not None
+                and capex_to_rev >= 0.12
+                and latest_rev_yoy is not None
+                and latest_rev_yoy >= 0.15
+            )
+            if is_growth_capex:
+                score -= 4
+                flags.append({
+                    "id": "growth_capex_drag",
+                    "label": f"CapEx Drag (FCF/NI {fcf_conv:.2f}x)",
+                    "tone": "amber",
+                    "title": (
+                        f"TTM FCF/NI is {fcf_conv:.2f}x due to elevated growth CapEx "
+                        f"({capex_to_rev * 100:.0f}% of sales with +{latest_rev_yoy * 100:.0f}% YoY revenue growth)"
+                    ),
+                })
+                notes.append(
+                    f"Growth CapEx reinvestment ({capex_to_rev * 100:.0f}% of revenue) temporarily depresses FCF/NI ({fcf_conv:.2f}x)."
+                )
+            else:
+                score -= 10
+                flags.append({
+                    "id": "weak_fcf_conv",
+                    "label": f"FCF/NI {fcf_conv:.2f}x",
+                    "tone": "rose",
+                    "title": "TTM Free Cash Flow is converting below 70% of Net Income",
+                })
+                notes.append(f"Weak cash conversion: TTM FCF/Net Income is {fcf_conv:.2f}x.")
         elif fcf_conv >= 0.95:
             score += 6
             notes.append(f"High earnings quality: TTM FCF converts {fcf_conv:.2f}x Net Income.")
@@ -756,7 +796,8 @@ def get_stock_durability(
 
     row = conn.execute(
         """
-        SELECT symbol, yahoo_symbol, sector, industry, market_cap, pe_fwd, price, beta_24m, eps_growth_fwd, total_cash,
+        SELECT symbol, yahoo_symbol, name, sector, industry, market_cap, pe_fwd, price, beta_24m,
+               eps_growth_fwd, revenue_fwd, total_cash,
                price_to_cf, debt_to_fcf, lt_debt_to_cap, yield_fwd, payout_ratio, div_growth_5y,
                week52_low, week52_high, sma_200, eps_actual, eps_estimate, short_interest
         FROM stocks WHERE symbol = ?
@@ -764,6 +805,7 @@ def get_stock_durability(
         (sym,),
     ).fetchone()
     yahoo_sym = (row["yahoo_symbol"] or sym) if row else sym
+    stock_name = row["name"] if row else None
     sector = row["sector"] if row else None
     industry = row["industry"] if row else None
     market_cap = _safe_float(row["market_cap"]) if row else None
@@ -771,7 +813,24 @@ def get_stock_durability(
     current_price = _safe_float(row["price"]) if row else None
     beta = _safe_float(row["beta_24m"]) if row else None
     eps_growth_fwd = _safe_float(row["eps_growth_fwd"]) if row else None
+    revenue_fwd = _safe_float(row["revenue_fwd"]) if row else None
     total_cash = _safe_float(row["total_cash"]) if row else None
+    prof_total_rev: Optional[float] = None
+    prof_ev_ebitda: Optional[float] = None
+    prof_dict: Dict[str, Any] = {}
+    try:
+        prow = conn.execute(
+            "SELECT profile_json FROM stock_company_profiles WHERE symbol = ?",
+            (sym,),
+        ).fetchone()
+        if prow and prow["profile_json"]:
+            pdata = json.loads(prow["profile_json"])
+            if isinstance(pdata, dict):
+                prof_dict = pdata
+                prof_total_rev = _safe_float(pdata.get("total_revenue"))
+                prof_ev_ebitda = _safe_float(pdata.get("ev_to_ebitda"))
+    except Exception:
+        pass
     stock_metrics: Dict[str, Any] = {
         "price_to_cf": _safe_float(row["price_to_cf"]) if row else None,
         "debt_to_fcf": _safe_float(row["debt_to_fcf"]) if row else None,
@@ -785,6 +844,13 @@ def get_stock_durability(
         "eps_actual": _safe_float(row["eps_actual"]) if row else None,
         "eps_estimate": _safe_float(row["eps_estimate"]) if row else None,
         "short_interest": _safe_float(row["short_interest"]) if row else None,
+        "revenue_fwd": revenue_fwd,
+        "market_cap": market_cap,
+        "total_cash": total_cash,
+        "total_revenue": prof_total_rev,
+        "ev_to_ebitda": prof_ev_ebitda,
+        "name": stock_name,
+        "profile": prof_dict,
     }
 
     ws_details = _peek_cached_wall_street_details(sym)
@@ -810,6 +876,11 @@ def get_stock_durability(
             industry = industry or info.get("industry")
             if market_cap is None:
                 market_cap = _safe_float(info.get("marketCap"))
+                stock_metrics["market_cap"] = market_cap
+            if stock_metrics["total_revenue"] is None:
+                stock_metrics["total_revenue"] = _safe_float(info.get("totalRevenue"))
+            if stock_metrics["ev_to_ebitda"] is None:
+                stock_metrics["ev_to_ebitda"] = _safe_float(info.get("enterpriseToEbitda"))
             if forward_pe is None:
                 forward_pe = _safe_float(info.get("forwardPE"))
             if current_price is None:

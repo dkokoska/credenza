@@ -399,6 +399,7 @@ class ReelTopicHubsResponse(BaseModel):
 
 class ReelAutoCategorizeRequest(BaseModel):
     only_unfiled: bool = True
+    include_credenza: Optional[bool] = None
 
 
 class ReelAutoCategorizeFolderSummary(BaseModel):

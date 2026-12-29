@@ -109,12 +109,14 @@ def _resolve_model_path() -> Path | None:
 
 
 def _normalize_orpheus_url(url: str) -> str:
+    from .url_safety import validate_local_llm_url
+
     raw = (url or "").strip().rstrip("/")
     if not raw:
         return ""
     if not raw.startswith(("http://", "https://")):
         raw = f"http://{raw}"
-    return raw
+    return validate_local_llm_url(raw)
 
 
 def _tcp_preflight(base_url: str, timeout: float = 0.8) -> None:

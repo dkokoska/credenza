@@ -21,6 +21,7 @@ import { EndgameCharts } from "../components/EndgameCharts";
 import { EndgamePlanEditor } from "../components/EndgamePlanEditor";
 import { EndgameScenarioLab } from "../components/EndgameScenarioLab";
 import { EndgameTaxAndSsPanel } from "../components/EndgameTaxAndSsPanel";
+import { InfoTooltip } from "../components/InfoTooltip";
 import {
   LeanGuardrailsStrip,
   loadGuardrailPrefs,
@@ -356,7 +357,11 @@ export const EndgamePage: React.FC<Props> = ({
   const kpiStrip = (
     <div className="grid grid-cols-2 lg:grid-cols-5 gap-3">
       <div className="bg-slate-900/70 border border-slate-800 rounded-xl p-4">
-        <div className="text-xs text-slate-400">Monte Carlo Success</div>
+        <div className="text-xs text-slate-400">
+          <InfoTooltip term="monte_carlo_success" showIcon>
+            Monte Carlo Success
+          </InfoTooltip>
+        </div>
         <div
           className={`text-xl font-bold tabular-nums mt-1 ${
             mc.success_rate_pct >= 85
@@ -736,7 +741,11 @@ export const EndgamePage: React.FC<Props> = ({
                   />
                 </label>
                 <label className="space-y-1">
-                  <span className="text-slate-400 block">MFJ IRMAA Cliff ($/yr)</span>
+                  <span className="text-slate-400 block">
+                    <InfoTooltip term="magi_cliff" showIcon>
+                      MFJ IRMAA Cliff ($/yr)
+                    </InfoTooltip>
+                  </span>
                   <input
                     type="number"
                     step="1000"
@@ -963,9 +972,17 @@ export const EndgamePage: React.FC<Props> = ({
                   <th className="py-2.5 px-2 text-right">Pension</th>
                   <th className="py-2.5 px-2 text-right">Divs</th>
                   <th className="py-2.5 px-2 text-right">Spend+HC</th>
-                  <th className="py-2.5 px-2 text-right">RMD</th>
+                  <th className="py-2.5 px-2 text-right">
+                    <InfoTooltip term="rmd_tax_drag" showIcon>
+                      RMD
+                    </InfoTooltip>
+                  </th>
                   {(plan.roth_conversion_bracket_pct > 0 || s.lifetime_roth_converted_real > 0) && (
-                    <th className="py-2.5 px-2 text-right">Roth Conv</th>
+                    <th className="py-2.5 px-2 text-right">
+                      <InfoTooltip term="roth_conversion" showIcon>
+                        Roth Conv
+                      </InfoTooltip>
+                    </th>
                   )}
                   <th className="py-2.5 px-2 text-right">Est Tax</th>
                   <th className="py-2.5 px-2 text-right">Draw</th>

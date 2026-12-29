@@ -7,6 +7,7 @@ import hashlib
 import hmac
 import ipaddress
 import json
+from pathlib import Path
 import secrets
 import sqlite3
 import threading
@@ -16,6 +17,7 @@ from typing import Any, Dict, List, Mapping, Optional
 from fastapi import APIRouter, HTTPException, Request, Response
 from pydantic import BaseModel
 
+from . import database as _db_mod
 from .database import get_connection
 
 ALPHA_SESSION_COOKIE = "credenza_alpha_session"
@@ -64,6 +66,7 @@ _ALPHA_UNLOCKED_CTX: ContextVar[bool] = ContextVar("credenza_alpha_unlocked", de
 _SESSION_LOCK = threading.Lock()
 _ACTIVE_SESSIONS: set[str] = set()
 _FAILED_ATTEMPTS: Dict[str, List[float]] = {}
+_LOCK_RECORD_CACHE: Dict[str, Dict[str, Any]] = {}
 _LOCALHOST_MANUAL_LOCK: bool = False
 _TRUSTED_MANUAL_LOCK_IPS: set[str] = set()
 
@@ -100,11 +103,12 @@ def reset_alpha_unlocked_context(tok: Token) -> None:
 
 
 def reset_alpha_lock_runtime_state() -> None:
-    """Clear in-memory sessions and failed-attempt counters (intended for tests)."""
+    """Clear in-memory sessions, lock-record cache, and failed-attempt counters (intended for tests)."""
     global _LOCALHOST_MANUAL_LOCK
     with _SESSION_LOCK:
         _ACTIVE_SESSIONS.clear()
         _FAILED_ATTEMPTS.clear()
+        _LOCK_RECORD_CACHE.clear()
         _LOCALHOST_MANUAL_LOCK = False
         _TRUSTED_MANUAL_LOCK_IPS.clear()
 
@@ -140,6 +144,23 @@ def _sanitize_trusted_ips(raw: Any) -> List[Dict[str, str]]:
     return out
 
 
+def _conn_db_key(conn: sqlite3.Connection) -> str:
+    try:
+        row = conn.execute("PRAGMA database_list").fetchone()
+        if row and row[2]:
+            return str(Path(str(row[2])).resolve())
+    except Exception:
+        pass
+    return ""
+
+
+def _default_db_key() -> str:
+    try:
+        return str(Path(str(_db_mod.DB_PATH)).resolve())
+    except Exception:
+        return ""
+
+
 def get_alpha_lock_record(conn: sqlite3.Connection) -> Dict[str, Any]:
     default_rec: Dict[str, Any] = {
         "enabled": False,
@@ -149,6 +170,12 @@ def get_alpha_lock_record(conn: sqlite3.Connection) -> Dict[str, Any]:
         "bypass_localhost": True,
         "trusted_ips": [],
     }
+    db_key = _conn_db_key(conn)
+    if db_key and db_key != ":memory:":
+        with _SESSION_LOCK:
+            cached = _LOCK_RECORD_CACHE.get(db_key)
+            if cached is not None:
+                return {**cached, "trusted_ips": list(cached.get("trusted_ips") or [])}
     try:
         row = conn.execute(
             "SELECT value FROM core_settings WHERE key = ?",
@@ -157,6 +184,9 @@ def get_alpha_lock_record(conn: sqlite3.Connection) -> Dict[str, Any]:
     except sqlite3.OperationalError:
         return default_rec
     if not row or not row["value"]:
+        if db_key and db_key != ":memory:":
+            with _SESSION_LOCK:
+                _LOCK_RECORD_CACHE[db_key] = dict(default_rec)
         return default_rec
     try:
         parsed = json.loads(row["value"])
@@ -164,7 +194,7 @@ def get_alpha_lock_record(conn: sqlite3.Connection) -> Dict[str, Any]:
         return default_rec
     if not isinstance(parsed, dict):
         return default_rec
-    return {
+    rec = {
         "enabled": bool(parsed.get("enabled", False)),
         "salt_b64": str(parsed.get("salt_b64") or ""),
         "hash_b64": str(parsed.get("hash_b64") or ""),
@@ -172,6 +202,10 @@ def get_alpha_lock_record(conn: sqlite3.Connection) -> Dict[str, Any]:
         "bypass_localhost": bool(parsed.get("bypass_localhost", True)),
         "trusted_ips": _sanitize_trusted_ips(parsed.get("trusted_ips")),
     }
+    if db_key and db_key != ":memory:":
+        with _SESSION_LOCK:
+            _LOCK_RECORD_CACHE[db_key] = {**rec, "trusted_ips": list(rec["trusted_ips"])}
+    return rec
 
 
 def is_alpha_pin_enabled(conn: sqlite3.Connection) -> bool:
@@ -202,6 +236,10 @@ def _save_alpha_lock_record(conn: sqlite3.Connection, rec: Dict[str, Any]) -> No
         (ALPHA_LOCK_SETTINGS_KEY, json.dumps(rec)),
     )
     conn.commit()
+    db_key = _conn_db_key(conn)
+    if db_key and db_key != ":memory:":
+        with _SESSION_LOCK:
+            _LOCK_RECORD_CACHE[db_key] = {**rec, "trusted_ips": list(rec.get("trusted_ips") or [])}
 
 
 def set_alpha_pin(
@@ -313,6 +351,8 @@ def is_loopback_host(
     headers: Optional[Mapping[str, str]] = None,
 ) -> bool:
     """Return True only when the connection originates from loopback and isn't forwarded from LAN/WAN."""
+    if not _is_raw_loopback_ip(host):
+        return False
     if headers:
         xff = None
         for key, val in headers.items():
@@ -320,10 +360,11 @@ def is_loopback_host(
                 xff = val
                 break
         if xff and str(xff).strip():
-            first_hop = str(xff).split(",")[0].strip()
-            if not _is_raw_loopback_ip(first_hop):
+            # Trust only the rightmost hop appended by the local reverse proxy.
+            proxy_hop = str(xff).split(",")[-1].strip()
+            if not _is_raw_loopback_ip(proxy_hop):
                 return False
-    return _is_raw_loopback_ip(host)
+    return True
 
 
 def _normalize_raw_ip(raw_host: Optional[str]) -> str:
@@ -356,11 +397,17 @@ def _effective_client_ip(
     client_host: Optional[str],
     headers: Optional[Mapping[str, str]] = None,
 ) -> str:
+    # Only honor X-Forwarded-For when the TCP peer itself is a local reverse proxy on loopback,
+    # taking the rightmost hop appended by that proxy. If a direct non-loopback peer sends
+    # X-Forwarded-For, fail closed ("") so neither spoofing nor proxying can bypass PIN lock.
     if headers:
         for key, val in headers.items():
             if str(key).lower() == "x-forwarded-for" and str(val).strip():
-                first_hop = str(val).split(",")[0].strip()
-                return _normalize_raw_ip(first_hop)
+                if _is_raw_loopback_ip(client_host):
+                    last_hop = str(val).split(",")[-1].strip()
+                    norm_hop = _normalize_raw_ip(last_hop)
+                    return norm_hop
+                return ""
     return _normalize_raw_ip(client_host)
 
 
@@ -406,18 +453,17 @@ def remove_alpha_trusted_ip(conn: sqlite3.Connection, ip: str) -> Dict[str, Any]
     return rec
 
 
-def is_alpha_unlocked_for_cookie(
-    conn: sqlite3.Connection,
+def _is_alpha_unlocked_from_record(
+    rec: Dict[str, Any],
     cookie_val: Optional[str],
     *,
     client_host: Optional[str] = None,
     headers: Optional[Mapping[str, str]] = None,
 ) -> bool:
-    if not is_alpha_pin_enabled(conn):
+    if not (rec.get("enabled") and rec.get("salt_b64") and rec.get("hash_b64")):
         return True
     if is_alpha_session_valid(cookie_val):
         return True
-    rec = get_alpha_lock_record(conn)
     if rec.get("bypass_localhost", True) and is_loopback_host(client_host, headers):
         with _SESSION_LOCK:
             manual_locked = _LOCALHOST_MANUAL_LOCK
@@ -432,6 +478,40 @@ def is_alpha_unlocked_for_cookie(
             if not manually_locked:
                 return True
     return False
+
+
+def is_alpha_unlocked_fast(
+    cookie_val: Optional[str],
+    *,
+    client_host: Optional[str] = None,
+    headers: Optional[Mapping[str, str]] = None,
+) -> bool:
+    """Fast middleware check that avoids opening SQLite on every request once cached."""
+    db_key = _default_db_key()
+    cached: Optional[Dict[str, Any]] = None
+    if db_key:
+        with _SESSION_LOCK:
+            hit = _LOCK_RECORD_CACHE.get(db_key)
+            if hit is not None:
+                cached = {**hit, "trusted_ips": list(hit.get("trusted_ips") or [])}
+    if cached is not None:
+        return _is_alpha_unlocked_from_record(cached, cookie_val, client_host=client_host, headers=headers)
+    conn = get_connection()
+    try:
+        return is_alpha_unlocked_for_cookie(conn, cookie_val, client_host=client_host, headers=headers)
+    finally:
+        conn.close()
+
+
+def is_alpha_unlocked_for_cookie(
+    conn: sqlite3.Connection,
+    cookie_val: Optional[str],
+    *,
+    client_host: Optional[str] = None,
+    headers: Optional[Mapping[str, str]] = None,
+) -> bool:
+    rec = get_alpha_lock_record(conn)
+    return _is_alpha_unlocked_from_record(rec, cookie_val, client_host=client_host, headers=headers)
 
 
 def is_alpha_api_path(path: str) -> bool:
@@ -541,11 +621,18 @@ def alpha_lock_settings(request: Request):
     conn = get_connection()
     try:
         rec = get_alpha_lock_record(conn)
-        eff_ip = _effective_client_ip(_client_key(request), request.headers)
+        client_host = _client_key(request)
+        eff_ip = _effective_client_ip(client_host, request.headers)
+        unlocked = is_alpha_unlocked_for_cookie(
+            conn,
+            request.cookies.get(ALPHA_SESSION_COOKIE),
+            client_host=client_host,
+            headers=request.headers,
+        )
         return {
             "enabled": is_alpha_pin_enabled(conn),
             "bypass_localhost": bool(rec.get("bypass_localhost", True)),
-            "trusted_ips": list(rec.get("trusted_ips") or []),
+            "trusted_ips": list(rec.get("trusted_ips") or []) if unlocked else [],
             "client_ip": eff_ip,
         }
     finally:

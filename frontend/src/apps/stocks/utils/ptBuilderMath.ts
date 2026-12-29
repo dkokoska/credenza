@@ -1,12 +1,150 @@
 import type {
+  PriceTargetReverseDcf,
   PtBuilderInputs,
   PtBuilderOutput,
+  PtDcfInputs,
   PtExceptionFlag,
   PtImpliedExpectations,
   PtMethodResult,
   PtSensitivityCell,
   PtWaterfallStep,
 } from "../types";
+
+function evalCustomDcfLocal(
+  currentPrice: number,
+  di: PtDcfInputs,
+  gDeltaPp: number,
+  rDeltaPp: number,
+  enabledEvidenceDeltaUsd: number,
+  forwardPe: number | null
+): { pureFv: number | null; adjFv: number | null; reverseDcf: PriceTargetReverseDcf | null } {
+  const metric0 = Number(di.metric0 || 0);
+  if (metric0 <= 0 && !(di.accounting_lens === "financials_excess_return" && di.bv0 && di.bv0 > 0)) {
+    return { pureFv: null, adjFv: null, reverseDcf: null };
+  }
+  const g0 = clamp((Number(di.g0_pct || 0) + gDeltaPp) / 100, -0.25, 2.0);
+  const gTerm = clamp(Number(di.g_term_pct || 3) / 100, 0.005, 0.06);
+  const dec = clamp(Number(di.decay || 0.72), 0.3, 0.92);
+  const rDisc = clamp((Number(di.hurdle_pct || 9.5) + rDeltaPp) / 100, 0.05, 0.22);
+  let conv = clamp(Number(di.oe_conv || 0.85), 0.1, 1.1);
+  const reinv = clamp(Number(di.exit_reinv_keep || 0.8), 0.4, 1.0);
+  let pureFv = 0;
+  let exitMult = 15;
+
+  if (di.accounting_lens === "reit_affo") {
+    let pv = 0;
+    let cf = metric0;
+    for (let t = 1; t <= 10; t++) {
+      cf *= 1 + (gTerm + (g0 - gTerm) * Math.pow(dec, t - 1));
+      pv += cf / Math.pow(1 + rDisc, t);
+    }
+    const spread = Math.max(0.04, rDisc - gTerm);
+    pureFv = Math.max(0.5, pv + (cf * (1 + gTerm) / spread) / Math.pow(1 + rDisc, 10));
+    exitMult = (1 + gTerm) / spread;
+  } else if (di.accounting_lens === "financials_excess_return" && di.bv0 && di.bv0 > 0) {
+    const roe0 = clamp(Number(di.roe0_pct ?? 12) / 100, 0.02, 0.35);
+    const roeTerm = roe0 > rDisc ? Math.min(roe0, rDisc + 0.035) : Math.max(roe0, rDisc - 0.015);
+    const ret = clamp(1 - Number(di.payout_ratio ?? 0.35), 0.2, 0.75);
+    let bv = di.bv0;
+    let pvEx = 0;
+    for (let t = 1; t <= 10; t++) {
+      const rt = roeTerm + (roe0 - roeTerm) * Math.pow(dec, t - 1);
+      pvEx += (bv * (rt - rDisc)) / Math.pow(1 + rDisc, t);
+      bv *= 1 + clamp(rt * ret, 0.01, 0.12);
+    }
+    const tvEx = (bv * Math.max(0, roeTerm - rDisc)) / Math.max(0.04, rDisc - 0.03);
+    pureFv = Math.max(di.bv0 * 0.4, di.bv0 + pvEx + tvEx / Math.pow(1 + rDisc, 10));
+    exitMult = clamp(1 / Math.max(0.05, rDisc - 0.03), 7, 18);
+  } else if (di.accounting_lens === "hypergrowth_rev_dcf") {
+    const curOpm = clamp(Number(di.cur_opm_pct ?? -10) / 100, -0.4, 0.3);
+    const targetOpm = clamp(Number(di.target_opm_pct ?? 25) / 100, 0.05, 0.5);
+    let rev = metric0;
+    let pv = 0;
+    let fcfLast = 0;
+    for (let t = 1; t <= 10; t++) {
+      rev *= 1 + (gTerm + (g0 - gTerm) * Math.pow(dec, t - 1));
+      const opmT = curOpm + (targetOpm - curOpm) * Math.min(1, t / 5.5);
+      fcfLast = rev * opmT * 0.79 * 0.88;
+      pv += fcfLast / Math.pow(1 + rDisc, t);
+    }
+    const spread = Math.max(0.045, rDisc - gTerm);
+    pureFv = Math.max(0.5, pv + (Math.max(0, fcfLast) * (1 + gTerm) / spread) / Math.pow(1 + rDisc, 10));
+    conv = targetOpm * 0.79 * 0.88;
+    exitMult = conv * (1 + gTerm) / spread;
+  } else {
+    let pv = 0;
+    let epsT = metric0;
+    for (let t = 1; t <= 10; t++) {
+      epsT *= 1 + (gTerm + (g0 - gTerm) * Math.pow(dec, t - 1));
+      pv += (epsT * conv) / Math.pow(1 + rDisc, t);
+    }
+    const spread = Math.max(0.04, rDisc - gTerm);
+    pureFv = Math.max(0.5, pv + (epsT * reinv * (1 + gTerm) / spread) / Math.pow(1 + rDisc, 10));
+    exitMult = reinv * (1 + gTerm) / spread;
+  }
+
+  pureFv = round2(pureFv);
+  const maxDelta = pureFv * 0.4;
+  const adjFv = round2(Math.max(0.5, pureFv + clamp(enabledEvidenceDeltaUsd, -maxDelta, maxDelta)));
+
+  const m0 = metric0 > 0 ? metric0 : (di.bv0 || 1) * (Number(di.roe0_pct ?? 10) / 100);
+  const assumedExit =
+    di.accounting_lens === "hypergrowth_rev_dcf"
+      ? clamp(exitMult, 2, 14)
+      : clamp(exitMult, 6, 32);
+  let lo = -0.35;
+  let hi = 1.5;
+  for (let i = 0; i < 30; i++) {
+    const mid = 0.5 * (lo + hi);
+    let m = m0;
+    let pv = 0;
+    for (let t = 1; t <= 5; t++) {
+      m *= 1 + mid;
+      pv += (m * conv) / Math.pow(1 + rDisc, t);
+    }
+    pv += (m * assumedExit) / Math.pow(1 + rDisc, 5);
+    if (pv < currentPrice) lo = mid;
+    else hi = mid;
+  }
+  const impliedG = 0.5 * (lo + hi);
+  const consG = clamp(g0, -0.25, 0.8);
+  let mc = m0;
+  let pvC = 0;
+  for (let t = 1; t <= 5; t++) {
+    mc *= 1 + consG;
+    pvC += (mc * conv) / Math.pow(1 + rDisc, t);
+  }
+  const impliedExit = mc > 0 ? round1(clamp(((currentPrice - pvC) * Math.pow(1 + rDisc, 5)) / mc, 0.5, 250)) : null;
+  const unit = di.accounting_lens === "hypergrowth_rev_dcf" ? "EV/S" : "x";
+  const bar =
+    (forwardPe != null && forwardPe >= 70 && adjFv < currentPrice * 0.4) || (impliedG >= 0.4 && consG < 0.2)
+      ? "Optionality Bet"
+      : impliedG <= consG - 0.03 && adjFv >= currentPrice * 1.05
+      ? "Underpriced Bar"
+      : impliedG >= consG + 0.04 || adjFv <= currentPrice * 0.85
+      ? "Rich Bar"
+      : "Fair Bar";
+  const mLbl = di.metric_label || "EPS";
+  const summary =
+    impliedExit != null
+      ? `Market prices in ${(impliedG * 100 >= 0 ? "+" : "")}${(impliedG * 100).toFixed(1)}%/yr 5Y ${mLbl} growth (${assumedExit.toFixed(1)}${unit} exit), or ${impliedExit.toFixed(1)}${unit} exit at ${(consG * 100 >= 0 ? "+" : "")}${(consG * 100).toFixed(1)}%/yr.`
+      : `Market prices in ${(impliedG * 100 >= 0 ? "+" : "")}${(impliedG * 100).toFixed(1)}%/yr 5Y ${mLbl} growth.`;
+
+  return {
+    pureFv,
+    adjFv,
+    reverseDcf: {
+      implied_5y_growth_pct: round1(impliedG * 100),
+      implied_exit_multiple: impliedExit,
+      assumed_exit_multiple: round1(assumedExit),
+      consensus_5y_growth_pct: round1(consG * 100),
+      metric_label: mLbl,
+      exit_unit: unit,
+      market_bar_label: bar,
+      summary,
+    },
+  };
+}
 
 const clamp = (v: number, lo: number, hi: number): number =>
   Math.max(lo, Math.min(hi, v));
@@ -312,9 +450,51 @@ export function calculatePtPreviewLocal(
   minAsymmetryRr = 1.75,
   epsGrowthFwd: number | null = null,
   hist5yPe: number | null = null,
-  peerMedianPe: number | null = null
+  peerMedianPe: number | null = null,
+  forwardPe: number | null = null
 ): PtBuilderOutput {
-  const { methods, rawBlendedPt, unavailableEnabled } = evaluateMethodsForScale(inputs, 1, 0);
+  let valMode = inputs.valuation_mode || "multiples";
+  let dcfPureQuantPt: number | null = null;
+  let dcfEvidenceDeltaUsd: number | null = null;
+  let sotpTotalEvB: number | null = null;
+  let sotpEquityB: number | null = null;
+  let reverseDcfOut: PriceTargetReverseDcf | null = null;
+  let methods: PtMethodResult[] = [];
+  let unavailableEnabled: string[] = [];
+  let rawBlendedPt: number | null = null;
+
+  if (valMode === "dcf_evidence" && inputs.dcf_inputs) {
+    const di = inputs.dcf_inputs;
+    const disabledSet = new Set(di.disabled_evidence_ids || []);
+    const enEvDelta = (di.evidence_items || [])
+      .filter((e) => !disabledSet.has(e.id))
+      .reduce((acc, e) => acc + Number(e.delta_usd || 0), 0);
+    const res = evalCustomDcfLocal(currentPrice, di, 0, 0, enEvDelta, forwardPe);
+    dcfPureQuantPt = res.pureFv;
+    if (res.pureFv != null && res.adjFv != null) {
+      dcfEvidenceDeltaUsd = round2(res.adjFv - res.pureFv);
+      rawBlendedPt = res.adjFv;
+    }
+    reverseDcfOut = res.reverseDcf;
+  } else if (valMode === "sotp" && (inputs.sotp_segments?.length ?? 0) > 0) {
+    const sharesM = Number(inputs.shares_out_m || 0);
+    const enSegs = (inputs.sotp_segments || []).filter((s) => s.enabled && s.value_b > 0 && s.multiple > 0);
+    if (enSegs.length > 0 && sharesM > 0) {
+      const evB = enSegs.reduce((sum, s) => sum + s.value_b * s.multiple, 0);
+      const ndB = (Number(inputs.net_debt_per_share || 0) * sharesM) / 1000;
+      const eqB = Math.max(0, evB - ndB);
+      sotpTotalEvB = round2(evB);
+      sotpEquityB = round2(eqB);
+      if (eqB > 0) rawBlendedPt = round2((eqB * 1000) / sharesM);
+    }
+  } else {
+    valMode = "multiples";
+    const ev = evaluateMethodsForScale(inputs, 1, 0);
+    methods = ev.methods;
+    rawBlendedPt = ev.rawBlendedPt;
+    unavailableEnabled = ev.unavailableEnabled;
+  }
+
   const haircutPct = clamp(Number(inputs.cyclical_haircut_pct || 0), 0, 60);
   const mosPct = clamp(Number(inputs.mos_discount_pct || 0), 0, 50);
 
@@ -436,7 +616,7 @@ export function calculatePtPreviewLocal(
     });
   }
 
-  if (inputs.fcf_per_share == null || inputs.fcf_per_share <= 0) {
+  if (valMode === "multiples" && (inputs.fcf_per_share == null || inputs.fcf_per_share <= 0)) {
     exceptions.push({
       code: "NEGATIVE_OR_MISSING_FCF",
       severity: "warning",
@@ -444,7 +624,11 @@ export function calculatePtPreviewLocal(
       detail: "Free cash flow per share is missing or <= 0. FCF Multiple cannot price negative cash flow.",
       action_hint: "switch_fcf_to_ev_sales",
     });
-  } else if (inputs.fcf_source === "TTM Fallback" || inputs.fcf_source === "Normalized") {
+  } else if (
+    valMode === "multiples" &&
+    inputs.fcf_per_share != null &&
+    (inputs.fcf_source === "TTM Fallback" || inputs.fcf_source === "Normalized")
+  ) {
     exceptions.push({
       code: "USED_TTM_FCF_FALLBACK",
       severity: "info",
@@ -559,6 +743,23 @@ export function calculatePtPreviewLocal(
     }
   }
 
+  if (finalBasePt != null && currentPrice > 0 && finalBasePt < currentPrice * 0.4) {
+    const highMult = forwardPe != null && forwardPe >= 60;
+    const streetGap = inputs.street_target != null && inputs.street_target >= finalBasePt * 2;
+    if (highMult || streetGap) {
+      const parts: string[] = [];
+      if (highMult && forwardPe != null) parts.push(`${forwardPe.toFixed(0)}x fwd P/E`);
+      if (streetGap && inputs.street_target != null) parts.push(`Street mean $${inputs.street_target.toFixed(0)}`);
+      exceptions.push({
+        code: "EXTREME_MULTIPLE_OPTIONALITY",
+        severity: "warning",
+        title: "Optionality / Narrative Multiple Premium",
+        detail: `Market price ($${currentPrice.toFixed(2)}) embeds optionality well beyond current-earnings PT ($${finalBasePt.toFixed(2)}; ${parts.join(" / ")}). Consider blending Street Consensus or SOTP.`,
+        action_hint: "blend_street_optionality",
+      });
+    }
+  }
+
   const expectations = computeExpectationsLocal(
     currentPrice,
     finalBasePt,
@@ -568,31 +769,62 @@ export function calculatePtPreviewLocal(
     epsGrowthFwd
   );
 
-  const growthDeltas = [-20, -10, 0, 10, 20];
-  const multipleDeltas = [-4, -2, 0, 2, 4];
-  const cells: PtSensitivityCell[][] = growthDeltas.map((gPct) => {
-    const scale = 1 + gPct / 100;
-    return multipleDeltas.map((mDelta) => {
-      const { rawBlendedPt: cRaw } = evaluateMethodsForScale(inputs, scale, mDelta);
-      if (cRaw != null && cRaw > 0) {
-        const pt = round2(cRaw * (1 - haircutPct / 100) * (1 - mosPct / 100));
-        if (currentPrice > 0) {
-          const up = round4((pt - currentPrice) / currentPrice);
-          const zone =
-            pt < currentPrice
-              ? "below_price"
-              : up < 0.12
-              ? "near_price"
-              : up < 0.3
-              ? "entry_zone"
-              : "strong_upside";
-          return { growth_delta_pct: gPct, multiple_delta: mDelta, pt, upside_pct: up, zone };
-        }
-        return { growth_delta_pct: gPct, multiple_delta: mDelta, pt, upside_pct: null, zone: "near_price" };
-      }
-      return { growth_delta_pct: gPct, multiple_delta: mDelta, pt: null, upside_pct: null, zone: "na" };
+  let growthDeltas = [-20, -10, 0, 10, 20];
+  let multipleDeltas = [-4, -2, 0, 2, 4];
+  let cells: PtSensitivityCell[][] = [];
+
+  const zoneFor = (pt: number | null): { up: number | null; zone: PtSensitivityCell["zone"] } => {
+    if (pt == null || pt <= 0) return { up: null, zone: "na" };
+    if (currentPrice > 0) {
+      const up = round4((pt - currentPrice) / currentPrice);
+      const zone = pt < currentPrice ? "below_price" : up < 0.12 ? "near_price" : up < 0.3 ? "entry_zone" : "strong_upside";
+      return { up, zone };
+    }
+    return { up: null, zone: "near_price" };
+  };
+
+  if (valMode === "dcf_evidence" && inputs.dcf_inputs) {
+    const di = inputs.dcf_inputs;
+    const disabledSet = new Set(di.disabled_evidence_ids || []);
+    const enEvDelta = (di.evidence_items || [])
+      .filter((e) => !disabledSet.has(e.id))
+      .reduce((acc, e) => acc + Number(e.delta_usd || 0), 0);
+    growthDeltas = [-4, -2, 0, 2, 4];
+    multipleDeltas = [-2, -1, 0, 1, 2];
+    cells = growthDeltas.map((gD) =>
+      multipleDeltas.map((rD) => {
+        const res = evalCustomDcfLocal(currentPrice, di, gD, rD, enEvDelta, forwardPe);
+        const pt = res.adjFv != null && res.adjFv > 0 ? round2(res.adjFv * (1 - haircutPct / 100) * (1 - mosPct / 100)) : null;
+        const { up, zone } = zoneFor(pt);
+        return { growth_delta_pct: gD, multiple_delta: rD, pt, upside_pct: up, zone };
+      })
+    );
+  } else if (valMode === "sotp" && (inputs.sotp_segments?.length ?? 0) > 0) {
+    const sharesM = Number(inputs.shares_out_m || 0);
+    const enSegs = (inputs.sotp_segments || []).filter((s) => s.enabled && s.value_b > 0 && s.multiple > 0);
+    const ndB = (Number(inputs.net_debt_per_share || 0) * sharesM) / 1000;
+    cells = growthDeltas.map((gPct) => {
+      const scale = 1 + gPct / 100;
+      return multipleDeltas.map((mD) => {
+        const evB = enSegs.reduce((sum, s) => sum + s.value_b * scale * Math.max(0.5, s.multiple + mD), 0);
+        const eqB = Math.max(0, evB - ndB);
+        const cRaw = enSegs.length > 0 && sharesM > 0 && eqB > 0 ? (eqB * 1000) / sharesM : null;
+        const pt = cRaw != null ? round2(cRaw * (1 - haircutPct / 100) * (1 - mosPct / 100)) : null;
+        const { up, zone } = zoneFor(pt);
+        return { growth_delta_pct: gPct, multiple_delta: mD, pt, upside_pct: up, zone };
+      });
     });
-  });
+  } else {
+    cells = growthDeltas.map((gPct) => {
+      const scale = 1 + gPct / 100;
+      return multipleDeltas.map((mDelta) => {
+        const { rawBlendedPt: cRaw } = evaluateMethodsForScale(inputs, scale, mDelta);
+        const pt = cRaw != null && cRaw > 0 ? round2(cRaw * (1 - haircutPct / 100) * (1 - mosPct / 100)) : null;
+        const { up, zone } = zoneFor(pt);
+        return { growth_delta_pct: gPct, multiple_delta: mDelta, pt, upside_pct: up, zone };
+      });
+    });
+  }
 
   return {
     current_price: round2(currentPrice),
@@ -624,5 +856,11 @@ export function calculatePtPreviewLocal(
       multiple_deltas: multipleDeltas,
       cells,
     },
+    valuation_mode: valMode,
+    dcf_pure_quant_pt: dcfPureQuantPt,
+    dcf_evidence_delta_usd: dcfEvidenceDeltaUsd,
+    sotp_total_ev_b: sotpTotalEvB,
+    sotp_equity_b: sotpEquityB,
+    reverse_dcf: reverseDcfOut,
   };
 }

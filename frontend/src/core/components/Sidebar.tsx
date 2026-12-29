@@ -38,7 +38,7 @@ const SidebarMetisButton: React.FC<{ isActive?: boolean; onClick?: () => void }>
     <button
       type="button"
       onClick={() => onClick?.()}
-      title="Open full-page Metis Studio (#/metis)"
+      title={isActive ? "Close Metis Studio" : "Open full-page Metis Studio (#/metis)"}
       className={`w-full flex items-center justify-between px-2.5 py-2 rounded-lg text-[13px] font-medium text-left transition ${
         highlighted
           ? "bg-violet-500/15 text-violet-200 border border-violet-500/35"
@@ -90,6 +90,7 @@ interface Props {
   onNavigateHash: (hash: string) => void;
   onSwitchApp: (app: AppManifest) => void;
   onToggleSystem?: () => void;
+  onToggleMetis?: () => void;
 }
 
 function formatShortModelName(raw: string): string {
@@ -384,8 +385,10 @@ export const Sidebar: React.FC<Props> = ({
   onNavigateHash,
   onSwitchApp,
   onToggleSystem,
+  onToggleMetis,
 }) => {
   const handleSystemClick = () => (onToggleSystem ? onToggleSystem() : onNavigateHash("#/system"));
+  const handleMetisClick = () => (onToggleMetis ? onToggleMetis() : onNavigateHash("#/metis"));
   const [switcherOpen, setSwitcherOpen] = useState(false);
   const [mobileOpen, setMobileOpen] = useState(false);
   const [collapsed, setCollapsed] = useState<boolean>(() => {
@@ -452,6 +455,46 @@ export const Sidebar: React.FC<Props> = ({
     }, 2000);
     return () => window.clearInterval(timer);
   }, [deskOpen]);
+
+  const handleToggleDeskCompanion = () => {
+    const isAlreadyOpen = deskOpen || Boolean(deskPopupRef.current && !deskPopupRef.current.closed);
+    if (isAlreadyOpen) {
+      if (typeof BroadcastChannel !== "undefined") {
+        try {
+          const ch = new BroadcastChannel("credenza-companion");
+          ch.postMessage({ type: "close_companion" });
+          ch.close();
+        } catch {
+          // ignore
+        }
+      }
+      if (deskPopupRef.current && !deskPopupRef.current.closed) {
+        try {
+          deskPopupRef.current.close();
+        } catch {
+          // ignore
+        }
+      }
+      deskPopupRef.current = null;
+      lastCompanionHeartbeatRef.current = 0;
+      setDeskOpen(false);
+      return;
+    }
+    const params = new URLSearchParams({ popout: "1", app: activeApp.id, automove: "1" });
+    const url = `${window.location.origin}${window.location.pathname}#/companion?${params.toString()}`;
+    const popupWidth = Math.min(2560, Math.max(1280, window.screen.availWidth - 40));
+    const pop = window.open(
+      url,
+      "credenza-desk-companion",
+      `popup=yes,width=${popupWidth},height=680,menubar=no,toolbar=no,location=no,status=no,resizable=yes`
+    );
+    if (pop) {
+      deskPopupRef.current = pop;
+      lastCompanionHeartbeatRef.current = Date.now();
+      setDeskOpen(true);
+      pop.focus();
+    }
+  };
 
   const toggleCollapsed = () => {
     if (isMetisActive) {
@@ -599,12 +642,21 @@ export const Sidebar: React.FC<Props> = ({
             </div>
           </div>
         </div>
-        <div className="flex items-center gap-1.5 shrink-0">
+        <div className="flex items-center gap-1 shrink-0">
+          <button
+            type="button"
+            onClick={() => window.dispatchEvent(new CustomEvent("credenza:open-metis-status"))}
+            aria-label="Open Metis status, mood and sleep controls"
+            className="min-h-[36px] px-2 rounded-lg bg-violet-500/15 border border-violet-500/35 text-violet-200 hover:bg-violet-500/25 inline-flex items-center gap-1 text-[11px] font-bold touch-manipulation transition"
+          >
+            <Sparkles className="w-3.5 h-3.5 text-amber-300 shrink-0" />
+            <span>Metis</span>
+          </button>
           <button
             type="button"
             onClick={() => window.dispatchEvent(new CustomEvent("credenza:open-command-palette"))}
             aria-label="Search Credenza"
-            className="p-2 rounded-lg bg-slate-900 border border-slate-700 text-slate-300 hover:text-cyan-300 hover:bg-slate-800 transition"
+            className="min-h-[36px] min-w-[36px] flex items-center justify-center rounded-lg bg-slate-900 border border-slate-700 text-slate-300 hover:text-cyan-300 hover:bg-slate-800 touch-manipulation transition"
           >
             <Search className="w-4 h-4" />
           </button>
@@ -612,7 +664,7 @@ export const Sidebar: React.FC<Props> = ({
             type="button"
             onClick={() => window.dispatchEvent(new CustomEvent("credenza:open-clip-inbox"))}
             aria-label="Open Clip Stash"
-            className="p-2 rounded-lg bg-slate-900 border border-slate-700 text-slate-300 hover:text-amber-300 hover:bg-slate-800 transition"
+            className="min-h-[36px] min-w-[36px] flex items-center justify-center rounded-lg bg-slate-900 border border-slate-700 text-slate-300 hover:text-amber-300 hover:bg-slate-800 touch-manipulation transition"
           >
             <Bookmark className="w-4 h-4" />
           </button>
@@ -620,7 +672,7 @@ export const Sidebar: React.FC<Props> = ({
             type="button"
             onClick={() => setMobileOpen((o) => !o)}
             aria-label={mobileOpen ? "Close menu" : "Open menu"}
-            className="p-2 rounded-lg bg-slate-900 border border-slate-700 text-slate-200 hover:bg-slate-800 transition"
+            className="min-h-[36px] min-w-[36px] flex items-center justify-center rounded-lg bg-slate-900 border border-slate-700 text-slate-200 hover:bg-slate-800 touch-manipulation transition"
           >
             {mobileOpen ? <X className="w-4 h-4" /> : <Menu className="w-4 h-4" />}
           </button>
@@ -802,7 +854,7 @@ export const Sidebar: React.FC<Props> = ({
                 isActive={isMetisActive}
                 onClick={() => {
                   setMobileOpen(false);
-                  onNavigateHash("#/metis");
+                  handleMetisClick();
                 }}
               />
               <button
@@ -961,8 +1013,9 @@ export const Sidebar: React.FC<Props> = ({
                 type="button"
                 onClick={() => {
                   setSwitcherOpen(false);
-                  onNavigateHash("#/metis");
+                  handleMetisClick();
                 }}
+                title={isMetisActive ? "Close Metis Studio" : "Open full-page Metis Studio (#/metis)"}
                 className={`w-full flex items-center justify-between gap-2 px-2 py-1.5 rounded-lg text-left transition ${
                   isMetisActive
                     ? "bg-violet-500/15 border border-violet-500/35 text-violet-100"
@@ -1117,33 +1170,13 @@ export const Sidebar: React.FC<Props> = ({
 
       <div className="mt-auto">
         <div className="px-3 pt-3 pb-3 border-t border-slate-800/80 space-y-1">
-          <SidebarMetisButton isActive={isMetisActive} onClick={() => onNavigateHash("#/metis")} />
+          <SidebarMetisButton isActive={isMetisActive} onClick={handleMetisClick} />
           <button
             type="button"
-            onClick={() => {
-              if (deskPopupRef.current && !deskPopupRef.current.closed) {
-                deskPopupRef.current.focus();
-                setDeskOpen(true);
-                return;
-              }
-              const params = new URLSearchParams({ popout: "1", app: activeApp.id, automove: "1" });
-              const url = `${window.location.origin}${window.location.pathname}#/companion?${params.toString()}`;
-              const popupWidth = Math.min(2560, Math.max(1280, window.screen.availWidth - 40));
-              const pop = window.open(
-                url,
-                "credenza-desk-companion",
-                `popup=yes,width=${popupWidth},height=680,menubar=no,toolbar=no,location=no,status=no,resizable=yes`
-              );
-              if (pop) {
-                deskPopupRef.current = pop;
-                lastCompanionHeartbeatRef.current = Date.now();
-                setDeskOpen(true);
-                pop.focus();
-              }
-            }}
+            onClick={handleToggleDeskCompanion}
             title={
               deskOpen
-                ? "Focus open Desk Companion window"
+                ? "Close Desk Companion window"
                 : "Open 2560x720 Desk Companion pop-out window (Clock, Weather, Timer, Tickers & Auto-Follow)"
             }
             className={`w-full flex items-center justify-between px-2.5 py-2 rounded-lg text-[13px] font-medium text-left transition ${

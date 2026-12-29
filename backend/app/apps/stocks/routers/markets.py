@@ -3,7 +3,11 @@ from typing import Optional
 
 from fastapi import APIRouter, HTTPException, Query
 
+from ..alexandria_intel import get_cme_fedwatch
+from ..frankfurter_fx import convert_ecb_fx, get_ecb_fx_snapshot
 from ..db import get_alpha_connection as get_connection
+from ....core.alexandria_client import get_alexandria_budget_status
+from ....core.database import get_connection as get_core_connection
 from ..macro_engine import (
     generate_macro_forecast,
     get_cached_macro_forecast,
@@ -35,6 +39,37 @@ def read_macro_horizon(force_refresh: bool = Query(default=False)):
     conn = get_connection()
     try:
         return get_macro_horizon(conn, force_refresh=force_refresh)
+    finally:
+        conn.close()
+
+
+@router.get("/fedwatch")
+def read_cme_fedwatch(force_refresh: bool = Query(default=False)):
+    return get_cme_fedwatch(force=force_refresh)
+
+
+@router.get("/fx-ecb")
+def read_ecb_fx_rates(force_refresh: bool = Query(default=False)):
+    return get_ecb_fx_snapshot(force=force_refresh)
+
+
+@router.get("/fx-convert")
+def read_ecb_fx_convert(
+    amount: float = Query(default=100.0, gt=0),
+    from_ccy: str = Query(default="USD", min_length=3, max_length=3),
+    to_ccy: str = Query(default="EUR", min_length=3, max_length=3),
+):
+    try:
+        return convert_ecb_fx(amount, from_ccy, to_ccy)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@router.get("/alexandria/budget")
+def read_alexandria_budget(include_remote: bool = Query(default=False)):
+    conn = get_core_connection()
+    try:
+        return get_alexandria_budget_status(conn, fetch_remote_balance=include_remote)
     finally:
         conn.close()
 

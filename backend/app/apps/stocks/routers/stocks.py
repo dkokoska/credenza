@@ -7,6 +7,7 @@ from typing import Any, Dict, List, Optional, Tuple
 from fastapi import APIRouter, HTTPException, Query
 
 from ..db import get_alpha_connection as get_connection, resolve_alpha_db_path
+from ..alexandria_intel import fetch_ticker_alt_data, get_ticker_alt_data_cached
 from ..alerts import dismiss_all_stock_alerts, dismiss_stock_alert, get_stock_alerts
 from ..durability import (
     cancel_valuation_upgrade_job,
@@ -986,3 +987,26 @@ def get_stock_finnhub_pulse(symbol: str, force_refresh: bool = Query(default=Fal
         return get_finnhub_pulse(conn, symbol, force_refresh=force_refresh)
     finally:
         conn.close()
+
+
+@router.get("/stocks/{symbol}/alt-data")
+def get_stock_alt_data(symbol: str):
+    """Read cached Firecrawl Alexandria alt-data for a ticker (0 credits)."""
+    return get_ticker_alt_data_cached(symbol)
+
+
+@router.post("/stocks/{symbol}/alt-data/fetch")
+def post_stock_alt_data_fetch(symbol: str, payload: Dict[str, Any]):
+    """Explicitly fetch selected Alexandria alt-data sections (Quiver / Benzinga)."""
+    sections = payload.get("sections") if isinstance(payload, dict) else None
+    if not isinstance(sections, list) or not sections:
+        raise HTTPException(status_code=400, detail="Provide a non-empty 'sections' list.")
+    try:
+        return fetch_ticker_alt_data(
+            symbol,
+            sections=[str(s) for s in sections],
+            force=bool(payload.get("force", False)),
+            allow_over_cap=bool(payload.get("allow_over_cap", False)),
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))

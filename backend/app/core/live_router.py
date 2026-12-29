@@ -1,7 +1,9 @@
 import asyncio
 from datetime import datetime, timezone
+import hmac
 import json
 import logging
+import os
 import time
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
@@ -222,6 +224,19 @@ async def gemini_live_websocket(
 ):
     await websocket.accept()
 
+    expected_briefcase_tok = (os.environ.get("BRIEFCASE_ACCESS_TOKEN") or "").strip()
+    if expected_briefcase_tok:
+        provided_tok = (
+            websocket.cookies.get("briefcase_token")
+            or websocket.headers.get("x-briefcase-token")
+            or websocket.query_params.get("token")
+            or ""
+        ).strip()
+        if not provided_tok or not hmac.compare_digest(provided_tok, expected_briefcase_tok):
+            await websocket.send_json({"type": "error", "message": "Briefcase access token required."})
+            await websocket.close(code=1008)
+            return
+
     core_conn = get_connection()
     alpha_unlocked = True
     try:
@@ -239,6 +254,11 @@ async def gemini_live_websocket(
         )
     finally:
         core_conn.close()
+
+    if (app or "").strip().lower() in ("stocks", "alpha") and not alpha_unlocked:
+        await websocket.send_json({"type": "error", "message": "Alpha is PIN-locked."})
+        await websocket.close(code=1008)
+        return
 
     live_model = get_active_gemini_live_model()
     clean_voice = voice if voice in LIVE_VOICES else "Aoede"

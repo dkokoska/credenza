@@ -561,3 +561,311 @@ def test_reel_shorts_flag_preserved_across_enrichment(reel_client):
     assert "vid_trailer_71" in vids
 
 
+def test_reel_credenza_channels_included_without_double_counting(reel_client, monkeypatch):
+    from app.apps.reel import db as reel_db
+
+    _db_file, client = reel_client
+    conn = reel_db.get_reel_connection()
+    try:
+        folder = reel_db.create_folder(conn, "AI & Tech", color="rose")
+        reel_db.upsert_channel(conn, "UCoverlap01", "Overlap Ch", folder_id=folder["id"])
+        reel_db.upsert_channel(conn, "UCdisabled01", "Disabled Overlap", folder_id=folder["id"])
+        reel_db.update_channel(conn, "UCdisabled01", enabled=False)
+
+        reel_db.upsert_video(
+            conn,
+            {
+                "video_id": "v_overlap_1",
+                "channel_id": "UCoverlap01",
+                "channel_title": "Overlap Ch",
+                "title": "Overlap Video",
+                "published_at": "2026-12-28T18:00:00+00:00",
+                "is_short": False,
+            },
+            commit=True,
+        )
+        reel_db.upsert_video(
+            conn,
+            {
+                "video_id": "v_disabled_1",
+                "channel_id": "UCdisabled01",
+                "channel_title": "Disabled Overlap",
+                "title": "Disabled Video",
+                "published_at": "2026-12-28T17:00:00+00:00",
+                "is_short": False,
+            },
+            commit=True,
+        )
+        reel_db.upsert_video(
+            conn,
+            {
+                "video_id": "v_cred_only_1",
+                "channel_id": "UCcredOnly01",
+                "channel_title": "Cred Only Ch",
+                "title": "Credenza Video",
+                "published_at": "2026-12-28T16:00:00+00:00",
+                "is_short": False,
+            },
+            commit=True,
+        )
+        reel_db.set_setting(conn, "include_credenza_channels", "1")
+    finally:
+        conn.close()
+
+    fake_credenza = [
+        {
+            "channel_id": "UCoverlap01",
+            "title": "Overlap Ch",
+            "handle": "@overlap",
+            "thumbnail_url": None,
+            "description": "Tracked in Credenza (Alpha)",
+            "folder_id": None,
+            "folder_name": "Credenza",
+            "folder_color": "cyan",
+            "source": "credenza:alpha",
+            "oauth_subscription_id": None,
+            "enabled": True,
+            "added_at": "",
+            "last_fetched_at": None,
+            "video_count": 0,
+            "is_credenza_virtual": True,
+            "credenza_apps": ["Alpha"],
+        },
+        {
+            "channel_id": "UCdisabled01",
+            "title": "Disabled Overlap",
+            "handle": "@disabled",
+            "thumbnail_url": None,
+            "description": "Tracked in Credenza (Sidequest)",
+            "folder_id": None,
+            "folder_name": "Credenza",
+            "folder_color": "cyan",
+            "source": "credenza:sidequest",
+            "oauth_subscription_id": None,
+            "enabled": True,
+            "added_at": "",
+            "last_fetched_at": None,
+            "video_count": 0,
+            "is_credenza_virtual": True,
+            "credenza_apps": ["Sidequest"],
+        },
+        {
+            "channel_id": "UCcredOnly01",
+            "title": "Cred Only Ch",
+            "handle": "@credonly",
+            "thumbnail_url": None,
+            "description": "Tracked in Credenza (Alpha)",
+            "folder_id": None,
+            "folder_name": "Credenza",
+            "folder_color": "cyan",
+            "source": "credenza:alpha",
+            "oauth_subscription_id": None,
+            "enabled": True,
+            "added_at": "",
+            "last_fetched_at": None,
+            "video_count": 0,
+            "is_credenza_virtual": True,
+            "credenza_apps": ["Alpha"],
+        },
+    ]
+    monkeypatch.setattr(reel_db, "load_credenza_suite_channels", lambda backend_dir=None: fake_credenza)
+    from app.apps.reel import router as reel_router
+
+    monkeypatch.setattr(reel_router, "load_credenza_suite_channels", lambda backend_dir=None: fake_credenza)
+
+    # 1. Channels list deduplicates overlap, attaches credenza_apps badge, and populates video_count on virtual channel
+    ch_resp = client.get("/api/reel/channels?include_credenza=true")
+    assert ch_resp.status_code == 200
+    ch_list = ch_resp.json()
+    cids = [c["channel_id"] for c in ch_list]
+    assert len(cids) == len(set(cids)) == 3
+    by_id = {c["channel_id"]: c for c in ch_list}
+    assert by_id["UCoverlap01"]["is_credenza_virtual"] is False
+    assert by_id["UCoverlap01"]["credenza_apps"] == ["Alpha"]
+    assert by_id["UCcredOnly01"]["is_credenza_virtual"] is True
+    assert by_id["UCcredOnly01"]["video_count"] == 1
+
+    # 2. Overall feed includes Credenza-only + enabled overlapping videos once each, excludes disabled overlapping channel
+    feed_resp = client.get("/api/reel/feed?unwatched_only=true&hide_shorts=true")
+    assert feed_resp.status_code == 200
+    feed_data = feed_resp.json()
+    feed_ids = [v["video_id"] for v in feed_data["items"]]
+    assert feed_data["total"] == 2
+    assert set(feed_ids) == {"v_overlap_1", "v_cred_only_1"}
+    feed_by_id = {v["video_id"]: v for v in feed_data["items"]}
+    assert feed_by_id["v_overlap_1"]["folder_name"] == "AI & Tech"
+    assert feed_by_id["v_overlap_1"]["credenza_apps"] == ["Alpha"]
+    assert feed_by_id["v_cred_only_1"]["folder_name"] == "Credenza"
+    assert feed_by_id["v_cred_only_1"]["credenza_apps"] == ["Alpha"]
+
+    # 3. Topic Hubs has zero duplicate videos and shelf totals sum exactly to overall feed total
+    hubs_resp = client.get("/api/reel/hubs?unwatched_only=true&hide_shorts=true")
+    assert hubs_resp.status_code == 200
+    shelves = hubs_resp.json()["shelves"]
+    hub_video_ids = [v["video_id"] for s in shelves for v in s["videos"]]
+    assert len(hub_video_ids) == len(set(hub_video_ids)) == 2
+    assert sum(s["total"] for s in shelves) == feed_data["total"] == 2
+    cred_shelf = next(s for s in shelves if s["folder_id"] == "credenza")
+    assert cred_shelf["total"] == 1
+    assert [v["video_id"] for v in cred_shelf["videos"]] == ["v_cred_only_1"]
+
+
+def test_reel_credenza_folder_assignment_and_ai_auto_categorize(reel_client, monkeypatch):
+    from app.apps.reel import db as reel_db, extras, router as reel_router
+
+    _db_file, client = reel_client
+    conn = reel_db.get_reel_connection()
+    try:
+        ai_folder = reel_db.create_folder(conn, "AI & Tech", color="rose")
+        fin_folder = reel_db.create_folder(conn, "Markets & Finance", color="cyan")
+        reel_db.upsert_channel(conn, "UCsubAI", "Sub AI", folder_id=ai_folder["id"])
+        reel_db.upsert_video(
+            conn,
+            {
+                "video_id": "v_sub_1",
+                "channel_id": "UCsubAI",
+                "channel_title": "Sub AI",
+                "title": "Subscribed Video",
+                "published_at": "2026-12-28T18:00:00+00:00",
+                "is_short": False,
+            },
+            commit=True,
+        )
+        reel_db.upsert_video(
+            conn,
+            {
+                "video_id": "v_virt_alpha",
+                "channel_id": "UCvirtAlpha",
+                "channel_title": "Ben Felix",
+                "title": "Factor Investing 101",
+                "published_at": "2026-12-28T17:00:00+00:00",
+                "is_short": False,
+            },
+            commit=True,
+        )
+        reel_db.upsert_video(
+            conn,
+            {
+                "video_id": "v_virt_side",
+                "channel_id": "UCvirtSide",
+                "channel_title": "Digital Foundry",
+                "title": "Shader Compilation",
+                "published_at": "2026-12-28T16:00:00+00:00",
+                "is_short": False,
+            },
+            commit=True,
+        )
+        reel_db.set_setting(conn, "include_credenza_channels", "1")
+    finally:
+        conn.close()
+
+    fake_credenza = [
+        {
+            "channel_id": "UCvirtAlpha",
+            "title": "Ben Felix",
+            "handle": "@BenFelixCSI",
+            "thumbnail_url": None,
+            "description": "Tracked in Credenza (Alpha)",
+            "folder_id": None,
+            "folder_name": "Credenza",
+            "folder_color": "cyan",
+            "source": "credenza:alpha",
+            "oauth_subscription_id": None,
+            "enabled": True,
+            "added_at": "",
+            "last_fetched_at": None,
+            "video_count": 0,
+            "is_credenza_virtual": True,
+            "credenza_apps": ["Alpha"],
+        },
+        {
+            "channel_id": "UCvirtSide",
+            "title": "Digital Foundry",
+            "handle": "@DigitalFoundry",
+            "thumbnail_url": None,
+            "description": "Tracked in Credenza (Sidequest)",
+            "folder_id": None,
+            "folder_name": "Credenza",
+            "folder_color": "cyan",
+            "source": "credenza:sidequest",
+            "oauth_subscription_id": None,
+            "enabled": True,
+            "added_at": "",
+            "last_fetched_at": None,
+            "video_count": 0,
+            "is_credenza_virtual": True,
+            "credenza_apps": ["Sidequest"],
+        },
+    ]
+    monkeypatch.setattr(reel_db, "load_credenza_suite_channels", lambda backend_dir=None: fake_credenza)
+    monkeypatch.setattr(reel_router, "load_credenza_suite_channels", lambda backend_dir=None: fake_credenza)
+    monkeypatch.setattr(extras, "load_credenza_suite_channels", lambda backend_dir=None: fake_credenza)
+
+    # 1. Initially both virtual Credenza channels report folder_id=None
+    ch_init = {c["channel_id"]: c for c in client.get("/api/reel/channels?include_credenza=true").json()}
+    assert ch_init["UCvirtAlpha"]["folder_id"] is None
+    assert ch_init["UCvirtSide"]["folder_id"] is None
+
+    # 2. Manual PATCH assigns & clears folder on virtual channel
+    pr = client.patch("/api/reel/channels/UCvirtAlpha", json={"folder_id": fin_folder["id"]})
+    assert pr.status_code == 200
+    assert pr.json()["folder_id"] == fin_folder["id"]
+    assert pr.json()["folder_name"] == "Markets & Finance"
+    assert pr.json()["video_count"] == 1
+
+    # Folder-filtered feed & folder counts include the categorized virtual channel
+    f_feed = client.get(f"/api/reel/feed?folder_id={fin_folder['id']}&unwatched_only=true&hide_shorts=true")
+    assert f_feed.status_code == 200
+    assert [v["video_id"] for v in f_feed.json()["items"]] == ["v_virt_alpha"]
+    assert f_feed.json()["items"][0]["folder_name"] == "Markets & Finance"
+    assert f_feed.json()["items"][0]["credenza_apps"] == ["Alpha"]
+
+    folders_now = {f["id"]: f for f in client.get("/api/reel/folders").json()}
+    assert folders_now[fin_folder["id"]]["channel_count"] == 1
+    assert folders_now[fin_folder["id"]]["unwatched_count"] == 1
+
+    # Topic Hubs keeps disjoint shelves: alpha in Markets & Finance, sidequest in Credenza Channels, sum == 3
+    all_feed = client.get("/api/reel/feed?unwatched_only=true&hide_shorts=true").json()
+    assert all_feed["total"] == 3
+    hubs = client.get("/api/reel/hubs?unwatched_only=true&hide_shorts=true").json()["shelves"]
+    hub_vids = [v["video_id"] for s in hubs for v in s["videos"]]
+    assert len(hub_vids) == len(set(hub_vids)) == 3
+    assert sum(s["total"] for s in hubs) == all_feed["total"] == 3
+    cred_shelf = next(s for s in hubs if s["folder_id"] == "credenza")
+    assert [v["video_id"] for v in cred_shelf["videos"]] == ["v_virt_side"]
+
+    # 3. AI Auto-Organize (only_unfiled=True, include_credenza=True) picks up ONLY UCvirtSide
+    monkeypatch.setattr(
+        extras,
+        "call_local_loaded_json",
+        lambda conn, prompt, **kw: (
+            {"assignments": [{"channel_id": "UCvirtSide", "folder": "Gaming"}]},
+            "local:test",
+        ),
+    )
+    prop = client.post("/api/reel/channels/auto-categorize", json={"only_unfiled": True, "include_credenza": True})
+    assert prop.status_code == 200
+    assert prop.json()["total_channels"] == 1
+    assert prop.json()["assignments"][0]["channel_id"] == "UCvirtSide"
+
+    app_res = client.post("/api/reel/channels/apply-categorization", json={"assignments": prop.json()["assignments"]})
+    assert app_res.status_code == 200
+    assert app_res.json()["updated_channels"] == 1
+    gaming = next(f for f in app_res.json()["folders"] if f["name"] == "Gaming")
+    assert gaming["channel_count"] == 1
+
+    # After categorizing both, Credenza Channels shelf disappears and sum still == 3
+    hubs2 = client.get("/api/reel/hubs?unwatched_only=true&hide_shorts=true").json()["shelves"]
+    assert all(s["folder_id"] != "credenza" for s in hubs2)
+    assert sum(s["total"] for s in hubs2) == 3
+
+    # 4. Clear folder + delete folder cleans up reel_credenza_folders
+    clr = client.patch("/api/reel/channels/UCvirtAlpha", json={"clear_folder": True})
+    assert clr.status_code == 200
+    assert clr.json()["folder_id"] is None
+
+    assert client.delete(f"/api/reel/folders/{gaming['id']}").status_code == 200
+    ch_after = {c["channel_id"]: c for c in client.get("/api/reel/channels?include_credenza=true").json()}
+    assert ch_after["UCvirtSide"]["folder_id"] is None
+
+

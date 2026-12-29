@@ -20,10 +20,14 @@ import {
   Save,
   Search,
   SlidersHorizontal,
+  Sparkles,
   Target,
+  Trash2,
+  X,
 } from "lucide-react";
 import { api } from "../api";
 import { DarkSelect } from "../components/DarkSelect";
+import { InfoTooltip } from "../components/InfoTooltip";
 import type { SwapSimulatorSeed } from "../components/SwapSimulatorModal";
 import type {
   InvestorProfileSettings,
@@ -203,6 +207,8 @@ export const PtBuilderPage: React.FC<Props> = ({
   const [liveRefreshing, setLiveRefreshing] = useState(false);
   const [saving, setSaving] = useState(false);
   const [resetting, setResetting] = useState(false);
+  const [synthesizing, setSynthesizing] = useState(false);
+  const [draftingSotp, setDraftingSotp] = useState(false);
   const [statusBanner, setStatusBanner] = useState<{
     tone: "ok" | "err" | "info";
     text: string;
@@ -337,7 +343,8 @@ export const PtBuilderPage: React.FC<Props> = ({
       investorProfile?.min_asymmetry_rr ?? 1.75,
       ctx.eps_growth_fwd ?? null,
       ctx.multiple_anchors?.forward_pe?.hist_5y ?? null,
-      selectedPeerGroup?.median_pe ?? null
+      selectedPeerGroup?.median_pe ?? null,
+      ctx.pe_fwd ?? null
     );
   }, [ctx, inputs, investorProfile, selectedPeerGroup?.median_pe]);
 
@@ -745,6 +752,58 @@ export const PtBuilderPage: React.FC<Props> = ({
   const handleApplySensitivityScenario = () => {
     if (!selectedScenario || !inputs) return;
     const { growthDeltaPct, multipleDelta } = selectedScenario;
+    const mode = inputs.valuation_mode || "multiples";
+    if (mode === "dcf_evidence" && inputs.dcf_inputs) {
+      setInputs((prev) =>
+        prev && prev.dcf_inputs
+          ? {
+              ...prev,
+              dcf_inputs: {
+                ...prev.dcf_inputs,
+                g0_pct: Math.round((prev.dcf_inputs.g0_pct + growthDeltaPct) * 100) / 100,
+                hurdle_pct: Math.max(
+                  5,
+                  Math.round((prev.dcf_inputs.hurdle_pct + multipleDelta) * 100) / 100
+                ),
+              },
+            }
+          : prev
+      );
+      setSelectedScenario(null);
+      setStatusBanner({
+        tone: "info",
+        text: `Applied DCF scenario (g0 ${growthDeltaPct >= 0 ? "+" : ""}${growthDeltaPct}pp, hurdle ${multipleDelta >= 0 ? "+" : ""}${multipleDelta}pp).`,
+      });
+      return;
+    }
+    if (mode === "sotp") {
+      const scale = 1 + growthDeltaPct / 100;
+      setInputs((prev) =>
+        prev
+          ? {
+              ...prev,
+              sotp_segments: (prev.sotp_segments || []).map((seg) =>
+                seg.enabled
+                  ? {
+                      ...seg,
+                      value_b: Math.max(0, Math.round(seg.value_b * scale * 100) / 100),
+                      multiple: Math.max(
+                        0.2,
+                        Math.round((seg.multiple + multipleDelta) * 100) / 100
+                      ),
+                    }
+                  : seg
+              ),
+            }
+          : prev
+      );
+      setSelectedScenario(null);
+      setStatusBanner({
+        tone: "info",
+        text: `Applied SOTP scenario (${growthDeltaPct >= 0 ? "+" : ""}${growthDeltaPct}% segment metric, ${multipleDelta >= 0 ? "+" : ""}${multipleDelta}x multiple).`,
+      });
+      return;
+    }
     const scale = 1 + growthDeltaPct / 100;
     const scaleVal = (v?: number | null) =>
       v != null && v > 0 ? Math.round(v * scale * 100) / 100 : v;
@@ -1297,33 +1356,179 @@ export const PtBuilderPage: React.FC<Props> = ({
         <div className="grid grid-cols-1 xl:grid-cols-12 gap-4 items-start">
           {/* LEFT COLUMN (60%): Unified Lenses & Inputs -> Risk & Haircuts */}
           <div className="xl:col-span-7 space-y-3.5">
-            {/* 1. UNIFIED VALUATION LENSES & INPUTS */}
-            <div className="bg-slate-900/75 border border-slate-800 rounded-xl p-3.5 space-y-2.5">
+            {/* 1. UNIFIED 3-MODE WORKBENCH: DCF + Evidence | SOTP | Multiples */}
+            <div className="bg-slate-900/75 border border-slate-800 rounded-xl p-3.5 space-y-3">
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <h2 className="text-sm font-bold text-slate-100">
-                  1. Valuation Lenses &amp; Inputs
-                </h2>
-                <div className="flex flex-wrap items-center gap-1 text-[10.5px]">
-                  <span className="text-slate-400 mr-0.5">Snap All:</span>
+                <div className="inline-flex items-center p-0.5 rounded-lg bg-slate-950 border border-slate-800">
                   {(
                     [
-                      { key: "peer" as const, label: "Peer" },
-                      { key: "hist_5y" as const, label: "5Y Avg" },
-                      { key: "current" as const, label: "Current" },
+                      { id: "dcf_evidence", label: "DCF + Evidence" },
+                      { id: "sotp", label: "SOTP" },
+                      { id: "multiples", label: "Multiples" },
                     ] as const
-                  ).map((btn) => (
-                    <button
-                      key={btn.key}
-                      type="button"
-                      onClick={() => handleSnapAllMultiples(btn.key)}
-                      className="px-2 py-0.5 rounded bg-slate-950 hover:bg-slate-800 border border-slate-700 text-slate-200 font-medium transition"
-                    >
-                      {btn.label}
-                    </button>
-                  ))}
+                  ).map((tab) => {
+                    const active = (inputs.valuation_mode || "multiples") === tab.id;
+                    return (
+                      <button
+                        key={tab.id}
+                        type="button"
+                        onClick={() =>
+                          setInputs((prev) =>
+                            prev ? { ...prev, valuation_mode: tab.id } : prev
+                          )
+                        }
+                        className={`px-3 py-1 rounded-md text-xs font-semibold transition ${
+                          active
+                            ? "bg-indigo-500/25 text-indigo-100 border border-indigo-400/45 shadow-sm"
+                            : "text-slate-400 hover:text-slate-200 border border-transparent"
+                        }`}
+                      >
+                        {tab.label}
+                      </button>
+                    );
+                  })}
                 </div>
+
+                {(inputs.valuation_mode || "multiples") === "dcf_evidence" && inputs.dcf_inputs && (
+                  <div className="flex items-center gap-1.5">
+                    <span className="px-2 py-0.5 rounded bg-slate-950 border border-slate-800 text-[10.5px] text-cyan-300 font-medium">
+                      <InfoTooltip term="dcf_accounting_lens">
+                        {inputs.dcf_inputs.accounting_lens.replace(/_/g, " ")}
+                      </InfoTooltip>
+                    </span>
+                    <button
+                      type="button"
+                      disabled={synthesizing}
+                      onClick={async () => {
+                        setSynthesizing(true);
+                        try {
+                          const hasSyn = Boolean(
+                            inputs.dcf_inputs?.evidence_items?.some((e) => e.id === "ai_synthesis")
+                          );
+                          await api.synthesizePtEvidence(ctx.symbol, hasSyn);
+                          await loadSymbol(ctx.symbol, false);
+                          setStatusBanner({ tone: "ok", text: `AI Valuation Synthesis updated for ${ctx.symbol}.` });
+                        } catch (err) {
+                          setStatusBanner({ tone: "err", text: err instanceof Error ? err.message : "AI synthesis failed." });
+                        } finally {
+                          setSynthesizing(false);
+                        }
+                      }}
+                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-indigo-500/45 bg-indigo-500/15 hover:bg-indigo-500/25 text-indigo-200 text-[11px] font-semibold disabled:opacity-50"
+                    >
+                      {synthesizing ? <RefreshCw className="w-3 h-3 animate-spin" /> : <Sparkles className="w-3 h-3" />}
+                      {synthesizing ? "Synthesizing..." : "AI Synthesis"}
+                    </button>
+                    <InfoTooltip term="ai_synthesis" showIcon className="border-b-0">
+                      {""}
+                    </InfoTooltip>
+                    {inputs.dcf_inputs.evidence_items?.some((e) => e.id === "ai_synthesis") && (
+                      <button
+                        type="button"
+                        disabled={synthesizing}
+                        onClick={async () => {
+                          setSynthesizing(true);
+                          try {
+                            await api.clearPtSynthesis(ctx.symbol);
+                            await loadSymbol(ctx.symbol, false);
+                            setStatusBanner({ tone: "info", text: `Cleared AI Synthesis for ${ctx.symbol}.` });
+                          } finally {
+                            setSynthesizing(false);
+                          }
+                        }}
+                        title="Clear AI Synthesis and revert to deterministic evidence rules"
+                        className="p-1 rounded border border-slate-700 bg-slate-950 hover:bg-slate-800 text-slate-400 hover:text-slate-200"
+                      >
+                        <X className="w-3 h-3" />
+                      </button>
+                    )}
+                  </div>
+                )}
+
+                {(inputs.valuation_mode || "multiples") === "sotp" && (
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      disabled={draftingSotp}
+                      onClick={async () => {
+                        setDraftingSotp(true);
+                        try {
+                          const draft = await api.draftPtSotp(ctx.symbol);
+                          setInputs((prev) =>
+                            prev
+                              ? {
+                                  ...prev,
+                                  valuation_mode: "sotp",
+                                  sotp_segments: draft.segments,
+                                  shares_out_m: draft.shares_out_m,
+                                }
+                              : prev
+                          );
+                          setStatusBanner({ tone: "ok", text: draft.rationale });
+                        } catch (err) {
+                          setStatusBanner({ tone: "err", text: err instanceof Error ? err.message : "Failed to draft SOTP." });
+                        } finally {
+                          setDraftingSotp(false);
+                        }
+                      }}
+                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-cyan-500/45 bg-cyan-500/15 hover:bg-cyan-500/25 text-cyan-200 text-[11px] font-semibold disabled:opacity-50"
+                    >
+                      {draftingSotp ? <RefreshCw className="w-3 h-3 animate-spin" /> : <Sparkles className="w-3 h-3" />}
+                      {draftingSotp ? "Drafting..." : "Draft from 10-Q"}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setInputs((prev) => {
+                          if (!prev) return prev;
+                          const nextSegs = [
+                            ...(prev.sotp_segments || []),
+                            {
+                              id: `seg_${Date.now()}`,
+                              name: "New Segment",
+                              metric_type: "revenue" as const,
+                              value_b: 10,
+                              multiple: 5,
+                              enabled: true,
+                              note: "",
+                            },
+                          ];
+                          return { ...prev, sotp_segments: nextSegs };
+                        })
+                      }
+                      className="inline-flex items-center gap-1 px-2 py-1 rounded-lg border border-slate-700 bg-slate-950 hover:bg-slate-800 text-slate-200 text-[11px] font-semibold"
+                    >
+                      <Plus className="w-3 h-3 text-cyan-400" />
+                      Add Segment
+                    </button>
+                  </div>
+                )}
+
+                {(inputs.valuation_mode || "multiples") === "multiples" && (
+                  <div className="flex flex-wrap items-center gap-1 text-[10.5px]">
+                    <span className="text-slate-400 mr-0.5">Snap All:</span>
+                    {(
+                      [
+                        { key: "peer" as const, label: "Peer" },
+                        { key: "hist_5y" as const, label: "5Y Avg" },
+                        { key: "current" as const, label: "Current" },
+                      ] as const
+                    ).map((btn) => (
+                      <button
+                        key={btn.key}
+                        type="button"
+                        onClick={() => handleSnapAllMultiples(btn.key)}
+                        className="px-2 py-0.5 rounded bg-slate-950 hover:bg-slate-800 border border-slate-700 text-slate-200 font-medium transition"
+                      >
+                        {btn.label}
+                      </button>
+                    ))}
+                  </div>
+                )}
               </div>
 
+              {(inputs.valuation_mode || "multiples") === "multiples" && (
+                <>
               <div className="space-y-2">
                 {enabledMethods.map((m) => {
                   const res = preview.methods.find((r) => r.id === m.id);
@@ -1713,7 +1918,9 @@ export const PtBuilderPage: React.FC<Props> = ({
                     className="text-slate-400"
                     title={`Net Debt / share for EV lenses (${ctx.net_debt_source}). Negative = net cash.`}
                   >
-                    Net Debt/sh:
+                    <InfoTooltip term="net_debt_per_share" showIcon>
+                      Net Debt/sh:
+                    </InfoTooltip>
                   </span>
                   <div className="flex items-center bg-slate-950 border border-slate-700 rounded-md px-1.5 py-0.5 w-20 focus-within:border-cyan-500">
                     <span className="text-[10px] text-slate-500 mr-0.5">$</span>
@@ -1732,6 +1939,298 @@ export const PtBuilderPage: React.FC<Props> = ({
                   </div>
                 </div>
               </div>
+                </>
+              )}
+
+            {/* DCF + EVIDENCE MODE BODY (shown when active) */}
+            {(inputs.valuation_mode || "multiples") === "dcf_evidence" && inputs.dcf_inputs && (
+              <div className="pt-2.5 border-t border-slate-800/80 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-xs font-bold text-slate-100">
+                    <InfoTooltip term="mode_dcf_evidence" showIcon>
+                      10Y Economic DCF Dials
+                    </InfoTooltip>
+                  </span>
+                  <div className="flex items-center gap-3 text-[11px] tabular-nums">
+                    <span className="text-slate-400">
+                      Pure Quant: <strong className="text-slate-100">{fmtPrice(preview.dcf_pure_quant_pt ?? 0)}</strong>
+                    </span>
+                    <span className={Number(preview.dcf_evidence_delta_usd || 0) >= 0 ? "text-emerald-400 font-semibold" : "text-rose-400 font-semibold"}>
+                      Ev {Number(preview.dcf_evidence_delta_usd || 0) >= 0 ? "+" : ""}{fmtPrice(preview.dcf_evidence_delta_usd ?? 0)}
+                    </span>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5 text-[11px]">
+                  {[
+                    { key: "metric0", label: `Start ${inputs.dcf_inputs.metric_label} ($)`, step: 0.25, helpTerm: "dcf_metric0" },
+                    { key: "g0_pct", label: "Growth g0 (%)", step: 0.5, helpTerm: "dcf_g0" },
+                    { key: "g_term_pct", label: "Terminal g (%)", step: 0.2, helpTerm: "dcf_g_term" },
+                    { key: "decay", label: "Fade Persistence", step: 0.02, helpTerm: "dcf_decay" },
+                    { key: "hurdle_pct", label: "Hurdle Rate r (%)", step: 0.25, helpTerm: "dcf_hurdle" },
+                    { key: "oe_conv", label: "Owner Cash Conv", step: 0.02, helpTerm: "dcf_oe_conv" },
+                  ].map((field) => (
+                    <label key={field.key} className="space-y-1">
+                      <span className="block text-[10px] text-slate-400 uppercase tracking-wider">
+                        <InfoTooltip term={field.helpTerm} showIcon>
+                          {field.label}
+                        </InfoTooltip>
+                      </span>
+                      <input
+                        type="number"
+                        step={field.step}
+                        value={Number((inputs.dcf_inputs as unknown as Record<string, number>)[field.key] ?? 0)}
+                        onChange={(e) => {
+                          const v = Number(e.target.value);
+                          if (!Number.isFinite(v)) return;
+                          setInputs((prev) =>
+                            prev && prev.dcf_inputs
+                              ? { ...prev, dcf_inputs: { ...prev.dcf_inputs, [field.key]: v } }
+                              : prev
+                          );
+                        }}
+                        className="w-full px-2 py-1 rounded bg-slate-950 border border-slate-700 text-xs text-slate-100 tabular-nums focus:outline-none focus:border-indigo-400"
+                      />
+                    </label>
+                  ))}
+                </div>
+
+                {preview.reverse_dcf && (
+                  <div className="px-2.5 py-2 rounded-lg bg-slate-950/70 border border-slate-800 flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                    <span className="text-slate-300">{preview.reverse_dcf.summary}</span>
+                    <InfoTooltip term="reverse_dcf" showIcon className="border-b-0">
+                      <span className="px-1.5 py-0.5 rounded bg-indigo-500/15 border border-indigo-500/35 text-indigo-200 text-[10px] font-semibold">
+                        {preview.reverse_dcf.market_bar_label}
+                      </span>
+                    </InfoTooltip>
+                  </div>
+                )}
+
+                <div className="space-y-1.5">
+                  <div className="text-[10.5px] font-semibold uppercase tracking-wider text-slate-400">
+                    <InfoTooltip term="dcf_evidence" showIcon>
+                      Cached Evidence Adjustments (toggle to include/exclude)
+                    </InfoTooltip>
+                  </div>
+                  {(inputs.dcf_inputs.evidence_items || []).length > 0 ? (
+                    inputs.dcf_inputs.evidence_items.map((ev) => {
+                      const disabled = (inputs.dcf_inputs?.disabled_evidence_ids || []).includes(ev.id);
+                      return (
+                        <label
+                          key={ev.id}
+                          className={`flex items-start justify-between gap-2 px-2.5 py-1.5 rounded-lg border cursor-pointer transition text-[11px] ${
+                            disabled
+                              ? "bg-slate-950/30 border-slate-800/60 opacity-55"
+                              : "bg-slate-950/70 border-slate-800 hover:border-slate-700"
+                          }`}
+                        >
+                          <div className="flex items-start gap-2 min-w-0">
+                            <input
+                              type="checkbox"
+                              checked={!disabled}
+                              onChange={() =>
+                                setInputs((prev) => {
+                                  if (!prev || !prev.dcf_inputs) return prev;
+                                  const cur = new Set(prev.dcf_inputs.disabled_evidence_ids || []);
+                                  if (cur.has(ev.id)) cur.delete(ev.id);
+                                  else cur.add(ev.id);
+                                  return {
+                                    ...prev,
+                                    dcf_inputs: {
+                                      ...prev.dcf_inputs,
+                                      disabled_evidence_ids: Array.from(cur),
+                                    },
+                                  };
+                                })
+                              }
+                              className="mt-0.5 accent-indigo-500"
+                            />
+                            <div className="min-w-0">
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                <span className="px-1.5 py-0.5 rounded bg-slate-800 text-[10px] font-semibold text-slate-200">{ev.source}</span>
+                                <span className="text-[10px] text-slate-500">{ev.lever_summary}</span>
+                              </div>
+                              <div className="text-[10.5px] text-slate-400 leading-snug">{ev.detail}</div>
+                            </div>
+                          </div>
+                          <span className={`shrink-0 font-bold tabular-nums ${ev.delta_usd >= 0 ? "text-emerald-400" : "text-rose-400"}`}>
+                            {ev.delta_usd >= 0 ? "+" : ""}{fmtPrice(ev.delta_usd)}
+                          </span>
+                        </label>
+                      );
+                    })
+                  ) : (
+                    <div className="text-[11px] text-slate-500 px-2.5 py-2 rounded border border-dashed border-slate-800">
+                      No cached 10-Q/Diff/Call/Video evidence yet — run a Filing Brief or click AI Synthesis.
+                    </div>
+                  )}
+                </div>
+              </div>
+            )}
+
+            {/* SOTP MODE BODY (shown when active) */}
+            {(inputs.valuation_mode || "multiples") === "sotp" && (
+              <div className="pt-2.5 border-t border-slate-800/80 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                  <span className="text-xs font-bold text-slate-100">
+                    <InfoTooltip term="mode_sotp" showIcon>
+                      Sum-of-the-Parts Segments
+                    </InfoTooltip>
+                  </span>
+                  <div className="flex items-center gap-3 tabular-nums">
+                    <InfoTooltip term="sotp_ev_equity" showIcon className="gap-2">
+                      <span className="text-slate-400">
+                        Total EV: <strong className="text-slate-100">${(preview.sotp_total_ev_b ?? 0).toFixed(1)}B</strong>
+                      </span>
+                      <span className="text-slate-400 ml-2">
+                        Equity: <strong className="text-cyan-300">${(preview.sotp_equity_b ?? 0).toFixed(1)}B</strong>
+                      </span>
+                    </InfoTooltip>
+                  </div>
+                </div>
+
+                {(inputs.sotp_segments || []).length === 0 ? (
+                  <div className="text-[11px] text-slate-400 px-3 py-4 rounded-lg border border-dashed border-slate-800 text-center">
+                    Click <strong>Draft from 10-Q</strong> above to prefill segments from cached filings, or click <strong>+ Add Segment</strong>.
+                  </div>
+                ) : (
+                  <div className="space-y-1.5">
+                    <div className="grid grid-cols-12 gap-1.5 px-2 text-[10px] font-semibold uppercase tracking-wider text-slate-500">
+                      <span className="col-span-1">On</span>
+                      <span className="col-span-4">Segment</span>
+                      <span className="col-span-2">Metric</span>
+                      <span className="col-span-2 text-right">Annual ($B)</span>
+                      <span className="col-span-2 text-right">Multiple (x)</span>
+                      <span className="col-span-1" />
+                    </div>
+                    {(inputs.sotp_segments || []).map((seg, idx) => (
+                      <div key={seg.id} className="grid grid-cols-12 gap-1.5 items-center text-xs bg-slate-950/70 border border-slate-800 rounded-lg px-2 py-1.5">
+                        <input
+                          type="checkbox"
+                          checked={seg.enabled}
+                          onChange={(e) =>
+                            setInputs((p) => {
+                              if (!p) return p;
+                              const next = [...(p.sotp_segments || [])];
+                              next[idx] = { ...seg, enabled: e.target.checked };
+                              return { ...p, sotp_segments: next };
+                            })
+                          }
+                          className="col-span-1 accent-cyan-500"
+                        />
+                        <input
+                          type="text"
+                          value={seg.name}
+                          onChange={(e) =>
+                            setInputs((p) => {
+                              if (!p) return p;
+                              const next = [...(p.sotp_segments || [])];
+                              next[idx] = { ...seg, name: e.target.value };
+                              return { ...p, sotp_segments: next };
+                            })
+                          }
+                          className="col-span-4 bg-slate-900 border border-slate-700 rounded px-1.5 py-1 text-slate-100 focus:outline-none focus:border-cyan-500"
+                        />
+                        <select
+                          value={seg.metric_type}
+                          onChange={(e) =>
+                            setInputs((p) => {
+                              if (!p) return p;
+                              const next = [...(p.sotp_segments || [])];
+                              next[idx] = { ...seg, metric_type: e.target.value as "revenue" | "ebit" | "ebitda" | "fcf" };
+                              return { ...p, sotp_segments: next };
+                            })
+                          }
+                          className="col-span-2 bg-slate-900 border border-slate-700 rounded px-1 py-1 text-[10.5px] text-slate-200 focus:outline-none"
+                        >
+                          <option value="revenue">Rev</option>
+                          <option value="ebit">EBIT</option>
+                          <option value="ebitda">EBITDA</option>
+                          <option value="fcf">FCF</option>
+                        </select>
+                        <input
+                          type="number"
+                          step="0.5"
+                          value={seg.value_b}
+                          onChange={(e) =>
+                            setInputs((p) => {
+                              if (!p) return p;
+                              const next = [...(p.sotp_segments || [])];
+                              next[idx] = { ...seg, value_b: Math.max(0, Number(e.target.value || 0)) };
+                              return { ...p, sotp_segments: next };
+                            })
+                          }
+                          placeholder="$B"
+                          className="col-span-2 bg-slate-900 border border-slate-700 rounded px-1.5 py-1 text-right tabular-nums text-slate-100 focus:outline-none"
+                        />
+                        <input
+                          type="number"
+                          step="0.5"
+                          value={seg.multiple}
+                          onChange={(e) =>
+                            setInputs((p) => {
+                              if (!p) return p;
+                              const next = [...(p.sotp_segments || [])];
+                              next[idx] = { ...seg, multiple: Math.max(0, Number(e.target.value || 0)) };
+                              return { ...p, sotp_segments: next };
+                            })
+                          }
+                          placeholder="x"
+                          className="col-span-2 bg-slate-900 border border-slate-700 rounded px-1.5 py-1 text-right tabular-nums text-slate-100 focus:outline-none"
+                        />
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setInputs((p) =>
+                              p ? { ...p, sotp_segments: (p.sotp_segments || []).filter((x) => x.id !== seg.id) } : p
+                            )
+                          }
+                          className="col-span-1 flex justify-center text-slate-500 hover:text-rose-400"
+                          title="Remove segment"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                )}
+
+                <div className="pt-2 border-t border-slate-800 flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                  <label className="flex items-center gap-1.5">
+                    <span className="text-slate-400">
+                      <InfoTooltip term="shares_out" showIcon>
+                        Shares (M):
+                      </InfoTooltip>
+                    </span>
+                    <input
+                      type="number"
+                      step="1"
+                      value={inputs.shares_out_m ?? 0}
+                      onChange={(e) =>
+                        setInputs((p) => (p ? { ...p, shares_out_m: Math.max(0, Number(e.target.value || 0)) } : p))
+                      }
+                      className="w-24 px-1.5 py-0.5 rounded bg-slate-950 border border-slate-700 text-right tabular-nums text-slate-100"
+                    />
+                  </label>
+                  <label className="flex items-center gap-1.5">
+                    <span className="text-slate-400">
+                      <InfoTooltip term="net_debt_per_share" showIcon>
+                        Net Debt/sh ($):
+                      </InfoTooltip>
+                    </span>
+                    <input
+                      type="number"
+                      step="0.5"
+                      value={inputs.net_debt_per_share}
+                      onChange={(e) =>
+                        setInputs((p) => (p ? { ...p, net_debt_per_share: Number(e.target.value || 0) } : p))
+                      }
+                      className="w-20 px-1.5 py-0.5 rounded bg-slate-950 border border-slate-700 text-right tabular-nums text-slate-100"
+                    />
+                  </label>
+                </div>
+              </div>
+            )}
             </div>
 
             {/* 2. PEER BENCHMARK, HAIRCUTS & THESIS (Compact Risk Controls) */}
@@ -1740,7 +2239,9 @@ export const PtBuilderPage: React.FC<Props> = ({
                 <div className="flex items-center gap-2">
                   <SlidersHorizontal className="w-4 h-4 text-cyan-400" />
                   <h2 className="text-sm font-bold text-slate-100">
-                    2. Peer Benchmark, Haircuts &amp; Thesis
+                    {(inputs.valuation_mode || "multiples") === "multiples"
+                      ? "2. Peer Benchmark, Haircuts & Thesis"
+                      : "2. Haircuts, MOS & Thesis"}
                   </h2>
                 </div>
                 <div className="text-[11px] text-slate-400">
@@ -1753,6 +2254,7 @@ export const PtBuilderPage: React.FC<Props> = ({
                 </div>
               </div>
 
+              {(inputs.valuation_mode || "multiples") === "multiples" && (
               <div className="grid grid-cols-1 md:grid-cols-12 gap-2.5 items-end">
                 <div className="md:col-span-7">
                   <label className="block text-[10.5px] text-slate-400 mb-1">
@@ -1812,11 +2314,16 @@ export const PtBuilderPage: React.FC<Props> = ({
                   </button>
                 </div>
               </div>
+              )}
 
               <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
                 <div className="bg-slate-950/60 border border-slate-800/90 rounded-lg p-2 space-y-1">
                   <div className="flex items-center justify-between text-[11px]">
-                    <span className="text-slate-300 font-medium">Cyclical Haircut</span>
+                    <span className="text-slate-300 font-medium">
+                      <InfoTooltip term="cyclical_haircut" showIcon>
+                        Cyclical Haircut
+                      </InfoTooltip>
+                    </span>
                     <div className="flex items-center gap-1">
                       <span className="font-bold text-amber-300 tabular-nums">
                         -{inputs.cyclical_haircut_pct.toFixed(1)}%
@@ -1862,7 +2369,11 @@ export const PtBuilderPage: React.FC<Props> = ({
 
                 <div className="bg-slate-950/60 border border-slate-800/90 rounded-lg p-2 space-y-1">
                   <div className="flex items-center justify-between text-[11px]">
-                    <span className="text-slate-300 font-medium">Margin of Safety</span>
+                    <span className="text-slate-300 font-medium">
+                      <InfoTooltip term="mos_discount" showIcon>
+                        Margin of Safety
+                      </InfoTooltip>
+                    </span>
                     <div className="flex items-center gap-1">
                       {(ctx.macro_mos_suggested_pct ?? 0) > 0 && (
                         <button
@@ -1900,7 +2411,11 @@ export const PtBuilderPage: React.FC<Props> = ({
 
                 <div className="bg-slate-950/60 border border-slate-800/90 rounded-lg px-2.5 py-1.5 flex items-center justify-between gap-2">
                   <div className="text-[11px]">
-                    <span className="text-slate-400">Bear Spread: </span>
+                    <span className="text-slate-400">
+                      <InfoTooltip term="bear_bull_spread" showIcon>
+                        Bear Spread:
+                      </InfoTooltip>{" "}
+                    </span>
                     <strong className="text-rose-300 tabular-nums">
                       -{inputs.bear_spread_pct.toFixed(0)}%
                     </strong>
@@ -1924,7 +2439,11 @@ export const PtBuilderPage: React.FC<Props> = ({
 
                 <div className="bg-slate-950/60 border border-slate-800/90 rounded-lg px-2.5 py-1.5 flex items-center justify-between gap-2">
                   <div className="text-[11px]">
-                    <span className="text-slate-400">Bull Spread: </span>
+                    <span className="text-slate-400">
+                      <InfoTooltip term="bear_bull_spread" showIcon>
+                        Bull Spread:
+                      </InfoTooltip>{" "}
+                    </span>
                     <strong className="text-emerald-300 tabular-nums">
                       +{inputs.bull_spread_pct.toFixed(0)}%
                     </strong>
@@ -2025,7 +2544,9 @@ export const PtBuilderPage: React.FC<Props> = ({
 
                 <div className="text-right tabular-nums space-y-0.5 text-[11px]">
                   <div className="text-slate-400">
-                    R/R:{" "}
+                    <InfoTooltip term="asymmetry_rr" showIcon>
+                      R/R:
+                    </InfoTooltip>{" "}
                     <strong className="text-slate-100">
                       {preview.asymmetry_rr != null ? `${preview.asymmetry_rr.toFixed(2)}x` : "N/A"}
                     </strong>
@@ -2106,7 +2627,9 @@ export const PtBuilderPage: React.FC<Props> = ({
               {preview.suggested_entry_low != null && preview.suggested_entry_high != null && (
                 <div className="bg-slate-950/70 border border-slate-800 rounded-lg px-2.5 py-1.5 flex flex-wrap items-center justify-between gap-2 text-[11px] tabular-nums">
                   <span className="text-slate-400">
-                    Max Buy:{" "}
+                    <InfoTooltip term="hurdle_max_buy" showIcon>
+                      Max Buy:
+                    </InfoTooltip>{" "}
                     <strong className="text-cyan-300">
                       ≤ {fmtPrice(preview.hurdle_max_buy_price)}
                     </strong>
@@ -2298,6 +2821,32 @@ export const PtBuilderPage: React.FC<Props> = ({
                               Snap 5Y Avg
                             </button>
                           )}
+                          {ex.action_hint === "blend_street_optionality" && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                if (inputs.street_target && inputs.street_target > 0) {
+                                  setInputs((prev) => {
+                                    if (!prev) return prev;
+                                    const nextMethods = prev.methods.map((m) =>
+                                      m.id === "street_anchor"
+                                        ? { ...m, enabled: true, weight: 50 }
+                                        : m
+                                    );
+                                    return { ...prev, methods: nextMethods };
+                                  });
+                                } else {
+                                  void loadSymbol(ctx.symbol, true);
+                                }
+                              }}
+                              disabled={liveRefreshing}
+                              className="px-2 py-0.5 rounded bg-slate-900 border border-amber-400/50 text-[10px] font-semibold text-amber-200 hover:bg-slate-800 disabled:opacity-50"
+                            >
+                              {inputs.street_target && inputs.street_target > 0
+                                ? "Blend 50% Street"
+                                : "Fetch Street PT"}
+                            </button>
+                          )}
                           {ex.action_hint === "disable_na_methods" && (
                             <>
                               <button
@@ -2467,7 +3016,9 @@ export const PtBuilderPage: React.FC<Props> = ({
                       <>
                         <div className="flex items-center justify-between gap-2">
                           <span className="text-xs font-semibold text-slate-200">
-                            What&apos;s Priced In
+                            <InfoTooltip term="reverse_dcf" showIcon>
+                              What&apos;s Priced In
+                            </InfoTooltip>
                           </span>
                           <span
                             className={`px-2 py-0.5 rounded-full text-[10px] font-bold border ${
@@ -2527,17 +3078,34 @@ export const PtBuilderPage: React.FC<Props> = ({
                   <div className="space-y-2">
                     <div className="flex flex-wrap items-center justify-between gap-2 text-[10.5px] text-slate-400">
                       <span>Click any cell to stage &amp; apply scenario</span>
-                      <span>Rows: Metric Δ · Cols: Mult Δ</span>
+                      <span>
+                        <InfoTooltip term="sensitivity_grid" showIcon>
+                          {(inputs.valuation_mode || "multiples") === "dcf_evidence"
+                            ? "Rows: g0 Δ (pp) · Cols: Hurdle r Δ (pp)"
+                            : "Rows: Metric Δ · Cols: Mult Δ"}
+                        </InfoTooltip>
+                      </span>
                     </div>
                     {selectedScenario &&
                       (selectedScenario.growthDeltaPct !== 0 ||
                         selectedScenario.multipleDelta !== 0) && (
                         <div className="flex flex-wrap items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg bg-indigo-500/15 border border-indigo-400/40 text-[11px] tabular-nums">
                           <span className="text-indigo-100">
-                            {selectedScenario.growthDeltaPct >= 0 ? "+" : ""}
-                            {selectedScenario.growthDeltaPct}%,{" "}
-                            {selectedScenario.multipleDelta >= 0 ? "+" : ""}
-                            {selectedScenario.multipleDelta}x
+                            {(inputs.valuation_mode || "multiples") === "dcf_evidence" ? (
+                              <>
+                                g0 {selectedScenario.growthDeltaPct >= 0 ? "+" : ""}
+                                {selectedScenario.growthDeltaPct}pp, r{" "}
+                                {selectedScenario.multipleDelta >= 0 ? "+" : ""}
+                                {selectedScenario.multipleDelta}pp
+                              </>
+                            ) : (
+                              <>
+                                {selectedScenario.growthDeltaPct >= 0 ? "+" : ""}
+                                {selectedScenario.growthDeltaPct}%,{" "}
+                                {selectedScenario.multipleDelta >= 0 ? "+" : ""}
+                                {selectedScenario.multipleDelta}x
+                              </>
+                            )}
                             {selectedScenario.pt != null && (
                               <>
                                 {" "}
@@ -2576,7 +3144,9 @@ export const PtBuilderPage: React.FC<Props> = ({
                           <thead>
                             <tr>
                               <th className="p-1 text-left text-slate-500 font-medium">
-                                Δ \ Mult
+                                {(inputs.valuation_mode || "multiples") === "dcf_evidence"
+                                  ? "g Δ \\ r Δ"
+                                  : "Δ \\ Mult"}
                               </th>
                               {preview.sensitivity.multiple_deltas.map((md) => (
                                 <th
@@ -2585,7 +3155,13 @@ export const PtBuilderPage: React.FC<Props> = ({
                                     md === 0 ? "text-cyan-300" : "text-slate-400"
                                   }`}
                                 >
-                                  {md > 0 ? `+${md}x` : `${md}x`}
+                                  {(inputs.valuation_mode || "multiples") === "dcf_evidence"
+                                    ? md > 0
+                                      ? `+${md}pp`
+                                      : `${md}pp`
+                                    : md > 0
+                                    ? `+${md}x`
+                                    : `${md}x`}
                                 </th>
                               ))}
                             </tr>
@@ -2600,7 +3176,13 @@ export const PtBuilderPage: React.FC<Props> = ({
                                       gd === 0 ? "text-cyan-300" : "text-slate-400"
                                     }`}
                                   >
-                                    {gd > 0 ? `+${gd}%` : `${gd}%`}
+                                    {(inputs.valuation_mode || "multiples") === "dcf_evidence"
+                                      ? gd > 0
+                                        ? `+${gd}pp`
+                                        : `${gd}pp`
+                                      : gd > 0
+                                      ? `+${gd}%`
+                                      : `${gd}%`}
                                   </td>
                                   {rowCells.map((cell) => {
                                     const isCenter = gd === 0 && cell.multiple_delta === 0;

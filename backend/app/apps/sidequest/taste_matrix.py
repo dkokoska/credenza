@@ -324,7 +324,9 @@ PUBLIC_MECHANICS: List[Dict[str, str]] = [
     for m in MECHANICS_CATALOG
 ]
 
-_TOKEN_RX_CACHE: Dict[str, re.Pattern[str]] = {}
+from ...core.cache_utils import BoundedTTLCache
+
+_TOKEN_RX_CACHE: BoundedTTLCache[str, re.Pattern[str]] = BoundedTTLCache(maxsize=2048)
 
 
 def _token_pattern(token: str) -> re.Pattern[str]:

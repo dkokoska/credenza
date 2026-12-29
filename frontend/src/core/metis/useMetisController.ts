@@ -1,6 +1,29 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { metisApi } from "./api";
 import {
+  arrayBufferToBase64,
+  base64ToUint8Array,
+  downsampleTo16kPcm16,
+  extractReadyTtsSentences,
+} from "./audioHelpers";
+import { playMetisChime } from "./chimes";
+import {
+  type LiveTranscriptItem,
+  type MetisChimeKind,
+  type SpeechRecognitionLike,
+  type StreamTtsQueueItem,
+  type StreamTtsSession,
+  type UseMetisControllerOptions,
+} from "./controllerTypes";
+export type { LiveTranscriptItem, MetisChimeKind, UseMetisControllerOptions };
+import {
+  claimNudgeLeader,
+  hasSpokenNudgeId,
+  markSpokenNudgeIds,
+  releaseNudgeLeader,
+  type NudgeSpeakerSurface,
+} from "./moodAudioLock";
+import {
   startLocalWavRecorder,
   startTabAudioChunkRecorder,
   type LocalAudioRecorderSession,
@@ -31,215 +54,56 @@ import type {
   MetisUiCommand,
 } from "./types";
 
-export interface LiveTranscriptItem {
-  id: string;
-  role: "user" | "assistant";
-  text: string;
-}
-
-export interface UseMetisControllerOptions {
-  surface: "main" | "companion";
-  activeContext?: Record<string, unknown>;
-  onNavigateMain?: (hash: string) => void;
-  onDeskCommand?: (cmd: MetisUiCommand) => void;
-}
-
-interface SpeechRecognitionLike {
-  continuous: boolean;
-  interimResults: boolean;
-  lang: string;
-  onresult: ((ev: { results: ArrayLike<{ isFinal: boolean; 0: { transcript: string } }>; resultIndex: number }) => void) | null;
-  onerror: ((ev: { error?: string }) => void) | null;
-  onend: (() => void) | null;
-  start: () => void;
-  stop: () => void;
-}
-
-function arrayBufferToBase64(buf: ArrayBuffer): string {
-  const bytes = new Uint8Array(buf);
-  let bin = "";
-  const chunk = 0x8000;
-  for (let i = 0; i < bytes.length; i += chunk) {
-    bin += String.fromCharCode(...bytes.subarray(i, i + chunk));
-  }
-  return btoa(bin);
-}
-
-function base64ToUint8Array(b64: string): Uint8Array {
-  const bin = atob(b64);
-  const out = new Uint8Array(bin.length);
-  for (let i = 0; i < bin.length; i++) {
-    out[i] = bin.charCodeAt(i);
-  }
-  return out;
-}
-
-function downsampleTo16kPcm16(input: Float32Array, inputRate: number): ArrayBuffer {
-  if (inputRate <= 16000) {
-    const buf = new ArrayBuffer(input.length * 2);
-    const view = new DataView(buf);
-    for (let i = 0; i < input.length; i++) {
-      const s = Math.max(-1, Math.min(1, input[i]));
-      view.setInt16(i * 2, s < 0 ? s * 0x8000 : s * 0x7fff, true);
-    }
-    return buf;
-  }
-  const ratio = inputRate / 16000;
-  const outLen = Math.max(1, Math.floor(input.length / ratio));
-  const buf = new ArrayBuffer(outLen * 2);
-  const view = new DataView(buf);
-  for (let i = 0; i < outLen; i++) {
-    const start = Math.floor(i * ratio);
-    const end = Math.min(input.length, Math.floor((i + 1) * ratio));
-    let sum = 0;
-    let count = 0;
-    for (let j = start; j < end; j++) {
-      sum += input[j];
-      count++;
-    }
-    const avg = count > 0 ? sum / count : input[start] ?? 0;
-    const s = Math.max(-1, Math.min(1, avg));
-    view.setInt16(i * 2, s < 0 ? s * 0x8000 : s * 0x7fff, true);
-  }
-  return buf;
-}
-
-export type MetisChimeKind =
-  | "wake"
-  | "nudge"
-  | "sleep"
-  | "mood_lively"
-  | "mood_calm"
-  | "mood_war_room"
-  | "mood_socratic"
-  | "mood_radio_dj";
-
-function playMetisChime(kind: MetisChimeKind) {
-  try {
-    const AudioCtx =
-      window.AudioContext ||
-      (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
-    if (!AudioCtx) return;
-    const ctx = new AudioCtx();
-    const spec: Record<MetisChimeKind, { freqs: number[]; gain: number; step: number; dur: number }> = {
-      wake: { freqs: [587.33, 880], gain: 0.11, step: 0.09, dur: 0.25 },
-      nudge: { freqs: [659.25, 987.77], gain: 0.11, step: 0.09, dur: 0.25 },
-      sleep: { freqs: [523.25, 392.0], gain: 0.1, step: 0.09, dur: 0.25 },
-      mood_lively: { freqs: [698.46, 1046.5], gain: 0.065, step: 0.075, dur: 0.2 },
-      mood_calm: { freqs: [440, 554.37], gain: 0.055, step: 0.1, dur: 0.26 },
-      mood_war_room: { freqs: [523.25, 493.88, 659.25], gain: 0.07, step: 0.065, dur: 0.18 },
-      mood_socratic: { freqs: [493.88, 739.99], gain: 0.06, step: 0.095, dur: 0.24 },
-      mood_radio_dj: { freqs: [392.0, 493.88, 587.33], gain: 0.065, step: 0.075, dur: 0.22 },
-    };
-    const s = spec[kind] || spec.mood_calm;
-    s.freqs.forEach((f, idx) => {
-      const osc = ctx.createOscillator();
-      const gain = ctx.createGain();
-      osc.type = "sine";
-      osc.frequency.value = f;
-      const t0 = ctx.currentTime + idx * s.step;
-      gain.gain.setValueAtTime(0.001, t0);
-      gain.gain.exponentialRampToValueAtTime(s.gain, t0 + 0.02);
-      gain.gain.exponentialRampToValueAtTime(0.001, t0 + s.dur);
-      osc.connect(gain);
-      gain.connect(ctx.destination);
-      osc.start(t0);
-      osc.stop(t0 + s.dur + 0.02);
-    });
-    window.setTimeout(() => void ctx.close().catch(() => undefined), 1000);
-  } catch {
-    // ignore WebAudio restrictions
-  }
-}
-
-interface StreamTtsQueueItem {
-  bufferPromise: Promise<AudioBuffer | null>;
-}
-
-interface StreamTtsSession {
-  seq: number;
-  messageId: string;
-  rawBuf: string;
-  pendingTexts: string[];
-  queue: StreamTtsQueueItem[];
-  inFlight: number;
-  finishedInput: boolean;
-  playing: boolean;
-  anyQueued: boolean;
-}
-
-function cleanTextForTts(raw: string): string {
-  return (raw || "")
-    .replace(/\[\[\s*REPLIES\s*:[\s\S]*?\]\]/gi, "")
-    .replace(/```[\s\S]*?```/g, " ")
-    .replace(/\[([^\]]+)\]\((https?:\/\/[^)]+)\)/g, "$1")
-    .replace(/[*_`#>~]+/g, "")
-    .replace(/\s+/g, " ")
-    .trim();
-}
-
-function splitLongTtsChunk(text: string, maxLen = 260): string[] {
-  const out: string[] = [];
-  let rem = text.trim();
-  while (rem.length > maxLen) {
-    let cut = rem.lastIndexOf(" ", maxLen);
-    if (cut < 60) cut = maxLen;
-    out.push(rem.slice(0, cut).trim());
-    rem = rem.slice(cut).trim();
-  }
-  if (rem) out.push(rem);
-  return out;
-}
-
-function extractReadyTtsSentences(buf: string, flush: boolean): { sentences: string[]; rest: string } {
-  const sentences: string[] = [];
-  let rest = buf;
-  while (rest) {
-    const m = /[.!?](?:\s+|\n+)|\n{2,}/.exec(rest);
-    if (m && m.index !== undefined) {
-      const end = m.index + m[0].length;
-      const cand = rest.slice(0, end);
-      const cleaned = cleanTextForTts(cand);
-      if (cleaned.length >= 28 || flush) {
-        if (cleaned) sentences.push(...splitLongTtsChunk(cleaned));
-        rest = rest.slice(end);
-        continue;
-      }
-      // Very short sentence (e.g. "Hi." or "Sure.") — wait for next sentence unless flushing
-      const nextM = /[.!?](?:\s+|\n+)|\n{2,}/.exec(rest.slice(end));
-      if (nextM && nextM.index !== undefined) {
-        const end2 = end + nextM.index + nextM[0].length;
-        const cleaned2 = cleanTextForTts(rest.slice(0, end2));
-        if (cleaned2) sentences.push(...splitLongTtsChunk(cleaned2));
-        rest = rest.slice(end2);
-        continue;
-      }
-      break;
-    }
-    if (!flush && rest.length > 240) {
-      let cut = rest.lastIndexOf(" ", 220);
-      if (cut < 80) cut = 220;
-      const cleaned = cleanTextForTts(rest.slice(0, cut));
-      if (cleaned) sentences.push(cleaned);
-      rest = rest.slice(cut).trimStart();
-      continue;
-    }
-    break;
-  }
-  if (flush && rest.trim()) {
-    const cleaned = cleanTextForTts(rest);
-    if (cleaned) sentences.push(...splitLongTtsChunk(cleaned));
-    rest = "";
-  }
-  return { sentences, rest };
-}
+let _globalLastCmdSeq = 0;
+const _globalExecutedCmdSeqs = new Set<number>();
+const STALE_NAV_CMD_MS = 30_000;
 
 export function useMetisController({
   surface,
+  audioSurface,
   activeContext,
   onNavigateMain,
   onDeskCommand,
 }: UseMetisControllerOptions) {
+  const resolvedAudioSurface: NudgeSpeakerSurface =
+    audioSurface ?? (surface === "companion" ? "companion" : "widget");
+  const tabIdRef = useRef<string>(
+    `${resolvedAudioSurface}-${Math.random().toString(36).slice(2, 10)}`
+  );
+
+  const broadcastTtsStart = useCallback(
+    (reason: string) => {
+      if (typeof BroadcastChannel === "undefined") return;
+      try {
+        const ch = new BroadcastChannel("credenza-companion");
+        ch.postMessage({
+          type: "metis_tts_start",
+          surface,
+          audioSurface: resolvedAudioSurface,
+          tabId: tabIdRef.current,
+          reason,
+          ts: Date.now(),
+        });
+        ch.close();
+      } catch {
+        // ignore
+      }
+    },
+    [surface, resolvedAudioSurface]
+  );
+
+  useEffect(() => {
+    const tabId = tabIdRef.current;
+    claimNudgeLeader(resolvedAudioSurface, tabId);
+    const onUnload = () => releaseNudgeLeader(tabId);
+    window.addEventListener("beforeunload", onUnload);
+    window.addEventListener("pagehide", onUnload);
+    return () => {
+      window.removeEventListener("beforeunload", onUnload);
+      window.removeEventListener("pagehide", onUnload);
+      releaseNudgeLeader(tabId);
+    };
+  }, [resolvedAudioSurface]);
   const [config, setConfig] = useState<MetisConfig | null>(null);
   const [inQuietHours, setInQuietHours] = useState(false);
   const inQuietHoursRef = useRef(inQuietHours);
@@ -312,9 +176,41 @@ export function useMetisController({
   const [streamTools, setStreamTools] = useState<MetisToolStep[]>([]);
 
   // Live Voice + Wake-word + Screen Peek state
-  const [onDuty, setOnDuty] = useState(false);
+  const ON_DUTY_STORAGE_KEY = "credenza_metis_on_duty_v1";
+  const VOICE_VOLUME_STORAGE_KEY = "credenza_metis_voice_volume_v1";
+  const [voiceVolume, setVoiceVolumeState] = useState<number>(() => {
+    try {
+      const raw = window.localStorage.getItem(VOICE_VOLUME_STORAGE_KEY);
+      if (raw !== null) {
+        const parsed = parseFloat(raw);
+        if (Number.isFinite(parsed)) return Math.max(0, Math.min(1, parsed));
+      }
+    } catch {
+      // ignore storage errors
+    }
+    return 1.0;
+  });
+  const voiceVolumeRef = useRef<number>(voiceVolume);
+  voiceVolumeRef.current = voiceVolume;
+  const lastNonZeroVolumeRef = useRef<number>(voiceVolume > 0.01 ? voiceVolume : 0.85);
+  const hasStoredOnDutyRef = useRef<boolean>((() => {
+    try {
+      const v = window.localStorage.getItem(ON_DUTY_STORAGE_KEY);
+      return v === "1" || v === "0";
+    } catch {
+      return false;
+    }
+  })());
+  const [onDuty, setOnDutyState] = useState<boolean>(() => {
+    try {
+      return window.localStorage.getItem(ON_DUTY_STORAGE_KEY) === "1";
+    } catch {
+      return false;
+    }
+  });
   const [wakeSupported, setWakeSupported] = useState(false);
   const [wakeListening, setWakeListening] = useState(false);
+  const [wakeCommandArmed, setWakeCommandArmed] = useState(false);
   const [liveStatus, setLiveStatus] = useState<"idle" | "connecting" | "listening" | "speaking">("idle");
   const [liveMuted, setLiveMuted] = useState(false);
   const [liveError, setLiveError] = useState<string | null>(null);
@@ -332,7 +228,8 @@ export function useMetisController({
   const localAudioStateRef = useRef(localAudioState);
   localAudioStateRef.current = localAudioState;
 
-  const cmdSeqRef = useRef(0);
+  const cmdSeqRef = useRef(_globalLastCmdSeq);
+  const cmdSeqInitializedRef = useRef(false);
   const executedSeqsRef = useRef<Set<number>>(new Set());
   const prevUnreadNudgeIdsRef = useRef<Set<number> | null>(null);
   const threadIdRef = useRef<number | null>(threadId);
@@ -349,8 +246,31 @@ export function useMetisController({
   activeContextRef.current = activeContext;
   const configRef = useRef<MetisConfig | null>(null);
   configRef.current = config;
-  const onDutyRef = useRef(false);
+  const onDutyRef = useRef(onDuty);
   onDutyRef.current = onDuty;
+  const setOnDuty = useCallback(
+    (next: boolean | ((prev: boolean) => boolean)) => {
+      const val = typeof next === "function" ? next(onDutyRef.current) : Boolean(next);
+      onDutyRef.current = val;
+      hasStoredOnDutyRef.current = true;
+      setOnDutyState(val);
+      try {
+        window.localStorage.setItem(ON_DUTY_STORAGE_KEY, val ? "1" : "0");
+      } catch {
+        // ignore storage errors
+      }
+      if (typeof BroadcastChannel !== "undefined") {
+        try {
+          const ch = new BroadcastChannel("credenza-companion");
+          ch.postMessage({ type: "metis_on_duty", active: val, surface });
+          ch.close();
+        } catch {
+          // ignore
+        }
+      }
+    },
+    [surface]
+  );
   const liveStatusRef = useRef(liveStatus);
   liveStatusRef.current = liveStatus;
   const liveMutedRef = useRef(false);
@@ -369,6 +289,7 @@ export function useMetisController({
   const processorRef = useRef<ScriptProcessorNode | null>(null);
   const playCtxRef = useRef<AudioContext | null>(null);
   const playAnalyserRef = useRef<AnalyserNode | null>(null);
+  const playGainRef = useRef<GainNode | null>(null);
   const micAnalyserRef = useRef<AnalyserNode | null>(null);
   const ttsSourceRef = useRef<AudioBufferSourceNode | null>(null);
   const playBinsRef = useRef<Uint8Array<ArrayBuffer> | null>(null);
@@ -378,6 +299,19 @@ export function useMetisController({
   const lastActivityRef = useRef<number>(Date.now());
   const wakeRecRef = useRef<SpeechRecognitionLike | null>(null);
   const wakeInitializedRef = useRef(false);
+  const wakeCommandArmedRef = useRef(false);
+  wakeCommandArmedRef.current = wakeCommandArmed;
+  const wakeArmTimerRef = useRef<number | null>(null);
+  const wakePendingTimerRef = useRef<number | null>(null);
+  const chatAbortRef = useRef<AbortController | null>(null);
+  const ttsSpeakingRef = useRef(ttsSpeaking);
+  ttsSpeakingRef.current = ttsSpeaking;
+  const chatLoadingRef = useRef(chatLoading);
+  chatLoadingRef.current = chatLoading;
+  const speakTextRef = useRef<((text: string, opts?: { messageId?: string; speed?: number }) => Promise<void>) | null>(null);
+  const sendChatRef = useRef<((text: string, opts?: { forceSpeak?: boolean }) => Promise<void>) | null>(null);
+  const stopLiveVoiceRef = useRef<((silent?: boolean) => void) | null>(null);
+  const stopAllRef = useRef<((opts?: { broadcast?: boolean; chimeSleep?: boolean }) => void) | null>(null);
 
   const screenStreamRef = useRef<MediaStream | null>(null);
   const screenVideoRef = useRef<HTMLVideoElement | null>(null);
@@ -391,6 +325,7 @@ export function useMetisController({
     let ctx = playCtxRef.current;
     if (!ctx || ctx.state === "closed") {
       playAnalyserRef.current = null;
+      playGainRef.current = null;
       playBinsRef.current = null;
       const AudioCtx =
         window.AudioContext ||
@@ -403,11 +338,72 @@ export function useMetisController({
       const analyser = ctx.createAnalyser();
       analyser.fftSize = 256;
       analyser.smoothingTimeConstant = 0.72;
-      analyser.connect(ctx.destination);
+      const gain = ctx.createGain();
+      gain.gain.value = voiceVolumeRef.current;
+      analyser.connect(gain);
+      gain.connect(ctx.destination);
       playAnalyserRef.current = analyser;
+      playGainRef.current = gain;
       playBinsRef.current = new Uint8Array(new ArrayBuffer(analyser.frequencyBinCount));
+    } else if (playGainRef.current && playGainRef.current.context === ctx) {
+      try {
+        playGainRef.current.gain.setTargetAtTime(voiceVolumeRef.current, ctx.currentTime, 0.02);
+      } catch {
+        playGainRef.current.gain.value = voiceVolumeRef.current;
+      }
     }
     return { ctx, analyser: playAnalyserRef.current };
+  }, []);
+
+  const applyGainValue = useCallback((vol: number) => {
+    const g = playGainRef.current;
+    const ctx = playCtxRef.current;
+    if (g && ctx && ctx.state !== "closed") {
+      try {
+        g.gain.setTargetAtTime(vol, ctx.currentTime, 0.02);
+      } catch {
+        g.gain.value = vol;
+      }
+    }
+  }, []);
+
+  const setVoiceVolume = useCallback(
+    (next: number) => {
+      const clamped = Math.round(Math.max(0, Math.min(1, Number.isFinite(next) ? next : 1)) * 100) / 100;
+      voiceVolumeRef.current = clamped;
+      if (clamped > 0.01) {
+        lastNonZeroVolumeRef.current = clamped;
+      }
+      setVoiceVolumeState(clamped);
+      applyGainValue(clamped);
+      try {
+        window.localStorage.setItem(VOICE_VOLUME_STORAGE_KEY, String(clamped));
+      } catch {
+        // ignore storage errors
+      }
+      if (typeof BroadcastChannel !== "undefined") {
+        try {
+          const ch = new BroadcastChannel("credenza-companion");
+          ch.postMessage({ type: "metis_voice_volume", volume: clamped, surface });
+          ch.close();
+        } catch {
+          // ignore
+        }
+      }
+    },
+    [applyGainValue, surface]
+  );
+
+  const toggleVoiceMute = useCallback(() => {
+    if (voiceVolumeRef.current > 0.01) {
+      setVoiceVolume(0);
+    } else {
+      setVoiceVolume(lastNonZeroVolumeRef.current || 0.85);
+    }
+  }, [setVoiceVolume]);
+
+  const playChime = useCallback((kind: MetisChimeKind) => {
+    playMetisChime(kind, voiceVolumeRef.current);
   }, []);
 
   const stopTts = useCallback(() => {
@@ -525,6 +521,7 @@ export function useMetisController({
               const guard = window.setTimeout(finish, guardMs);
               ttsEndResolveRef.current = finish;
               src.onended = finish;
+              broadcastTtsStart("stream_tts");
               src.start(0);
             });
           }
@@ -543,12 +540,13 @@ export function useMetisController({
         }
       })();
     },
-    [ensurePlaybackContext]
+    [broadcastTtsStart, ensurePlaybackContext]
   );
 
   const startStreamingTts = useCallback(
     (tempMessageId: string) => {
       stopTts();
+      broadcastTtsStart("stream_tts");
       try {
         const ready = ensurePlaybackContext();
         if (ready.ctx.state === "suspended") {
@@ -570,7 +568,7 @@ export function useMetisController({
       };
       streamTtsSessionRef.current = sess;
     },
-    [ensurePlaybackContext, stopTts]
+    [broadcastTtsStart, ensurePlaybackContext, stopTts]
   );
 
   const pushStreamingTtsDelta = useCallback(
@@ -754,9 +752,20 @@ export function useMetisController({
       if (!Array.isArray(commands) || commands.length === 0) return;
       for (const cmd of commands) {
         if (typeof cmd.seq === "number") {
-          if (executedSeqsRef.current.has(cmd.seq)) continue;
+          if (executedSeqsRef.current.has(cmd.seq) || _globalExecutedCmdSeqs.has(cmd.seq)) continue;
           executedSeqsRef.current.add(cmd.seq);
+          _globalExecutedCmdSeqs.add(cmd.seq);
           if (cmd.seq > cmdSeqRef.current) cmdSeqRef.current = cmd.seq;
+          if (cmd.seq > _globalLastCmdSeq) _globalLastCmdSeq = cmd.seq;
+        }
+
+        if (cmd.type === "navigate_main" || cmd.type === "set_desk_mode") {
+          if (cmd.created_at) {
+            const ts = Date.parse(cmd.created_at);
+            if (Number.isFinite(ts) && Date.now() - ts > STALE_NAV_CMD_MS) {
+              continue;
+            }
+          }
         }
 
         if (cmd.type === "navigate_main" && cmd.hash) {
@@ -831,6 +840,14 @@ export function useMetisController({
           }
         } else if (cmd.type === "mood_changed" && cmd.mood) {
           setAmbientMood(cmd.mood as MetisAmbientMood);
+          const snd = String((cmd as unknown as Record<string, unknown>).soundscape || "").toLowerCase();
+          if (snd === "off" || snd === "rain" || snd === "hearth" || snd === "hum") {
+            try {
+              window.dispatchEvent(new CustomEvent("metis:set-soundscape", { detail: { mode: snd } }));
+            } catch {
+              // ignore
+            }
+          }
           if (cmd.latest && typeof cmd.latest === "object") {
             const incoming = cmd.latest as MetisMoodDrop;
             setLatestMoodDrop((prev) => (!prev || incoming.id >= prev.id ? incoming : prev));
@@ -843,7 +860,7 @@ export function useMetisController({
           setLatestMoodDrop((prev) => (!prev || incoming.id >= prev.id ? incoming : prev));
         } else if (String(cmd.type) === "tasks_changed" || String(cmd.type) === "task_due") {
           if (String(cmd.type) === "task_due" && cmd.chime) {
-            playMetisChime("nudge");
+            playMetisChime("nudge", voiceVolumeRef.current);
           }
           void metisApi.listTasks("all", 80).then((res) => {
             setTasks(res.tasks || []);
@@ -896,21 +913,30 @@ export function useMetisController({
         setLatestMoodDrop((prev) => (!prev || incoming.id >= prev.id ? incoming : prev));
       }
 
+      const isInitialPoll = !cmdSeqInitializedRef.current;
+      cmdSeqInitializedRef.current = true;
+
       if (typeof st.cmd_seq === "number") {
-        if (st.cmd_seq < cmdSeqRef.current) {
+        if (st.cmd_seq < _globalLastCmdSeq) {
           // Backend restarted and reset its in-memory UI command sequence counter
           executedSeqsRef.current.clear();
+          _globalExecutedCmdSeqs.clear();
           cmdSeqRef.current = st.cmd_seq;
-        } else if (st.cmd_seq > cmdSeqRef.current) {
-          cmdSeqRef.current = st.cmd_seq;
+          _globalLastCmdSeq = st.cmd_seq;
+        } else {
+          if (st.cmd_seq > _globalLastCmdSeq) _globalLastCmdSeq = st.cmd_seq;
+          if (st.cmd_seq > cmdSeqRef.current) cmdSeqRef.current = st.cmd_seq;
         }
       }
       if (!wakeInitializedRef.current) {
         wakeInitializedRef.current = true;
-        if (st.config?.wake_word_default_on) {
+        if (!hasStoredOnDutyRef.current && st.config?.wake_word_default_on) {
           setOnDuty(true);
         }
       }
+
+      // Refresh cross-tab nudge leadership on every poll
+      const isNudgeLeader = claimNudgeLeader(resolvedAudioSurface, tabIdRef.current);
 
       // First load populates seen nudge IDs silently; later polls announce newly arrived unread nudges
       const curUnread = (st.nudges || []).filter((n) => !n.read);
@@ -920,41 +946,52 @@ export function useMetisController({
         const fresh = curUnread.filter((n) => !prevUnreadNudgeIdsRef.current!.has(n.id));
         for (const n of fresh) prevUnreadNudgeIdsRef.current.add(n.id);
         if (fresh.length > 0 && !st.in_quiet_hours) {
-          const onlyTimerNudges = fresh.every((n) => n.category === "timer");
-          if (st.config?.chime_enabled && !(surface === "companion" && onlyTimerNudges)) {
-            playMetisChime("nudge");
-          }
-          if (
-            st.config?.spoken_desk_alerts &&
-            liveStatusRef.current === "idle" &&
-            typeof window !== "undefined" &&
-            "speechSynthesis" in window
-          ) {
-            try {
-              const utt = new SpeechSynthesisUtterance(`${fresh[0].title}. ${fresh[0].body}`);
-              utt.rate = 1.04;
-              window.speechSynthesis.speak(utt);
-            } catch {
-              // ignore TTS errors
+          const unspokenFresh = fresh.filter((n) => !hasSpokenNudgeId(n.id));
+          if (unspokenFresh.length > 0 && isNudgeLeader) {
+            markSpokenNudgeIds(unspokenFresh.map((n) => n.id));
+            const onlyTimerNudges = unspokenFresh.every((n) => n.category === "timer");
+            if (st.config?.chime_enabled && !(surface === "companion" && onlyTimerNudges)) {
+              playMetisChime("nudge", voiceVolumeRef.current);
+            }
+            if (
+              st.config?.spoken_desk_alerts &&
+              liveStatusRef.current === "idle" &&
+              !ttsSpeakingRef.current &&
+              !peerVoiceActiveRef.current
+            ) {
+              void speakTextRef.current?.(`${unspokenFresh[0].title}. ${unspokenFresh[0].body}`, {
+                messageId: `nudge-${unspokenFresh[0].id}`,
+              });
             }
           }
         }
       }
 
       if (st.commands && st.commands.length > 0) {
-        dispatchUiCommands(st.commands);
+        if (isInitialPoll) {
+          for (const cmd of st.commands) {
+            if (typeof cmd.seq === "number") {
+              executedSeqsRef.current.add(cmd.seq);
+              _globalExecutedCmdSeqs.add(cmd.seq);
+              if (cmd.seq > cmdSeqRef.current) cmdSeqRef.current = cmd.seq;
+              if (cmd.seq > _globalLastCmdSeq) _globalLastCmdSeq = cmd.seq;
+            }
+          }
+        } else {
+          dispatchUiCommands(st.commands);
+        }
       }
     } catch {
       // non-fatal background sync
     }
-  }, [dispatchUiCommands, surface]);
+  }, [dispatchUiCommands, resolvedAudioSurface, surface]);
 
   const broadcastVoiceLock = useCallback(
     (active: boolean) => {
       if (typeof BroadcastChannel === "undefined") return;
       try {
         const ch = new BroadcastChannel("credenza-companion");
-        ch.postMessage({ type: "metis_voice_lock", surface, active });
+        ch.postMessage({ type: "metis_voice_lock", surface, tabId: tabIdRef.current, active });
         ch.close();
       } catch {
         // ignore
@@ -969,14 +1006,31 @@ export function useMetisController({
     ch.onmessage = (ev: MessageEvent) => {
       const msg = ev.data as Record<string, unknown> | null;
       if (!msg) return;
-      if (msg.type === "metis_voice_lock" && msg.surface !== surface) {
+      const isSameTab =
+        typeof msg.tabId === "string" ? msg.tabId === tabIdRef.current : msg.surface === surface;
+      if (msg.type === "metis_voice_lock" && !isSameTab) {
         peerVoiceActiveRef.current = Boolean(msg.active);
+      } else if (msg.type === "metis_tts_start" && !isSameTab) {
+        stopTts();
+      } else if (msg.type === "metis_on_duty" && typeof msg.active === "boolean") {
+        hasStoredOnDutyRef.current = true;
+        setOnDutyState(msg.active);
       } else if (msg.type === "desk_timer" && msg.timer && typeof msg.timer === "object") {
         const incoming = msg.timer as MetisDeskTimerState;
         setDeskTimer((prev) => (!prev || incoming.version >= prev.version ? incoming : prev));
       } else if (msg.type === "desk_pad" && msg.pad && typeof msg.pad === "object") {
         const incoming = msg.pad as MetisDeskPadState;
         setDeskPad((prev) => (!prev || incoming.version >= prev.version ? incoming : prev));
+      } else if (msg.type === "metis_stop_all") {
+        stopAllRef.current?.({ broadcast: false });
+      } else if (msg.type === "metis_status_refresh") {
+        void refreshState();
+      } else if (msg.type === "metis_voice_volume" && typeof msg.volume === "number" && Number.isFinite(msg.volume)) {
+        const clamped = Math.max(0, Math.min(1, msg.volume));
+        voiceVolumeRef.current = clamped;
+        if (clamped > 0.01) lastNonZeroVolumeRef.current = clamped;
+        setVoiceVolumeState(clamped);
+        applyGainValue(clamped);
       } else if (msg.type === "alpha_lock_changed" || msg.type === "tasks_changed") {
         void refreshState();
       }
@@ -984,12 +1038,60 @@ export function useMetisController({
     const onAlphaLockChanged = () => {
       void refreshState();
     };
+    const onStorage = (ev: StorageEvent) => {
+      if (ev.key === ON_DUTY_STORAGE_KEY && (ev.newValue === "1" || ev.newValue === "0")) {
+        hasStoredOnDutyRef.current = true;
+        setOnDutyState(ev.newValue === "1");
+      } else if (ev.key === VOICE_VOLUME_STORAGE_KEY && ev.newValue !== null) {
+        const parsed = parseFloat(ev.newValue);
+        if (Number.isFinite(parsed)) {
+          const clamped = Math.max(0, Math.min(1, parsed));
+          voiceVolumeRef.current = clamped;
+          if (clamped > 0.01) lastNonZeroVolumeRef.current = clamped;
+          setVoiceVolumeState(clamped);
+          applyGainValue(clamped);
+        }
+      }
+    };
+    const onStopAllEvent = () => {
+      stopAllRef.current?.({ broadcast: false });
+    };
+    const onStatusRefreshEvent = () => {
+      void refreshState();
+    };
+    const onDutySyncEvent = (ev: Event) => {
+      const active = (ev as CustomEvent<{ active?: boolean }>).detail?.active;
+      if (typeof active === "boolean") {
+        hasStoredOnDutyRef.current = true;
+        setOnDutyState(active);
+      }
+    };
+    const onVoiceVolEvent = (ev: Event) => {
+      const vol = (ev as CustomEvent<{ volume?: number }>).detail?.volume;
+      if (typeof vol === "number" && Number.isFinite(vol)) {
+        const clamped = Math.max(0, Math.min(1, vol));
+        voiceVolumeRef.current = clamped;
+        if (clamped > 0.01) lastNonZeroVolumeRef.current = clamped;
+        setVoiceVolumeState(clamped);
+        applyGainValue(clamped);
+      }
+    };
     window.addEventListener("alpha:lock-changed", onAlphaLockChanged);
+    window.addEventListener("storage", onStorage);
+    window.addEventListener("metis:stop-all", onStopAllEvent);
+    window.addEventListener("metis:status-refresh", onStatusRefreshEvent);
+    window.addEventListener("metis:on-duty-sync", onDutySyncEvent);
+    window.addEventListener("metis:voice-volume", onVoiceVolEvent);
     return () => {
       window.removeEventListener("alpha:lock-changed", onAlphaLockChanged);
+      window.removeEventListener("storage", onStorage);
+      window.removeEventListener("metis:stop-all", onStopAllEvent);
+      window.removeEventListener("metis:status-refresh", onStatusRefreshEvent);
+      window.removeEventListener("metis:on-duty-sync", onDutySyncEvent);
+      window.removeEventListener("metis:voice-volume", onVoiceVolEvent);
       ch.close();
     };
-  }, [refreshState, surface]);
+  }, [applyGainValue, refreshState, stopTts, surface]);
 
   const refreshThreads = useCallback(async () => {
     try {
@@ -1153,6 +1255,7 @@ export function useMetisController({
       playCtxRef.current = null;
     }
     playAnalyserRef.current = null;
+    playGainRef.current = null;
     playBinsRef.current = null;
     if (wsRef.current) {
       const ws = wsRef.current;
@@ -1167,7 +1270,7 @@ export function useMetisController({
       }
     }
     if (!silent && configRef.current?.chime_enabled && liveStatusRef.current !== "idle") {
-      playMetisChime("sleep");
+      playMetisChime("sleep", voiceVolumeRef.current);
     }
     setLiveStatus("idle");
 
@@ -1203,6 +1306,55 @@ export function useMetisController({
       })();
     }
   }, [broadcastVoiceLock, refreshThreads, stopPlayback, stopTts]);
+
+  const stopAllSpeechAndCancel = useCallback(
+    (opts?: { broadcast?: boolean; chimeSleep?: boolean }) => {
+      if (wakeArmTimerRef.current !== null) {
+        window.clearTimeout(wakeArmTimerRef.current);
+        wakeArmTimerRef.current = null;
+      }
+      if (wakePendingTimerRef.current !== null) {
+        window.clearTimeout(wakePendingTimerRef.current);
+        wakePendingTimerRef.current = null;
+      }
+      wakeCommandArmedRef.current = false;
+      setWakeCommandArmed(false);
+      if (chatAbortRef.current) {
+        try {
+          chatAbortRef.current.abort();
+        } catch {
+          // ignore
+        }
+        chatAbortRef.current = null;
+      }
+      stopTts();
+      if (typeof window !== "undefined" && "speechSynthesis" in window) {
+        try {
+          window.speechSynthesis.cancel();
+        } catch {
+          // ignore
+        }
+      }
+      if (liveStatusRef.current !== "idle") {
+        stopLiveVoiceRef.current?.(true);
+      }
+      if (opts?.chimeSleep && configRef.current?.chime_enabled) {
+        playMetisChime("sleep", voiceVolumeRef.current);
+      }
+      if (opts?.broadcast !== false && typeof BroadcastChannel !== "undefined") {
+        try {
+          const ch = new BroadcastChannel("credenza-companion");
+          ch.postMessage({ type: "metis_stop_all", surface });
+          ch.close();
+        } catch {
+          // ignore
+        }
+      }
+    },
+    [stopTts, surface]
+  );
+  stopAllRef.current = stopAllSpeechAndCancel;
+  stopLiveVoiceRef.current = stopLiveVoice;
 
   const queueAudioChunk = useCallback((b64: string) => {
     let ctx: AudioContext;
@@ -1266,6 +1418,7 @@ export function useMetisController({
         return;
       }
       stopTts();
+      broadcastTtsStart("live_voice");
       broadcastVoiceLock(true);
       setLiveError(null);
       setLiveStatus("connecting");
@@ -1283,7 +1436,7 @@ export function useMetisController({
         }
 
         if (configRef.current?.chime_enabled) {
-          playMetisChime("wake");
+          playMetisChime("wake", voiceVolumeRef.current);
         }
 
         const stream = await navigator.mediaDevices.getUserMedia({
@@ -1320,6 +1473,10 @@ export function useMetisController({
               queueAudioChunk(msg.data);
             } else if (mtype === "input_transcript" && typeof msg.text === "string") {
               appendLiveTranscript("user", msg.text);
+              if (/\b(?:metis[\s,.:!?-]+stop|go\s+to\s+sleep|end\s+call|hang\s+up)\b/i.test(msg.text)) {
+                stopLiveVoice(false);
+                return;
+              }
             } else if (mtype === "output_transcript" && typeof msg.text === "string") {
               appendLiveTranscript("assistant", msg.text);
             } else if (mtype === "interrupted") {
@@ -1431,7 +1588,7 @@ export function useMetisController({
         stopLiveVoice(true);
       }
     },
-    [appendLiveTranscript, broadcastVoiceLock, dispatchUiCommands, queueAudioChunk, refreshState, stopLiveVoice, stopPlayback, stopTts]
+    [appendLiveTranscript, broadcastTtsStart, broadcastVoiceLock, dispatchUiCommands, queueAudioChunk, refreshState, stopLiveVoice, stopPlayback, stopTts]
   );
 
   const speakText = useCallback(
@@ -1450,6 +1607,7 @@ export function useMetisController({
       const clean = (text || "").trim();
       if (!clean) return;
       stopTts();
+      broadcastTtsStart("speak");
       const seq = ttsPlaySeqRef.current;
       setTtsError(null);
       try {
@@ -1512,6 +1670,7 @@ export function useMetisController({
             done();
           }
         };
+        broadcastTtsStart("speak");
         src.start(0);
         if (endPromise) {
           await endPromise;
@@ -1529,8 +1688,9 @@ export function useMetisController({
         setSpeakingMessageId(null);
       }
     },
-    [ensurePlaybackContext, stopTts]
+    [broadcastTtsStart, ensurePlaybackContext, stopTts]
   );
+  speakTextRef.current = speakText;
 
   const playAudioUrl = useCallback(
     async (
@@ -1540,6 +1700,7 @@ export function useMetisController({
       const cleanUrl = (url || "").trim();
       if (!cleanUrl) return;
       stopTts();
+      broadcastTtsStart("audio_url");
       const seq = ttsPlaySeqRef.current;
       setTtsError(null);
       try {
@@ -1582,6 +1743,7 @@ export function useMetisController({
             opts?.onEnded?.();
           }
         };
+        broadcastTtsStart("audio_url");
         src.start(0);
       } catch (exc) {
         if (seq !== ttsPlaySeqRef.current) return;
@@ -1592,7 +1754,7 @@ export function useMetisController({
         throw exc;
       }
     },
-    [ensurePlaybackContext, stopTts]
+    [broadcastTtsStart, ensurePlaybackContext, stopTts]
   );
 
   const playAudioBlob = useCallback(
@@ -1606,6 +1768,7 @@ export function useMetisController({
       }
     ) => {
       stopTts();
+      broadcastTtsStart("audio_blob");
       const seq = ttsPlaySeqRef.current;
       setTtsError(null);
       try {
@@ -1641,6 +1804,7 @@ export function useMetisController({
             opts?.onEnded?.();
           }
         };
+        broadcastTtsStart("audio_blob");
         src.start(0);
       } catch (exc) {
         if (seq !== ttsPlaySeqRef.current) return;
@@ -1651,7 +1815,7 @@ export function useMetisController({
         throw exc;
       }
     },
-    [ensurePlaybackContext, stopTts]
+    [broadcastTtsStart, ensurePlaybackContext, stopTts]
   );
 
   const getAudioEnergy = useCallback(() => {
@@ -1751,8 +1915,20 @@ export function useMetisController({
   }, [liveStatus, config?.auto_sleep_silence_sec, stopLiveVoice]);
 
   // Local browser wake-word ("Metis") standby loop when On Duty & Live WS is idle
+  // Routes spoken commands through sendChat(..., { forceSpeak: true }) so replies use Kokoro / Orpheus TTS,
+  // and keeps recognition active during playback so "Stop" / "Metis, stop" can barge in instantly.
   useEffect(() => {
     if (!onDuty || liveStatus !== "idle") {
+      if (wakeArmTimerRef.current !== null) {
+        window.clearTimeout(wakeArmTimerRef.current);
+        wakeArmTimerRef.current = null;
+      }
+      if (wakePendingTimerRef.current !== null) {
+        window.clearTimeout(wakePendingTimerRef.current);
+        wakePendingTimerRef.current = null;
+      }
+      wakeCommandArmedRef.current = false;
+      setWakeCommandArmed(false);
       if (wakeRecRef.current) {
         try {
           wakeRecRef.current.stop();
@@ -1772,6 +1948,88 @@ export function useMetisController({
     const RecCtor = winAny.SpeechRecognition || winAny.webkitSpeechRecognition;
     if (!RecCtor) return;
 
+    const EXPLICIT_METIS_STOP_RE =
+      /\b(?:hey\s+|ok(?:ay)?\s+)?metis[\s,.:!?-]+(?:stop(?:\s+(?:talking|speaking|now|that|please))?|quiet|be\s+quiet|silence|shut\s+up|hush|cancel|never\s*mind|enough|stand\s+down|go\s+to\s+sleep|off\s+duty)\b/i;
+    const BARE_STOP_RE =
+      /^(?:stop(?:\s+(?:talking|speaking|now|that|please))?|quiet|be\s+quiet|silence|shut\s+up|hush|cancel|never\s*mind|enough|stand\s+down|go\s+to\s+sleep)\b/i;
+    const OFF_DUTY_RE = /\b(?:off\s+duty|go\s+off\s+duty|stand\s+down\s+completely)\b/i;
+    const WAKE_RE =
+      /^(.*?)\b(?:hey\s+metis|ok\s+metis|okay\s+metis|yo\s+metis|metis)\b[,:\s?!.]*(.*)$/i;
+    const DEDUP_KEY = "credenza_metis_wake_cmd_v1";
+
+    const clearPending = () => {
+      if (wakePendingTimerRef.current !== null) {
+        window.clearTimeout(wakePendingTimerRef.current);
+        wakePendingTimerRef.current = null;
+      }
+    };
+
+    const clearArm = () => {
+      if (wakeArmTimerRef.current !== null) {
+        window.clearTimeout(wakeArmTimerRef.current);
+        wakeArmTimerRef.current = null;
+      }
+      wakeCommandArmedRef.current = false;
+      setWakeCommandArmed(false);
+    };
+
+    const claimCrossTabWake = (normCmd: string): boolean => {
+      try {
+        const now = Date.now();
+        const raw = window.localStorage.getItem(DEDUP_KEY);
+        if (raw) {
+          const prev = JSON.parse(raw) as { cmd?: string; ts?: number };
+          if (prev && prev.cmd === normCmd && typeof prev.ts === "number" && now - prev.ts < 2500) {
+            return false;
+          }
+        }
+        window.localStorage.setItem(DEDUP_KEY, JSON.stringify({ cmd: normCmd, ts: now }));
+      } catch {
+        // ignore storage errors
+      }
+      return true;
+    };
+
+    const dispatchVoiceCommand = (rawCmd: string, restartRec?: SpeechRecognitionLike) => {
+      const cmd = rawCmd.replace(/^[\s,.:;?!-]+|[\s,.:;?!-]+$/g, "").trim();
+      if (cmd.length < 2) return;
+      const norm = cmd.toLowerCase();
+      if (!claimCrossTabWake(norm)) return;
+      clearArm();
+      clearPending();
+      if (configRef.current?.chime_enabled) {
+        playMetisChime("wake", voiceVolumeRef.current);
+      }
+      if (restartRec) {
+        try {
+          restartRec.stop();
+        } catch {
+          // ignore
+        }
+      }
+      void sendChatRef.current?.(cmd, { forceSpeak: true });
+    };
+
+    const armForFollowup = () => {
+      clearPending();
+      clearArm();
+      if (configRef.current?.chime_enabled) {
+        playMetisChime("wake", voiceVolumeRef.current);
+      }
+      wakeCommandArmedRef.current = true;
+      setWakeCommandArmed(true);
+      wakeArmTimerRef.current = window.setTimeout(() => {
+        wakeArmTimerRef.current = null;
+        if (wakeCommandArmedRef.current) {
+          wakeCommandArmedRef.current = false;
+          setWakeCommandArmed(false);
+          if (configRef.current?.chime_enabled) {
+            playMetisChime("sleep", voiceVolumeRef.current);
+          }
+        }
+      }, 10_000);
+    };
+
     let cancelled = false;
     const rec = new RecCtor();
     rec.continuous = true;
@@ -1781,49 +2039,113 @@ export function useMetisController({
 
     rec.onresult = (ev) => {
       if (cancelled || liveStatusRef.current !== "idle" || peerVoiceActiveRef.current) return;
-      if (typeof window !== "undefined" && "speechSynthesis" in window && window.speechSynthesis.speaking) {
-        return;
-      }
       for (let i = ev.resultIndex; i < ev.results.length; i++) {
-        const transcript = String(ev.results[i][0]?.transcript || "").trim();
-        const m = transcript.match(/^(.*?)\b(?:hey\s+metis|ok\s+metis|okay\s+metis|yo\s+metis|metis)\b[,:\s?!.]*(.*)$/i);
-        if (m) {
-          const prefix = (m[1] || "").replace(/^[\s,.:;?!-]+|[\s,.:;?!-]+$/g, "").trim();
-          const remainder = (m[2] || "").trim();
-          const pureWakePrefix = /^(?:hey|ok|okay|yo|hi|hello|uh|um)?$/i.test(prefix);
-          let spokenArg: string | undefined;
-          if (!pureWakePrefix && prefix.length >= 3) {
-            spokenArg = transcript;
-          } else if (remainder.length >= 3) {
-            spokenArg = remainder;
+        const resultItem = ev.results[i];
+        const transcript = String(resultItem[0]?.transcript || "").trim();
+        const isFinal = Boolean(resultItem.isFinal);
+        if (!transcript) continue;
+
+        // Priority 1: Instant STOP barge-in (even during TTS playback or streaming chat)
+        const isBusySpeakingOrThinking =
+          ttsSpeakingRef.current || chatLoadingRef.current || wakeCommandArmedRef.current;
+        if (
+          EXPLICIT_METIS_STOP_RE.test(transcript) ||
+          (isBusySpeakingOrThinking && BARE_STOP_RE.test(transcript))
+        ) {
+          clearPending();
+          clearArm();
+          stopAllSpeechAndCancel({
+            broadcast: true,
+            chimeSleep: /sleep|stand\s+down|off\s+duty/i.test(transcript),
+          });
+          if (OFF_DUTY_RE.test(transcript)) {
+            setOnDuty(false);
           }
           try {
             rec.stop();
           } catch {
             // ignore
           }
-          setWakeListening(false);
-          if (surface === "companion") {
-            window.setTimeout(() => {
-              if (!cancelled && !peerVoiceActiveRef.current && liveStatusRef.current === "idle") {
-                void startLiveVoice(spokenArg);
-              }
-            }, 180);
-          } else {
-            void startLiveVoice(spokenArg);
+          return;
+        }
+
+        // Echo guard: ignore non-stop speech while Metis is speaking or thinking
+        if (ttsSpeakingRef.current || chatLoadingRef.current) {
+          continue;
+        }
+
+        // Priority 2: Armed follow-up command after bare "Metis"
+        if (wakeCommandArmedRef.current) {
+          const stripped = transcript
+            .replace(/^(?:hey\s+|ok(?:ay)?\s+|yo\s+)?metis[,:\s?!.]*/i, "")
+            .trim();
+          if (!stripped) continue;
+          clearPending();
+          if (isFinal) {
+            dispatchVoiceCommand(stripped, rec);
+            return;
           }
+          wakePendingTimerRef.current = window.setTimeout(() => {
+            if (!cancelled && wakeCommandArmedRef.current) {
+              dispatchVoiceCommand(stripped, rec);
+            }
+          }, 1100);
+          return;
+        }
+
+        // Priority 3: Wake phrase ("Hey Metis ...", "Metis ...")
+        const m = transcript.match(WAKE_RE);
+        if (m) {
+          const prefix = (m[1] || "").replace(/^[\s,.:;?!-]+|[\s,.:;?!-]+$/g, "").trim();
+          const remainder = (m[2] || "").trim();
+          const pureWakePrefix = /^(?:hey|ok|okay|yo|hi|hello|uh|um)?$/i.test(prefix);
+          let spokenArg = "";
+          if (!pureWakePrefix && prefix.length >= 3) {
+            spokenArg = transcript;
+          } else if (remainder.length >= 3) {
+            spokenArg = remainder;
+          }
+          clearPending();
+          if (spokenArg) {
+            if (isFinal) {
+              dispatchVoiceCommand(spokenArg, rec);
+              return;
+            }
+            wakePendingTimerRef.current = window.setTimeout(() => {
+              if (!cancelled && !ttsSpeakingRef.current && !chatLoadingRef.current) {
+                dispatchVoiceCommand(spokenArg, rec);
+              }
+            }, 1100);
+            return;
+          }
+          if (isFinal) {
+            armForFollowup();
+            return;
+          }
+          wakePendingTimerRef.current = window.setTimeout(() => {
+            if (!cancelled && !ttsSpeakingRef.current && !chatLoadingRef.current && !wakeCommandArmedRef.current) {
+              armForFollowup();
+            }
+          }, 900);
           return;
         }
       }
     };
 
-    rec.onerror = () => {
-      if (!cancelled) setWakeListening(false);
+    rec.onerror = (ev) => {
+      if (cancelled) return;
+      const err = String(ev?.error || "").toLowerCase();
+      const isFatal =
+        err === "not-allowed" ||
+        err === "service-not-allowed" ||
+        err === "audio-capture";
+      if (isFatal || !onDutyRef.current || liveStatusRef.current !== "idle") {
+        setWakeListening(false);
+      }
     };
 
     rec.onend = () => {
       if (cancelled) return;
-      setWakeListening(false);
       if (onDutyRef.current && liveStatusRef.current === "idle") {
         window.setTimeout(() => {
           if (!cancelled && onDutyRef.current && liveStatusRef.current === "idle") {
@@ -1831,10 +2153,12 @@ export function useMetisController({
               rec.start();
               setWakeListening(true);
             } catch {
-              // ignore restart error
+              setWakeListening(false);
             }
           }
         }, 450);
+      } else {
+        setWakeListening(false);
       }
     };
 
@@ -1847,6 +2171,7 @@ export function useMetisController({
 
     return () => {
       cancelled = true;
+      clearPending();
       try {
         rec.stop();
       } catch {
@@ -1855,7 +2180,7 @@ export function useMetisController({
       wakeRecRef.current = null;
       setWakeListening(false);
     };
-  }, [onDuty, liveStatus, startLiveVoice, surface]);
+  }, [onDuty, liveStatus, setOnDuty, stopAllSpeechAndCancel, surface]);
 
   // Global Ctrl+Space push-to-talk toggle
   useEffect(() => {
@@ -1974,10 +2299,18 @@ export function useMetisController({
   const sendChat = useCallback(
     async (
       text: string,
-      opts?: { newThread?: boolean; nudgeId?: number | null; speedModeOverride?: MetisSpeedMode; replyStyleOverride?: MetisReplyStyle }
+      opts?: { newThread?: boolean; nudgeId?: number | null; speedModeOverride?: MetisSpeedMode; replyStyleOverride?: MetisReplyStyle; forceSpeak?: boolean }
     ) => {
       const clean = text.trim();
-      if (!clean || chatLoading) return;
+      if (!clean) return;
+      if (
+        /^\/?stop(?:\s+talking|\s+speaking)?$/i.test(clean) &&
+        (clean.startsWith("/") || ttsSpeakingRef.current || chatLoadingRef.current || liveStatusRef.current !== "idle")
+      ) {
+        stopAllSpeechAndCancel({ broadcast: true });
+        return;
+      }
+      if (chatLoading) return;
       setChatError(null);
 
       // If Live Voice WS is actively connected (and not opening a dedicated nudge walkthrough), forward text straight into live call
@@ -2016,12 +2349,14 @@ export function useMetisController({
       setStreamTools([]);
       let receivedStreamData = false;
       const autoSpeakStreaming =
-        Boolean(configRef.current?.tts_auto_speak) &&
-        !inQuietHoursRef.current &&
+        (Boolean(opts?.forceSpeak) || Boolean(configRef.current?.tts_auto_speak)) &&
+        (!inQuietHoursRef.current || Boolean(opts?.forceSpeak)) &&
         liveStatusRef.current === "idle";
       if (autoSpeakStreaming) {
         startStreamingTts("__streaming__");
       }
+      const abortCtrl = new AbortController();
+      chatAbortRef.current = abortCtrl;
       try {
         const snap = screenPeekActive ? captureScreenSnapshot() : null;
         const joinedTranscript = liveTranscriptRef.current.map((c) => c.text).join(" ").trim();
@@ -2044,22 +2379,27 @@ export function useMetisController({
         };
         let res;
         try {
-          res = await metisApi.chatStream(reqPayload, (ev) => {
-            receivedStreamData = true;
-            if (ev.event === "status" && ev.data && typeof ev.data === "object") {
-              const lbl = (ev.data as { label?: string }).label;
-              if (lbl) setStreamStatus(lbl);
-            } else if (ev.event === "tool_done" && ev.data && typeof ev.data === "object") {
-              setStreamTools((prev) => [...prev, ev.data as MetisToolStep]);
-            } else if (ev.event === "delta" && ev.data && typeof ev.data === "object") {
-              const txt = (ev.data as { text?: string }).text;
-              if (txt) {
-                setStreamText((prev) => prev + txt);
-                if (autoSpeakStreaming) pushStreamingTtsDelta(txt);
+          res = await metisApi.chatStream(
+            reqPayload,
+            (ev) => {
+              receivedStreamData = true;
+              if (ev.event === "status" && ev.data && typeof ev.data === "object") {
+                const lbl = (ev.data as { label?: string }).label;
+                if (lbl) setStreamStatus(lbl);
+              } else if (ev.event === "tool_done" && ev.data && typeof ev.data === "object") {
+                setStreamTools((prev) => [...prev, ev.data as MetisToolStep]);
+              } else if (ev.event === "delta" && ev.data && typeof ev.data === "object") {
+                const txt = (ev.data as { text?: string }).text;
+                if (txt) {
+                  setStreamText((prev) => prev + txt);
+                  if (autoSpeakStreaming) pushStreamingTtsDelta(txt);
+                }
               }
-            }
-          });
+            },
+            abortCtrl.signal
+          );
         } catch (streamErr) {
+          if (abortCtrl.signal.aborted) throw streamErr;
           if (receivedStreamData) throw streamErr;
           res = await metisApi.chat(reqPayload);
         }
@@ -2082,17 +2422,25 @@ export function useMetisController({
         void refreshState();
         void refreshThreads();
       } catch (exc) {
-        if (autoSpeakStreaming) stopTts();
-        setChatError(exc instanceof Error ? exc.message : "Failed to reach Metis");
+        if (abortCtrl.signal.aborted) {
+          stopTts();
+        } else {
+          if (autoSpeakStreaming) stopTts();
+          setChatError(exc instanceof Error ? exc.message : "Failed to reach Metis");
+        }
       } finally {
+        if (chatAbortRef.current === abortCtrl) {
+          chatAbortRef.current = null;
+        }
         setChatLoading(false);
         setStreamStatus(null);
         setStreamText("");
         setStreamTools([]);
       }
     },
-    [appendLiveTranscript, captureScreenSnapshot, chatLoading, dispatchUiCommands, finishStreamingTts, pushStreamingTtsDelta, refreshState, refreshThreads, replyStyle, screenPeekActive, speedMode, startStreamingTts, stopTts, surface, threadId]
+    [appendLiveTranscript, captureScreenSnapshot, chatLoading, dispatchUiCommands, finishStreamingTts, pushStreamingTtsDelta, refreshState, refreshThreads, replyStyle, screenPeekActive, speedMode, startStreamingTts, stopAllSpeechAndCancel, stopTts, surface, threadId]
   );
+  sendChatRef.current = sendChat;
 
   const resetChat = useCallback(() => {
     setThreadId(null);
@@ -2342,7 +2690,11 @@ export function useMetisController({
     lastTtsEngine,
     speakText,
     stopTts,
-    playChime: playMetisChime,
+    stopAllSpeechAndCancel,
+    playChime,
+    voiceVolume,
+    setVoiceVolume,
+    toggleVoiceMute,
     getAudioEnergy,
     consolidateMemories,
     approvePendingMemory,
@@ -2375,6 +2727,7 @@ export function useMetisController({
     setOnDuty,
     wakeSupported,
     wakeListening,
+    wakeCommandArmed,
     liveStatus,
     liveMuted,
     setLiveMuted,

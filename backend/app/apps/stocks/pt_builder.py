@@ -14,6 +14,7 @@ from .models import (
     PtBuilderOutput,
     PtCalibrationAuditItem,
     PtCustomSummaryItem,
+    PtDcfInputs,
     PtExceptionFlag,
     PtImpliedExpectations,
     PtMethodInput,
@@ -23,6 +24,7 @@ from .models import (
     PtPeerGroupOption,
     PtSensitivityCell,
     PtSensitivityMatrix,
+    PtSotpSegment,
     PtWaterfallStep,
 )
 from .playbook import get_investor_profile
@@ -32,6 +34,7 @@ from .price_target import (
     _get_peer_multiples,
     _is_valid_price_to_cf,
     _peek_cached_wall_street_details,
+    _resolve_consolidated_shares,
     _safe_float,
 )
 from .schema import record_price_target_snapshot
@@ -441,1056 +444,6 @@ def _list_peer_groups(conn: sqlite3.Connection) -> List[PtPeerGroupOption]:
     return options
 
 
-def _estimate_algo_haircut_pct(
-    algo_pt: Optional[Dict[str, Any]],
-    cycle_risk_level: Optional[str],
-    durability_score: Optional[int],
-    forward_pe: Optional[float],
-    peer_median_pe: float,
-) -> float:
-    if algo_pt and algo_pt.get("peak_cycle_haircut_applied"):
-        if cycle_risk_level == "High":
-            return 28.0
-        if cycle_risk_level == "Elevated":
-            return 18.0
-        return 10.0
-    if cycle_risk_level == "High":
-        return 22.0
-    if cycle_risk_level == "Elevated":
-        return 15.0
-    if durability_score is not None and durability_score <= 50:
-        return 10.0
-    if (
-        forward_pe is not None
-        and 0.0 < forward_pe < 8.0
-        and peer_median_pe > 0
-        and forward_pe < peer_median_pe * 0.45
-    ):
-        return 15.0
-    return 0.0
-
-
-def _build_input_cascade(
-    row: sqlite3.Row,
-    durability_payload: Optional[Dict[str, Any]],
-    live_fund: Dict[str, Any],
-    ws_details: Dict[str, Any],
-    profile: Optional[Dict[str, Any]] = None,
-) -> Tuple[Dict[str, PtMetricField], float, str, Optional[float], Optional[float], Optional[float], Optional[float], Optional[int]]:
-    prof = profile or {}
-    price = _safe_float(row["price"]) or 0.0
-    market_cap = _safe_float(row["market_cap"])
-    forward_pe = _safe_float(row["pe_fwd"])
-    price_to_cf = _safe_float(row["price_to_cf"])
-    eps_growth_fwd = _safe_float(row["eps_growth_fwd"])
-    ebitda_growth_fwd = _safe_float(row["ebitda_fwd"])
-    revenue_growth_fwd = _safe_float(row["revenue_fwd"])
-    eps_estimate = _safe_float(row["eps_estimate"])
-    eps_actual = _safe_float(row["eps_actual"])
-    debt_to_fcf = _safe_float(row["debt_to_fcf"])
-    total_cash = _safe_float(row["total_cash"])
-
-    shares_out = _safe_float(live_fund.get("shares_out"))
-    if (shares_out is None or shares_out <= 0) and market_cap and price > 0:
-        shares_out = market_cap / price
-
-    consensus = (durability_payload or {}).get("consensus") or {}
-    cycle_val = (durability_payload or {}).get("cycle_valuation") or {}
-    xbrl_hist = cycle_val.get("history") or []
-
-    # 1. FCF / share cascade (true FCF first; OCF proxy last and explicitly labeled)
-    fcf_cands: List[PtMetricCandidate] = []
-    live_fcf = _safe_float(live_fund.get("free_cashflow"))
-    prof_fcf = _safe_float(prof.get("free_cashflow"))
-    fh_pfcf = _safe_float(live_fund.get("finnhub_pfcf_ttm"))
-
-    true_ttm_fcf_ps: Optional[float] = None
-    true_ttm_label = "Yahoo TTM FCF/sh"
-    true_ttm_note = "True Free Cash Flow (OCF − CapEx) ÷ shares"
-    if live_fcf is not None and live_fcf > 0 and shares_out and shares_out > 0:
-        true_ttm_fcf_ps = live_fcf / shares_out
-    elif prof_fcf is not None and prof_fcf > 0 and shares_out and shares_out > 0:
-        true_ttm_fcf_ps = prof_fcf / shares_out
-        true_ttm_label = "Profile TTM FCF/sh"
-        true_ttm_note = "Stored profile Free Cash Flow (OCF − CapEx) ÷ shares"
-    elif fh_pfcf is not None and fh_pfcf > 0 and price > 0:
-        true_ttm_fcf_ps = price / fh_pfcf
-        true_ttm_label = "Finnhub TTM FCF/sh"
-        true_ttm_note = f"Spot ${price:.2f} ÷ Finnhub {fh_pfcf:.1f}x P/FCF"
-
-    if true_ttm_fcf_ps is not None and true_ttm_fcf_ps > 0:
-        if eps_growth_fwd is not None:
-            ntm_fcf_ps = round(true_ttm_fcf_ps * (1.0 + _clamp(eps_growth_fwd, -0.25, 0.35)), 2)
-            if ntm_fcf_ps > 0:
-                fcf_cands.append(
-                    PtMetricCandidate(
-                        label=f"Forward FCF/sh (${ntm_fcf_ps:.2f})",
-                        value=ntm_fcf_ps,
-                        source="NTM",
-                        note="True TTM FCF/sh × clamped forward growth",
-                    )
-                )
-        fcf_cands.append(
-            PtMetricCandidate(
-                label=f"{true_ttm_label} (${true_ttm_fcf_ps:.2f})",
-                value=round(true_ttm_fcf_ps, 2),
-                source="TTM Fallback",
-                note=true_ttm_note,
-            )
-        )
-
-    # SEC XBRL 3Y normalized & latest annual FCF (live RAM or persisted in pt_fund)
-    valid_xbrl_fcfs = [
-        _safe_float(h.get("fcf"))
-        for h in xbrl_hist
-        if isinstance(h, dict) and _safe_float(h.get("fcf")) is not None and (_safe_float(h.get("fcf")) or 0) > 0
-    ]
-    xbrl_latest_total = valid_xbrl_fcfs[-1] if valid_xbrl_fcfs else _safe_float(live_fund.get("xbrl_fcf_latest"))
-    xbrl_3y_total = (
-        (sum(v for v in valid_xbrl_fcfs[-3:] if v is not None) / min(3, len(valid_xbrl_fcfs)))
-        if len(valid_xbrl_fcfs) >= 2
-        else _safe_float(live_fund.get("xbrl_fcf_3y_avg"))
-    )
-    if shares_out and shares_out > 0:
-        if xbrl_3y_total is not None and xbrl_3y_total > 0:
-            avg_3y = xbrl_3y_total / shares_out
-            if avg_3y > 0:
-                fcf_cands.append(
-                    PtMetricCandidate(
-                        label=f"3Y Avg Norm FCF/sh (${avg_3y:.2f})",
-                        value=round(avg_3y, 2),
-                        source="Normalized",
-                        note="3-Year Avg SEC XBRL FCF ÷ shares",
-                    )
-                )
-        if xbrl_latest_total is not None and xbrl_latest_total > 0:
-            latest_xbrl = xbrl_latest_total / shares_out
-            if latest_xbrl > 0:
-                fcf_cands.append(
-                    PtMetricCandidate(
-                        label=f"SEC XBRL FCF/sh (${latest_xbrl:.2f})",
-                        value=round(latest_xbrl, 2),
-                        source="TTM Fallback",
-                        note="Latest SEC XBRL annual FCF ÷ shares",
-                    )
-                )
-
-    # P/CF is Operating Cash Flow (before CapEx) — always last & clearly labeled as proxy
-    if _is_valid_price_to_cf(price_to_cf, forward_pe) and price > 0:
-        assert price_to_cf is not None
-        pcf_cfps = round(price / price_to_cf, 2)
-        if pcf_cfps > 0:
-            fcf_cands.append(
-                PtMetricCandidate(
-                    label=f"TTM OCF Proxy via P/CF (${pcf_cfps:.2f})",
-                    value=pcf_cfps,
-                    source="TTM Fallback",
-                    note=f"Operating CF proxy (Spot ${price:.2f} ÷ {price_to_cf:.1f}x P/CF, before CapEx) — fetch live for true FCF",
-                )
-            )
-
-    if fcf_cands:
-        fcf_field = PtMetricField(
-            value=fcf_cands[0].value,
-            source=fcf_cands[0].source,
-            note=fcf_cands[0].note,
-            candidates=fcf_cands,
-        )
-    else:
-        fcf_field = PtMetricField(
-            value=None,
-            source="Unavailable",
-            note="No positive FCF / OCF metric available in profile, snapshot, or cache.",
-            candidates=[],
-        )
-
-    # 2. Forward EPS cascade
-    eps_cands: List[PtMetricCandidate] = []
-    next_eps = _safe_float(consensus.get("next_year_eps")) or _safe_float(live_fund.get("consensus_next_eps"))
-    if next_eps is not None and next_eps > 0:
-        eps_cands.append(
-            PtMetricCandidate(
-                label=f"Consensus +1Y EPS (${next_eps:.2f})",
-                value=round(next_eps, 2),
-                source="NTM",
-                note="Next fiscal year consensus EPS",
-            )
-        )
-    live_fwd_eps = _safe_float(live_fund.get("forward_eps"))
-    if live_fwd_eps is not None and live_fwd_eps > 0:
-        eps_cands.append(
-            PtMetricCandidate(
-                label=f"Yahoo Fwd EPS (${live_fwd_eps:.2f})",
-                value=round(live_fwd_eps, 2),
-                source="NTM",
-                note="Yahoo Finance forward EPS",
-            )
-        )
-    if eps_estimate is not None and eps_estimate > 0:
-        eps_cands.append(
-            PtMetricCandidate(
-                label=f"Forward EPS Estimate (${eps_estimate:.2f})",
-                value=round(eps_estimate, 2),
-                source="NTM",
-                note="Stored annual forward EPS estimate",
-            )
-        )
-    if forward_pe is not None and forward_pe > 0 and price > 0:
-        imp_eps = round(price / forward_pe, 2)
-        if imp_eps > 0:
-            eps_cands.append(
-                PtMetricCandidate(
-                    label=f"Implied Fwd EPS (${imp_eps:.2f})",
-                    value=imp_eps,
-                    source="NTM",
-                    note=f"Spot ${price:.2f} ÷ {forward_pe:.1f}x Fwd P/E",
-                )
-            )
-    if eps_actual is not None and eps_actual > 0:
-        eps_cands.append(
-            PtMetricCandidate(
-                label=f"TTM Actual EPS (${eps_actual:.2f})",
-                value=round(eps_actual, 2),
-                source="TTM Fallback",
-                note="Trailing 12M reported EPS",
-            )
-        )
-    fh_norm_eps = _safe_float(live_fund.get("finnhub_eps_normalized_annual"))
-    if fh_norm_eps is not None and fh_norm_eps > 0:
-        eps_cands.append(
-            PtMetricCandidate(
-                label=f"Finnhub Norm EPS (${fh_norm_eps:.2f})",
-                value=round(fh_norm_eps, 2),
-                source="Normalized",
-                note="Finnhub normalized annual EPS",
-            )
-        )
-    norm_pe = _safe_float(cycle_val.get("normalized_pe")) or _safe_float(live_fund.get("xbrl_norm_pe"))
-    if norm_pe is not None and norm_pe > 0 and price > 0:
-        norm_eps = round(price / norm_pe, 2)
-        if norm_eps > 0:
-            eps_cands.append(
-                PtMetricCandidate(
-                    label=f"Mid-Cycle Norm EPS (${norm_eps:.2f})",
-                    value=norm_eps,
-                    source="Normalized",
-                    note=f"Mid-cycle normalized P/E {norm_pe:.1f}x",
-                )
-            )
-
-    if eps_cands:
-        eps_field = PtMetricField(
-            value=eps_cands[0].value,
-            source=eps_cands[0].source,
-            note=eps_cands[0].note,
-            candidates=eps_cands,
-        )
-    else:
-        eps_field = PtMetricField(
-            value=None,
-            source="Unavailable",
-            note="No positive forward or TTM EPS available.",
-            candidates=[],
-        )
-
-    # 3. Net Debt / share (compute before profile EV/EBITDA back-solve)
-    net_debt_ps = 0.0
-    net_debt_source = "Neutral (0)"
-    live_debt = _safe_float(live_fund.get("total_debt"))
-    live_cash = _safe_float(live_fund.get("total_cash"))
-    if live_cash is None:
-        live_cash = total_cash
-    if live_debt is not None and shares_out and shares_out > 0:
-        net_debt_ps = round((live_debt - (live_cash or 0.0)) / shares_out, 2)
-        net_debt_source = "Yahoo Balance Sheet"
-    elif (
-        debt_to_fcf is not None
-        and fcf_field.value is not None
-        and fcf_field.value > 0
-        and shares_out
-        and shares_out > 0
-    ):
-        est_debt_ps = debt_to_fcf * fcf_field.value
-        est_cash_ps = (live_cash or 0.0) / shares_out
-        net_debt_ps = round(est_debt_ps - est_cash_ps, 2)
-        net_debt_source = "Est. from Debt/FCF & Cash"
-
-    # 4. EBITDA / share cascade (remember stocks.ebitda_fwd is a growth rate!)
-    ebitda_cands: List[PtMetricCandidate] = []
-    live_ebitda = _safe_float(live_fund.get("ebitda"))
-    fh_ebitda_ps = _safe_float(live_fund.get("finnhub_ebitda_ps_ttm"))
-    prof_ev_ebitda = _safe_float(prof.get("ev_to_ebitda"))
-
-    ttm_eb_ps: Optional[float] = None
-    eb_label = "Yahoo TTM EBITDA/sh"
-    eb_note = "Yahoo TTM EBITDA ÷ shares"
-    if live_ebitda is not None and live_ebitda > 0 and shares_out and shares_out > 0:
-        ttm_eb_ps = live_ebitda / shares_out
-    elif fh_ebitda_ps is not None and fh_ebitda_ps > 0:
-        ttm_eb_ps = fh_ebitda_ps
-        eb_label = "Finnhub TTM EBITDA/sh"
-        eb_note = "Finnhub reported TTM EBITDA / share"
-    elif prof_ev_ebitda is not None and prof_ev_ebitda > 0 and market_cap and market_cap > 0 and shares_out and shares_out > 0:
-        implied_ev = market_cap + net_debt_ps * shares_out
-        if implied_ev > 0:
-            ttm_eb_ps = (implied_ev / prof_ev_ebitda) / shares_out
-            eb_label = "Profile EV/EBITDA Implied"
-            eb_note = f"Implied from stored {prof_ev_ebitda:.1f}x EV/EBITDA & EV"
-
-    if ttm_eb_ps is not None and ttm_eb_ps > 0:
-        if ebitda_growth_fwd is not None:
-            ntm_eb_ps = round(ttm_eb_ps * (1.0 + _clamp(ebitda_growth_fwd, -0.25, 0.40)), 2)
-            if ntm_eb_ps > 0:
-                ebitda_cands.append(
-                    PtMetricCandidate(
-                        label=f"Forward EBITDA/sh (${ntm_eb_ps:.2f})",
-                        value=ntm_eb_ps,
-                        source="NTM",
-                        note="TTM EBITDA/sh × clamped EBITDA growth",
-                    )
-                )
-        ebitda_cands.append(
-            PtMetricCandidate(
-                label=f"{eb_label} (${ttm_eb_ps:.2f})",
-                value=round(ttm_eb_ps, 2),
-                source="TTM Fallback",
-                note=eb_note,
-            )
-        )
-
-    if ebitda_cands:
-        ebitda_field = PtMetricField(
-            value=ebitda_cands[0].value,
-            source=ebitda_cands[0].source,
-            note=ebitda_cands[0].note,
-            candidates=ebitda_cands,
-        )
-    else:
-        ebitda_field = PtMetricField(
-            value=None,
-            source="Unavailable",
-            note="No EBITDA/sh found in profile, Yahoo, or Finnhub; enter manually.",
-            candidates=[],
-        )
-
-    # 5. Revenue / share cascade (for EV/Sales lens)
-    rev_cands: List[PtMetricCandidate] = []
-    live_rev_ps = _safe_float(live_fund.get("revenue_ps"))
-    if (live_rev_ps is None or live_rev_ps <= 0) and shares_out and shares_out > 0:
-        live_tot_rev = _safe_float(live_fund.get("total_revenue"))
-        if live_tot_rev is not None and live_tot_rev > 0:
-            live_rev_ps = live_tot_rev / shares_out
-    fh_rev_ps = _safe_float(live_fund.get("finnhub_revenue_ps_ttm"))
-    prof_tot_rev = _safe_float(prof.get("total_revenue"))
-    prof_rev_ps = (prof_tot_rev / shares_out) if (prof_tot_rev is not None and prof_tot_rev > 0 and shares_out and shares_out > 0) else None
-
-    ttm_rev_ps = live_rev_ps or fh_rev_ps or prof_rev_ps
-    rev_label = (
-        "Yahoo TTM Rev/sh"
-        if live_rev_ps
-        else ("Finnhub TTM Rev/sh" if fh_rev_ps else "Profile TTM Rev/sh")
-    )
-    if ttm_rev_ps is not None and ttm_rev_ps > 0:
-        if revenue_growth_fwd is not None:
-            ntm_rev_ps = round(ttm_rev_ps * (1.0 + _clamp(revenue_growth_fwd, -0.25, 0.50)), 2)
-            if ntm_rev_ps > 0:
-                rev_cands.append(
-                    PtMetricCandidate(
-                        label=f"Forward Rev/sh (${ntm_rev_ps:.2f})",
-                        value=ntm_rev_ps,
-                        source="NTM",
-                        note="TTM Revenue/sh × clamped forward revenue growth",
-                    )
-                )
-        rev_cands.append(
-            PtMetricCandidate(
-                label=f"{rev_label} (${ttm_rev_ps:.2f})",
-                value=round(ttm_rev_ps, 2),
-                source="TTM Fallback",
-                note="Trailing 12M revenue per share",
-            )
-        )
-    rev_field = (
-        PtMetricField(value=rev_cands[0].value, source=rev_cands[0].source, note=rev_cands[0].note, candidates=rev_cands)
-        if rev_cands
-        else PtMetricField(value=None, source="Unavailable", note="No revenue/sh data available.", candidates=[])
-    )
-
-    # 6. Tangible Book / Book Value / share cascade (for P/TBV lens)
-    tbv_cands: List[PtMetricCandidate] = []
-    fh_tbv_ps = _safe_float(live_fund.get("finnhub_tangible_book_ps"))
-    if fh_tbv_ps is not None and fh_tbv_ps > 0:
-        tbv_cands.append(
-            PtMetricCandidate(
-                label=f"Finnhub TBV/sh (${fh_tbv_ps:.2f})",
-                value=round(fh_tbv_ps, 2),
-                source="TTM Fallback",
-                note="Tangible book value per share (Finnhub)",
-            )
-        )
-    live_bv = _safe_float(live_fund.get("book_value"))
-    fh_bv = _safe_float(live_fund.get("finnhub_book_value_ps"))
-    prof_pb = _safe_float(prof.get("price_to_book"))
-    prof_bv = (price / prof_pb) if (prof_pb is not None and prof_pb > 0 and price > 0) else None
-    bv_val = live_bv or fh_bv or prof_bv
-    bv_label = "Yahoo Book/sh" if live_bv else ("Finnhub Book/sh" if fh_bv else "Profile Book/sh")
-    if bv_val is not None and bv_val > 0:
-        tbv_cands.append(
-            PtMetricCandidate(
-                label=f"{bv_label} (${bv_val:.2f})",
-                value=round(bv_val, 2),
-                source="TTM Fallback",
-                note="Book value per share (proxy if TBV unavailable)",
-            )
-        )
-    tbv_field = (
-        PtMetricField(value=tbv_cands[0].value, source=tbv_cands[0].source, note=tbv_cands[0].note, candidates=tbv_cands)
-        if tbv_cands
-        else PtMetricField(value=None, source="Unavailable", note="No TBV/Book Value data available.", candidates=[])
-    )
-
-    # 7. Street Consensus Target (+ low/high/count)
-    street_val = (
-        _safe_float(live_fund.get("target_mean"))
-        or _safe_float(ws_details.get("target_mean"))
-        or _safe_float(((durability_payload or {}).get("price_target") or {}).get("wall_street_target"))
-    )
-    street_low = _safe_float(live_fund.get("target_low")) or _safe_float(ws_details.get("target_low"))
-    street_high = _safe_float(live_fund.get("target_high")) or _safe_float(ws_details.get("target_high"))
-    street_cnt_raw = live_fund.get("analyst_count") or ws_details.get("analyst_count")
-    street_analyst_count: Optional[int] = None
-    if street_cnt_raw is not None:
-        try:
-            street_analyst_count = int(street_cnt_raw)
-        except (TypeError, ValueError):
-            street_analyst_count = None
-
-    if street_val is not None and street_val > 0:
-        rng_note = (
-            f"Mean of {street_analyst_count} analysts (${street_low:.0f}–${street_high:.0f})"
-            if (street_analyst_count and street_low and street_high)
-            else "Consensus analyst mean target"
-        )
-        street_field = PtMetricField(
-            value=round(street_val, 2),
-            source="Street Consensus",
-            note=rng_note,
-            candidates=[
-                PtMetricCandidate(
-                    label=f"Wall Street Mean (${street_val:.2f})",
-                    value=round(street_val, 2),
-                    source="Street Consensus",
-                    note=rng_note,
-                )
-            ],
-        )
-    else:
-        street_field = PtMetricField(
-            value=None,
-            source="Unavailable",
-            note="No cached Wall Street target; click Fetch Live Fundamentals or enter manually.",
-            candidates=[],
-        )
-
-    # 8. SBC / share (for Owner Earnings FCF - SBC toggle)
-    sbc_total = _safe_float(live_fund.get("sbc"))
-    sbc_per_share: Optional[float] = None
-    if sbc_total is not None and sbc_total > 0 and shares_out and shares_out > 0:
-        sbc_per_share = round(sbc_total / shares_out, 2)
-
-    return (
-        {
-            "fcf_per_share": fcf_field,
-            "ntm_eps": eps_field,
-            "ebitda_per_share": ebitda_field,
-            "revenue_per_share": rev_field,
-            "tbv_per_share": tbv_field,
-            "street_target": street_field,
-        },
-        net_debt_ps,
-        net_debt_source,
-        sbc_per_share,
-        street_low,
-        street_high,
-        street_analyst_count,
-        None,
-    )
-
-
-def _evaluate_methods_for_scale(
-    inputs: PtBuilderInputs,
-    metric_scale: float = 1.0,
-    multiple_delta: float = 0.0,
-) -> Tuple[List[PtMethodResult], Optional[float], List[str]]:
-    raw_fcf = inputs.fcf_per_share * metric_scale if (inputs.fcf_per_share is not None and inputs.fcf_per_share > 0) else None
-    sbc_ps = (inputs.sbc_per_share * metric_scale) if (inputs.sbc_per_share is not None and inputs.sbc_per_share > 0) else 0.0
-    fcf = (raw_fcf - sbc_ps) if (raw_fcf is not None and inputs.subtract_sbc_from_fcf and sbc_ps > 0) else raw_fcf
-    eps = inputs.ntm_eps * metric_scale if (inputs.ntm_eps is not None and inputs.ntm_eps > 0) else None
-    ebitda = inputs.ebitda_per_share * metric_scale if (inputs.ebitda_per_share is not None and inputs.ebitda_per_share > 0) else None
-    rev = inputs.revenue_per_share * metric_scale if (inputs.revenue_per_share is not None and inputs.revenue_per_share > 0) else None
-    tbv = inputs.tbv_per_share * metric_scale if (inputs.tbv_per_share is not None and inputs.tbv_per_share > 0) else None
-    net_debt = float(inputs.net_debt_per_share or 0.0)
-    street = inputs.street_target if (inputs.street_target is not None and inputs.street_target > 0) else None
-
-    results: List[PtMethodResult] = []
-    unavailable_enabled: List[str] = []
-    active_raw_weight = 0.0
-
-    for m in inputs.methods:
-        mid = m.id
-        label = m.label or _METHOD_LABELS.get(mid, mid)
-        mult = None
-        if m.target_multiple is not None and mid != "street_anchor":
-            if mid == "ev_sales":
-                mult = max(0.5, round(float(m.target_multiple) + multiple_delta * 0.25, 2))
-            elif mid == "p_tbv":
-                mult = max(0.3, round(float(m.target_multiple) + multiple_delta * 0.15, 2))
-            else:
-                mult = max(3.0, round(float(m.target_multiple) + multiple_delta, 2))
-        elif mid != "street_anchor":
-            mult = m.target_multiple
-
-        available = False
-        implied: Optional[float] = None
-        input_val: Optional[float] = None
-        input_src = "Unavailable"
-        formula_text = ""
-        reason: Optional[str] = None
-
-        if mid == "fcf_multiple":
-            input_val = round(fcf, 2) if fcf is not None else None
-            input_src = f"{inputs.fcf_source} (-SBC)" if (inputs.subtract_sbc_from_fcf and sbc_ps > 0 and raw_fcf is not None) else inputs.fcf_source
-            if raw_fcf is not None and inputs.subtract_sbc_from_fcf and sbc_ps > 0 and fcf is not None and fcf <= 0:
-                reason = "FCF <= 0 after subtracting SBC"
-            elif fcf is not None and fcf > 0 and mult is not None and mult > 0:
-                implied = round(fcf * mult, 2)
-                available = True
-                if inputs.subtract_sbc_from_fcf and sbc_ps > 0 and raw_fcf is not None:
-                    formula_text = f"(${raw_fcf:.2f} FCF − ${sbc_ps:.2f} SBC) × {mult:.1f}x"
-                else:
-                    formula_text = f"${fcf:.2f} FCF/sh × {mult:.1f}x"
-            else:
-                reason = "Missing or non-positive FCF/sh" if fcf is None else "Set target multiple > 0"
-        elif mid == "forward_pe":
-            input_val = round(eps, 2) if eps is not None else None
-            input_src = inputs.eps_source
-            if eps is not None and eps > 0 and mult is not None and mult > 0:
-                implied = round(eps * mult, 2)
-                available = True
-                formula_text = f"${eps:.2f} EPS × {mult:.1f}x"
-            else:
-                reason = "Missing or non-positive EPS" if eps is None else "Set target P/E > 0"
-        elif mid == "ev_ebitda":
-            input_val = round(ebitda, 2) if ebitda is not None else None
-            input_src = inputs.ebitda_source
-            if ebitda is not None and ebitda > 0 and mult is not None and mult > 0:
-                eq_ps = (ebitda * mult) - net_debt
-                if eq_ps > 0:
-                    implied = round(eq_ps, 2)
-                    available = True
-                    nd_sign = f"- ${abs(net_debt):.2f}" if net_debt >= 0 else f"+ ${abs(net_debt):.2f}"
-                    formula_text = f"${ebitda:.2f} EBITDA/sh × {mult:.1f}x {nd_sign} NetDebt"
-                else:
-                    reason = "Implied equity value <= 0 after net debt"
-            else:
-                reason = "EBITDA/sh unavailable" if ebitda is None else "Set target EV/EBITDA > 0"
-        elif mid == "ev_sales":
-            input_val = round(rev, 2) if rev is not None else None
-            input_src = inputs.revenue_source
-            if rev is not None and rev > 0 and mult is not None and mult > 0:
-                eq_ps = (rev * mult) - net_debt
-                if eq_ps > 0:
-                    implied = round(eq_ps, 2)
-                    available = True
-                    nd_sign = f"- ${abs(net_debt):.2f}" if net_debt >= 0 else f"+ ${abs(net_debt):.2f}"
-                    formula_text = f"${rev:.2f} Rev/sh × {mult:.2f}x {nd_sign} NetDebt"
-                else:
-                    reason = "Implied equity value <= 0 after net debt"
-            else:
-                reason = "Revenue/sh unavailable" if rev is None else "Set target EV/Sales > 0"
-        elif mid == "p_tbv":
-            input_val = round(tbv, 2) if tbv is not None else None
-            input_src = inputs.tbv_source
-            if tbv is not None and tbv > 0 and mult is not None and mult > 0:
-                implied = round(tbv * mult, 2)
-                available = True
-                formula_text = f"${tbv:.2f} TBV/Book/sh × {mult:.2f}x"
-            else:
-                reason = "TBV/Book/sh unavailable" if tbv is None else "Set target P/TBV > 0"
-        elif mid == "street_anchor":
-            input_val = round(street, 2) if street is not None else None
-            input_src = "Street Consensus" if street is not None else "Unavailable"
-            if street is not None and street > 0:
-                implied = round(street, 2)
-                available = True
-                formula_text = f"${street:.2f} Street Mean PT"
-            else:
-                reason = "Wall Street target unavailable"
-
-        if m.enabled and not available and m.weight > 0:
-            unavailable_enabled.append(label)
-        if m.enabled and available and m.weight > 0 and implied is not None:
-            active_raw_weight += float(m.weight)
-
-        results.append(
-            PtMethodResult(
-                id=mid,
-                label=label,
-                enabled=bool(m.enabled),
-                available=available,
-                input_value=input_val,
-                input_source=input_src,
-                target_multiple=mult,
-                implied_price=implied,
-                raw_weight=round(float(m.weight), 1),
-                effective_weight_pct=0.0,
-                formula_text=formula_text,
-                unavailable_reason=reason,
-            )
-        )
-
-    if active_raw_weight <= 0:
-        return results, None, unavailable_enabled
-
-    raw_blended = 0.0
-    active_indices = [
-        idx
-        for idx, res in enumerate(results)
-        if res.enabled and res.available and res.raw_weight > 0 and res.implied_price is not None
-    ]
-    running_pct = 0.0
-    for pos, idx in enumerate(active_indices):
-        res = results[idx]
-        norm = res.raw_weight / active_raw_weight
-        if pos == len(active_indices) - 1:
-            eff_pct = round(100.0 - running_pct, 1)
-        else:
-            eff_pct = round(norm * 100.0, 1)
-            running_pct += eff_pct
-        res.effective_weight_pct = eff_pct
-        raw_blended += (res.implied_price or 0.0) * norm
-
-    return results, round(raw_blended, 2), unavailable_enabled
-
-
-def _compute_expectations(
-    current_price: float,
-    final_base_pt: Optional[float],
-    eff_min_upside: float,
-    methods: List[PtMethodResult],
-    net_debt_per_share: float,
-    eps_growth_fwd: Optional[float],
-) -> PtImpliedExpectations:
-    if current_price <= 0 or final_base_pt is None or final_base_pt <= 0:
-        return PtImpliedExpectations(verdict="Unavailable", summary="Insufficient valuation inputs to infer expectations.")
-
-    non_street = [
-        m for m in methods
-        if m.effective_weight_pct > 0 and m.id != "street_anchor" and m.input_value and m.input_value > 0
-    ]
-    primary = max(non_street, key=lambda m: m.effective_weight_pct) if non_street else None
-    primary_label = primary.label if primary else "Blended"
-    implied_exit_mult: Optional[float] = None
-    if primary and primary.input_value and primary.input_value > 0:
-        if primary.id in ("ev_ebitda", "ev_sales"):
-            implied_exit_mult = round((current_price + net_debt_per_share) / primary.input_value, 1)
-        else:
-            implied_exit_mult = round(current_price / primary.input_value, 1)
-
-    implied_1y_delta_pct = round(((current_price / final_base_pt) - 1.0) * 100.0, 1)
-    hurdle_target = current_price * (1.0 + eff_min_upside / 100.0)
-    ratio = hurdle_target / final_base_pt
-    implied_3y_cagr_pct = round(((ratio ** (1.0 / 3.0)) - 1.0) * 100.0, 1) if ratio > 0 else None
-    cons_pct = round(eps_growth_fwd * 100.0, 1) if eps_growth_fwd is not None else None
-    eff_cons = min(cons_pct, 25.0) if cons_pct is not None else None
-
-    if implied_3y_cagr_pct is None:
-        verdict = "Unavailable"
-    elif implied_3y_cagr_pct <= 0 and final_base_pt >= current_price:
-        verdict = "Underpriced Bar"
-    elif implied_3y_cagr_pct > 22.0:
-        verdict = "Rich Expectations"
-    elif eff_cons is not None:
-        if implied_3y_cagr_pct < eff_cons - 3.0 and implied_3y_cagr_pct <= 18.0:
-            verdict = "Underpriced Bar"
-        elif implied_3y_cagr_pct > eff_cons + 3.0:
-            verdict = "Rich Expectations"
-        else:
-            verdict = "Fairly Priced"
-    else:
-        if implied_3y_cagr_pct < 8.0:
-            verdict = "Underpriced Bar"
-        elif implied_3y_cagr_pct > 18.0:
-            verdict = "Rich Expectations"
-        else:
-            verdict = "Fairly Priced"
-
-    if implied_3y_cagr_pct is not None and implied_3y_cagr_pct <= 0 and final_base_pt >= current_price:
-        summary = f"Current fundamentals already clear your +{eff_min_upside:.0f}% hurdle at today's target multiples."
-    elif implied_3y_cagr_pct is not None and cons_pct is not None and cons_pct > 25.0:
-        summary = (
-            f"Needs {implied_3y_cagr_pct:.1f}%/yr 3Y CAGR to clear +{eff_min_upside:.0f}% hurdle "
-            f"vs 25% capped 3Y benchmark ({cons_pct:.1f}% 1Y est)."
-        )
-    elif implied_3y_cagr_pct is not None and cons_pct is not None:
-        summary = f"Needs {implied_3y_cagr_pct:.1f}%/yr 3Y CAGR to clear +{eff_min_upside:.0f}% hurdle vs {cons_pct:.1f}% fwd consensus."
-    elif implied_3y_cagr_pct is not None:
-        summary = f"Needs {implied_3y_cagr_pct:.1f}%/yr 3Y CAGR to clear +{eff_min_upside:.0f}% hurdle at these multiples."
-    else:
-        summary = ""
-
-    return PtImpliedExpectations(
-        implied_exit_multiple=implied_exit_mult,
-        primary_lens_label=primary_label,
-        implied_1y_delta_for_spot_pct=implied_1y_delta_pct,
-        implied_3y_cagr_for_hurdle_pct=implied_3y_cagr_pct,
-        consensus_fwd_growth_pct=cons_pct,
-        verdict=verdict,
-        summary=summary,
-    )
-
-
-def calculate_pt_preview(
-    current_price: float,
-    inputs: PtBuilderInputs,
-    algo_base_pt: Optional[float] = None,
-    algo_haircut_pct: float = 0.0,
-    min_upside_pct: float = 18.0,
-    min_asymmetry_rr: float = 1.75,
-    eps_growth_fwd: Optional[float] = None,
-    hist_5y_pe: Optional[float] = None,
-    peer_median_pe: Optional[float] = None,
-) -> PtBuilderOutput:
-    methods, raw_blended_pt, unavailable_enabled = _evaluate_methods_for_scale(inputs, 1.0, 0.0)
-
-    haircut_pct = _clamp(float(inputs.cyclical_haircut_pct or 0.0), 0.0, 60.0)
-    mos_pct = _clamp(float(inputs.mos_discount_pct or 0.0), 0.0, 50.0)
-
-    after_haircut_pt: Optional[float] = None
-    final_base_pt: Optional[float] = None
-    bear_pt: Optional[float] = None
-    bull_pt: Optional[float] = None
-    upside_to_base_pct: Optional[float] = None
-    downside_to_bear_pct: Optional[float] = None
-    upside_to_bull_pct: Optional[float] = None
-    asymmetry_rr: Optional[float] = None
-    suggested_entry_low: Optional[float] = None
-    suggested_entry_high: Optional[float] = None
-    hurdle_max_buy_price: Optional[float] = None
-    hurdle_limiting_factor: Optional[str] = None
-    hurdle_gap_pct: Optional[float] = None
-    hurdle_clears_now: bool = False
-    eff_min_upside = max(0.0, float(min_upside_pct or 0.0))
-    eff_min_rr = max(0.25, float(min_asymmetry_rr or 1.75))
-    vs_algo_pct: Optional[float] = None
-    vs_street_pct: Optional[float] = None
-
-    waterfall: List[PtWaterfallStep] = []
-    exceptions: List[PtExceptionFlag] = []
-
-    if raw_blended_pt is not None and raw_blended_pt > 0:
-        after_haircut_pt = round(raw_blended_pt * (1.0 - haircut_pct / 100.0), 2)
-        final_base_pt = round(after_haircut_pt * (1.0 - mos_pct / 100.0), 2)
-
-        bear_spread = _clamp(float(inputs.bear_spread_pct or 20.0), 5.0, 60.0)
-        bull_spread = _clamp(float(inputs.bull_spread_pct or 22.0), 5.0, 80.0)
-
-        if inputs.manual_bear_pt is not None and 0 < inputs.manual_bear_pt < final_base_pt:
-            bear_pt = round(float(inputs.manual_bear_pt), 2)
-        else:
-            bear_pt = round(final_base_pt * (1.0 - bear_spread / 100.0), 2)
-
-        if inputs.manual_bull_pt is not None and inputs.manual_bull_pt > final_base_pt:
-            bull_pt = round(float(inputs.manual_bull_pt), 2)
-        else:
-            bull_pt = round(final_base_pt * (1.0 + bull_spread / 100.0), 2)
-
-        if current_price > 0:
-            upside_to_base_pct = round((final_base_pt - current_price) / current_price, 4)
-            downside_to_bear_pct = round((bear_pt - current_price) / current_price, 4)
-            upside_to_bull_pct = round((bull_pt - current_price) / current_price, 4)
-            asymmetry_rr = _safe_rr(current_price, bear_pt, final_base_pt)
-
-        # Solve exact Playbook Hurdle Max Buy Price clearing both min upside & min R/R
-        p_up = final_base_pt / (1.0 + eff_min_upside / 100.0)
-        p_rr = (final_base_pt + eff_min_rr * bear_pt) / (1.0 + eff_min_rr)
-        hurdle_max_buy_price = round(min(p_up, p_rr), 2)
-        if abs(p_up - p_rr) <= 0.05:
-            hurdle_limiting_factor = "both"
-        elif p_up < p_rr:
-            hurdle_limiting_factor = "upside"
-        else:
-            hurdle_limiting_factor = "rr"
-        if current_price > 0 and hurdle_max_buy_price > 0:
-            hurdle_gap_pct = round((hurdle_max_buy_price - current_price) / current_price, 4)
-            hurdle_clears_now = current_price <= hurdle_max_buy_price + 1e-6
-
-        suggested_entry_high = hurdle_max_buy_price
-        suggested_entry_low = round(min(bear_pt * 1.02, hurdle_max_buy_price * 0.92), 2)
-        if suggested_entry_low > suggested_entry_high:
-            suggested_entry_low = round(hurdle_max_buy_price * 0.92, 2)
-
-        if algo_base_pt is not None and algo_base_pt > 0:
-            vs_algo_pct = round((final_base_pt - algo_base_pt) / algo_base_pt, 4)
-        if inputs.street_target is not None and inputs.street_target > 0:
-            vs_street_pct = round((final_base_pt - inputs.street_target) / inputs.street_target, 4)
-
-        haircut_delta = round(after_haircut_pt - raw_blended_pt, 2)
-        mos_delta = round(final_base_pt - after_haircut_pt, 2)
-        waterfall = [
-            PtWaterfallStep(
-                id="raw_blended",
-                label="Raw Blended PT",
-                value=raw_blended_pt,
-                delta=0.0,
-                delta_pct=0.0,
-                note=f"Weighted blend across {sum(1 for m in methods if m.effective_weight_pct > 0)} active lens(es)",
-            ),
-            PtWaterfallStep(
-                id="cyclical_haircut",
-                label="Sector / Cyclical Haircut",
-                value=after_haircut_pt,
-                delta=haircut_delta,
-                delta_pct=round(-haircut_pct, 1),
-                note=inputs.haircut_note.strip() or (f"-{haircut_pct:.1f}% cycle compression" if haircut_pct > 0 else "No cyclical haircut"),
-            ),
-            PtWaterfallStep(
-                id="mos_discount",
-                label="Margin of Safety",
-                value=final_base_pt,
-                delta=mos_delta,
-                delta_pct=round(-mos_pct, 1),
-                note=f"-{mos_pct:.1f}% execution buffer" if mos_pct > 0 else "0% MOS buffer",
-            ),
-            PtWaterfallStep(
-                id="final_base",
-                label="Final Base PT",
-                value=final_base_pt,
-                delta=round(final_base_pt - raw_blended_pt, 2),
-                delta_pct=round(((final_base_pt - raw_blended_pt) / raw_blended_pt) * 100.0, 1) if raw_blended_pt > 0 else 0.0,
-                note=f"Bear ${bear_pt:.2f} / Bull ${bull_pt:.2f}",
-            ),
-        ]
-    else:
-        exceptions.append(
-            PtExceptionFlag(
-                code="NO_ACTIVE_METHODS",
-                severity="error",
-                title="No Active Valuation Methods",
-                detail="All enabled methods lack valid inputs or weights sum to 0%. Enter a manual metric or enable another lens.",
-                action_hint="apply_archetype",
-            )
-        )
-
-    if inputs.fcf_per_share is None or inputs.fcf_per_share <= 0:
-        exceptions.append(
-            PtExceptionFlag(
-                code="NEGATIVE_OR_MISSING_FCF",
-                severity="warning",
-                title="FCF/Share Unavailable or Non-Positive",
-                detail="Free cash flow per share is missing or <= 0. FCF Multiple cannot price negative cash flow.",
-                action_hint="switch_fcf_to_ev_sales",
-            )
-        )
-    elif inputs.fcf_source in ("TTM Fallback", "Normalized"):
-        exceptions.append(
-            PtExceptionFlag(
-                code="USED_TTM_FCF_FALLBACK",
-                severity="info",
-                title=f"Using {inputs.fcf_source} FCF",
-                detail=f"Forward NTM FCF was unavailable; cascaded to {inputs.fcf_source} (${inputs.fcf_per_share:.2f}/sh).",
-                action_hint="upgrade_fcf_source",
-            )
-        )
-
-    if (
-        inputs.sbc_per_share is not None
-        and inputs.sbc_per_share > 0
-        and inputs.fcf_per_share is not None
-        and inputs.fcf_per_share > 0
-        and not inputs.subtract_sbc_from_fcf
-    ):
-        sbc_pct = (inputs.sbc_per_share / inputs.fcf_per_share) * 100.0
-        if sbc_pct >= 20.0:
-            exceptions.append(
-                PtExceptionFlag(
-                    code="HIGH_SBC_DRAG",
-                    severity="warning",
-                    title=f"High SBC Drag ({sbc_pct:.0f}% of FCF)",
-                    detail=f"Stock-based comp (${inputs.sbc_per_share:.2f}/sh) consumes {sbc_pct:.0f}% of reported FCF (${inputs.fcf_per_share:.2f}/sh).",
-                    action_hint="enable_sbc_adjust",
-                )
-            )
-
-    if unavailable_enabled:
-        exceptions.append(
-            PtExceptionFlag(
-                code="METHOD_UNAVAILABLE",
-                severity="warning",
-                title="Auto-Reweighted Missing Method(s)",
-                detail=f"Auto-reweighted remaining methods because {', '.join(unavailable_enabled)} had unavailable inputs.",
-                action_hint="disable_na_methods",
-            )
-        )
-
-    if algo_haircut_pct >= 5.0 and haircut_pct < algo_haircut_pct * 0.5 and not (inputs.haircut_note or "").strip():
-        exceptions.append(
-            PtExceptionFlag(
-                code="HAIRCUT_WAIVED_WITHOUT_NOTE",
-                severity="warning",
-                title="Cyclical Haircut Reduced Without Note",
-                detail=f"Algo applied ~{algo_haircut_pct:.0f}% cyclical haircut vs your {haircut_pct:.0f}%. Document why in Rationale.",
-                action_hint="focus_haircut_note",
-            )
-        )
-
-    if final_base_pt is not None and current_price > 0:
-        if upside_to_base_pct is not None and upside_to_base_pct > 1.50:
-            exceptions.append(
-                PtExceptionFlag(
-                    code="UPSIDE_ABOVE_150PCT",
-                    severity="warning",
-                    title="Upside Above +150%",
-                    detail=f"Implied upside is +{(upside_to_base_pct * 100):.0f}%. Double-check per-share units or cyclical peak multiples.",
-                    action_hint="tame_extreme_upside",
-                )
-            )
-        if final_base_pt < current_price:
-            exceptions.append(
-                PtExceptionFlag(
-                    code="PT_BELOW_PRICE",
-                    severity="warning",
-                    title="Base PT Below Spot Price",
-                    detail=f"Final Base PT (${final_base_pt:.2f}) sits {abs((upside_to_base_pct or 0) * 100):.1f}% below current spot (${current_price:.2f}).",
-                    action_hint="stage_pullback_or_trim",
-                )
-            )
-
-    active_method_objs = [m for m in methods if m.effective_weight_pct > 0 and m.implied_price is not None]
-    active_implieds = [float(m.implied_price) for m in active_method_objs if m.implied_price is not None]
-    if len(active_implieds) >= 2 and min(active_implieds) > 0:
-        spread_ratio = max(active_implieds) / min(active_implieds)
-        if spread_ratio >= 1.75:
-            med_implied = float(statistics.median(active_implieds))
-            outlier_m = max(active_method_objs, key=lambda m: abs(float(m.implied_price or 0.0) - med_implied))
-            exceptions.append(
-                PtExceptionFlag(
-                    code="WIDE_METHOD_DISPERSION",
-                    severity="info",
-                    title="Wide Lens Dispersion",
-                    detail=(
-                        f"Highest lens (${max(active_implieds):.2f}) is {spread_ratio:.2f}x the lowest lens "
-                        f"(${min(active_implieds):.2f}). Furthest outlier: {outlier_m.label} (${float(outlier_m.implied_price or 0):.2f})."
-                    ),
-                    action_hint="drop_outlier_lens",
-                    action_meta={
-                        "outlier_id": outlier_m.id,
-                        "outlier_label": outlier_m.label,
-                        "outlier_price": round(float(outlier_m.implied_price or 0.0), 2),
-                    },
-                )
-            )
-
-    if hist_5y_pe is not None and peer_median_pe is not None and hist_5y_pe > 0 and peer_median_pe > 0:
-        pe_method = next((m for m in inputs.methods if m.id == "forward_pe" and m.enabled), None)
-        if (
-            pe_method is not None
-            and pe_method.target_multiple is not None
-            and hist_5y_pe >= peer_median_pe * 2.2
-            and pe_method.target_multiple < hist_5y_pe * 0.55
-        ):
-            exceptions.append(
-                PtExceptionFlag(
-                    code="PEER_MULTIPLE_MISMATCH",
-                    severity="warning",
-                    title="Peer Multiple Mismatch",
-                    detail=(
-                        f"Stock's 5Y median P/E ({hist_5y_pe:.1f}x) is {(hist_5y_pe / peer_median_pe):.1f}x its peer group "
-                        f"({peer_median_pe:.1f}x), depressing target P/E ({pe_method.target_multiple:.1f}x)."
-                    ),
-                    action_hint="snap_5y_multiples",
-                )
-            )
-
-    expectations = _compute_expectations(
-        current_price=current_price,
-        final_base_pt=final_base_pt,
-        eff_min_upside=eff_min_upside,
-        methods=methods,
-        net_debt_per_share=float(inputs.net_debt_per_share or 0.0),
-        eps_growth_fwd=eps_growth_fwd,
-    )
-
-    # 2D Sensitivity Matrix: rows = growth/input scale (-20%..+20%), cols = multiple delta (-4x..+4x)
-    growth_deltas = [-20.0, -10.0, 0.0, 10.0, 20.0]
-    multiple_deltas = [-4.0, -2.0, 0.0, 2.0, 4.0]
-    cells: List[List[PtSensitivityCell]] = []
-    for g_pct in growth_deltas:
-        row_cells: List[PtSensitivityCell] = []
-        scale = 1.0 + g_pct / 100.0
-        for m_delta in multiple_deltas:
-            _, cell_raw, _ = _evaluate_methods_for_scale(inputs, scale, m_delta)
-            if cell_raw is not None and cell_raw > 0:
-                cell_pt = round(cell_raw * (1.0 - haircut_pct / 100.0) * (1.0 - mos_pct / 100.0), 2)
-                if current_price > 0:
-                    up = round((cell_pt - current_price) / current_price, 4)
-                    if cell_pt < current_price:
-                        zone = "below_price"
-                    elif up < 0.12:
-                        zone = "near_price"
-                    elif up < 0.30:
-                        zone = "entry_zone"
-                    else:
-                        zone = "strong_upside"
-                else:
-                    up = None
-                    zone = "near_price"
-            else:
-                cell_pt = None
-                up = None
-                zone = "na"
-            row_cells.append(
-                PtSensitivityCell(
-                    growth_delta_pct=g_pct,
-                    multiple_delta=m_delta,
-                    pt=cell_pt,
-                    upside_pct=up,
-                    zone=zone,
-                )
-            )
-        cells.append(row_cells)
-
-    return PtBuilderOutput(
-        current_price=round(current_price, 2),
-        raw_blended_pt=raw_blended_pt,
-        after_haircut_pt=after_haircut_pt,
-        final_base_pt=final_base_pt,
-        bear_pt=bear_pt,
-        bull_pt=bull_pt,
-        upside_to_base_pct=upside_to_base_pct,
-        downside_to_bear_pct=downside_to_bear_pct,
-        upside_to_bull_pct=upside_to_bull_pct,
-        asymmetry_rr=asymmetry_rr,
-        suggested_entry_low=suggested_entry_low,
-        suggested_entry_high=suggested_entry_high,
-        hurdle_max_buy_price=hurdle_max_buy_price,
-        hurdle_min_upside_pct=round(eff_min_upside, 1),
-        hurdle_min_rr=round(eff_min_rr, 2),
-        hurdle_limiting_factor=hurdle_limiting_factor,
-        hurdle_gap_pct=hurdle_gap_pct,
-        hurdle_clears_now=hurdle_clears_now,
-        vs_algo_pct=vs_algo_pct,
-        vs_street_pct=vs_street_pct,
-        expectations=expectations,
-        methods=methods,
-        waterfall=waterfall,
-        exceptions=exceptions,
-        sensitivity=PtSensitivityMatrix(
-            growth_deltas=growth_deltas,
-            multiple_deltas=multiple_deltas,
-            cells=cells,
-        ),
-    )
 
 
 def _compute_algo_snapshot_offline(
@@ -1499,6 +452,8 @@ def _compute_algo_snapshot_offline(
     durability_payload: Optional[Dict[str, Any]],
     ws_details: Dict[str, Any],
     live_fund: Dict[str, Any],
+    profile: Optional[Dict[str, Any]] = None,
+    consolidated_shares: Optional[float] = None,
 ) -> Optional[Dict[str, Any]]:
     sym = str(row["symbol"]).upper()
     if durability_payload and durability_payload.get("price_target"):
@@ -1510,6 +465,7 @@ def _compute_algo_snapshot_offline(
     price = _safe_float(row["price"])
     if price is None or price <= 0:
         return None
+    prof = profile or {}
     forward_pe = _safe_float(row["pe_fwd"])
     beta = _safe_float(row["beta_24m"])
     eps_growth_fwd = _safe_float(row["eps_growth_fwd"])
@@ -1532,6 +488,10 @@ def _compute_algo_snapshot_offline(
     cycle_val = (durability_payload or {}).get("cycle_valuation") or {"years_analyzed": 0}
     bs = (durability_payload or {}).get("balance_sheet") or {}
     eco = (durability_payload or {}).get("ecosystem_capex")
+    mcap = _safe_float(row["market_cap"])
+    tot_rev = _safe_float(live_fund.get("total_revenue")) or _safe_float(prof.get("total_revenue"))
+    ev_eb = _safe_float(live_fund.get("ev_to_ebitda")) or _safe_float(prof.get("ev_to_ebitda"))
+    shares_out = _safe_float(live_fund.get("shares_out")) or consolidated_shares
     metrics = {
         "price_to_cf": _safe_float(row["price_to_cf"]),
         "debt_to_fcf": _safe_float(row["debt_to_fcf"]),
@@ -1544,6 +504,14 @@ def _compute_algo_snapshot_offline(
         "eps_actual": _safe_float(row["eps_actual"]),
         "eps_estimate": _safe_float(row["eps_estimate"]),
         "short_interest": _safe_float(row["short_interest"]),
+        "revenue_fwd": _safe_float(row["revenue_fwd"]),
+        "market_cap": mcap,
+        "total_cash": _safe_float(row["total_cash"]),
+        "total_revenue": tot_rev,
+        "ev_to_ebitda": ev_eb,
+        "shares_out": shares_out,
+        "name": row["name"],
+        "profile": prof,
     }
     ws_mean = _safe_float(live_fund.get("target_mean")) or _safe_float(ws_details.get("target_mean"))
     ws_low = _safe_float(live_fund.get("target_low")) or _safe_float(ws_details.get("target_low"))
@@ -1577,6 +545,7 @@ def _detect_valuation_archetype(
     row: sqlite3.Row,
     cycle_risk_level: Optional[str],
     durability_score: Optional[int],
+    profile: Optional[Dict[str, Any]] = None,
 ) -> Tuple[str, str, str]:
     sector = str(row["sector"] or "").strip()
     industry = str(row["industry"] or "").strip()
@@ -1586,6 +555,8 @@ def _detect_valuation_archetype(
     rev_g = _safe_float(row["revenue_fwd"])
     yield_fwd = _safe_float(row["yield_fwd"])
     beta = _safe_float(row["beta_24m"])
+    pe_fwd = _safe_float(row["pe_fwd"])
+    ev_ebitda = _safe_float((profile or {}).get("ev_to_ebitda"))
 
     is_bank_fin = (
         ("financial" in sec_l and not any(k in ind_l for k in ("credit services", "financial data", "stock exchanges")))
@@ -1596,6 +567,20 @@ def _detect_valuation_archetype(
             "financials",
             "Financials / Banks",
             "Financial institutions exclude EV/EBITDA & raw FCF; weighted 55% Forward P/E, 30% P/TBV, 15% Street.",
+        )
+
+    is_high_growth_utility = (
+        sec_l == "utilities"
+        and eps_g is not None
+        and eps_g >= 0.25
+        and pe_fwd is not None
+        and pe_fwd >= 12.0
+    )
+    if is_high_growth_utility:
+        return (
+            "compounder_garp",
+            "Compounder / GARP",
+            "High-growth power/utility rerating: balanced GARP weighting avoids over-penalizing growth CapEx.",
         )
 
     cyc_words = ("semiconductor", "steel", "oil", "gas", "mining", "metal", "auto", "airline", "chemical", "machinery", "equipment")
@@ -1620,7 +605,15 @@ def _detect_valuation_archetype(
             "Lower-beta cash return profile: balanced FCF/P/E/EV-EBITDA lenses with tighter bear/bull spreads.",
         )
 
-    if (eps_g is not None and eps_g >= 0.22) or (rev_g is not None and rev_g >= 0.18):
+    is_low_mult_rebound = (
+        pe_fwd is not None
+        and 0.0 < pe_fwd < 15.0
+        and ev_ebitda is not None
+        and ev_ebitda < 9.5
+    )
+    if (not is_low_mult_rebound) and (
+        (eps_g is not None and eps_g >= 0.22) or (rev_g is not None and rev_g >= 0.18)
+    ):
         return (
             "high_growth",
             "High-Growth Secular",
@@ -1677,6 +670,12 @@ def _build_archetype_presets(
     base_bear_spread: float,
     base_bull_spread: float,
     fcf_per_share: Optional[float] = None,
+    revenue_fwd: Optional[float] = None,
+    pe_fwd: Optional[float] = None,
+    industry: Optional[str] = None,
+    net_debt_ps: float = 0.0,
+    current_price: float = 0.0,
+    lt_debt_to_cap: Optional[float] = None,
 ) -> List[PtArchetypePreset]:
     fcf_mult = round(_clamp(raw_peer.median_pcf * 1.15, 8.0, 42.0), 1)
     pe_mult = round(raw_peer.median_pe, 1)
@@ -1684,9 +683,32 @@ def _build_archetype_presets(
     evs_mult = round(_clamp(raw_peer.median_ev_sales, 1.0, 18.0), 2)
     ptbv_mult = round(_clamp(raw_peer.median_p_tbv, 0.6, 6.0), 2)
     pre_fcf = fcf_per_share is None or fcf_per_share <= 0
+    is_preprofit_hyper = (
+        pre_fcf
+        and revenue_fwd is not None
+        and revenue_fwd >= 0.50
+        and (pe_fwd is None or pe_fwd <= 0)
+    )
+    ind_l = str(industry or "").strip().lower()
+    is_auto_oem = "auto manufacturers" in ind_l and pe_fwd is not None and 0.0 < pe_fwd < 18.0
+    is_captive_auto = is_auto_oem and (
+        (lt_debt_to_cap is not None and lt_debt_to_cap >= 0.55)
+        or (current_price > 0 and net_debt_ps > current_price * 0.75)
+    )
 
-    high_growth_methods = (
-        [
+    if is_preprofit_hyper and revenue_fwd is not None:
+        hyper_evs = max(evs_mult, round(_clamp(3.0 + 9.0 * min(revenue_fwd, 1.50), 4.0, 16.5), 2))
+        high_growth_methods = [
+            PtMethodInput(id="fcf_multiple", label="FCF Multiple", enabled=False, weight=0.0, target_multiple=round(_clamp(fcf_mult * 1.05, 10.0, 45.0), 1)),
+            PtMethodInput(id="forward_pe", label="Forward P/E", enabled=False, weight=0.0, target_multiple=round(_clamp(pe_mult * 1.05, 10.0, 42.0), 1)),
+            PtMethodInput(id="ev_ebitda", label="EV / EBITDA", enabled=False, weight=0.0, target_multiple=ev_mult),
+            PtMethodInput(id="ev_sales", label="EV / Sales", enabled=True, weight=80.0, target_multiple=hyper_evs),
+            PtMethodInput(id="p_tbv", label="P / TBV", enabled=False, weight=0.0, target_multiple=ptbv_mult),
+            PtMethodInput(id="street_anchor", label="Street Consensus", enabled=True, weight=20.0, target_multiple=None),
+        ]
+        hg_desc = "Pre-profit hypergrowth mode: 80% EV/Sales / 20% Street."
+    elif pre_fcf:
+        high_growth_methods = [
             PtMethodInput(id="fcf_multiple", label="FCF Multiple", enabled=False, weight=0.0, target_multiple=round(_clamp(fcf_mult * 1.05, 10.0, 45.0), 1)),
             PtMethodInput(id="forward_pe", label="Forward P/E", enabled=True, weight=35.0, target_multiple=round(_clamp(pe_mult * 1.05, 10.0, 42.0), 1)),
             PtMethodInput(id="ev_ebitda", label="EV / EBITDA", enabled=False, weight=0.0, target_multiple=ev_mult),
@@ -1694,8 +716,9 @@ def _build_archetype_presets(
             PtMethodInput(id="p_tbv", label="P / TBV", enabled=False, weight=0.0, target_multiple=ptbv_mult),
             PtMethodInput(id="street_anchor", label="Street Consensus", enabled=True, weight=20.0, target_multiple=None),
         ]
-        if pre_fcf
-        else [
+        hg_desc = "Pre-FCF growth mode: 45% EV/Sales / 35% P/E / 20% Street."
+    else:
+        high_growth_methods = [
             PtMethodInput(id="fcf_multiple", label="FCF Multiple", enabled=True, weight=40.0, target_multiple=round(_clamp(fcf_mult * 1.05, 10.0, 45.0), 1)),
             PtMethodInput(id="forward_pe", label="Forward P/E", enabled=True, weight=35.0, target_multiple=round(_clamp(pe_mult * 1.05, 10.0, 42.0), 1)),
             PtMethodInput(id="ev_ebitda", label="EV / EBITDA", enabled=True, weight=15.0, target_multiple=ev_mult),
@@ -1703,7 +726,36 @@ def _build_archetype_presets(
             PtMethodInput(id="p_tbv", label="P / TBV", enabled=False, weight=0.0, target_multiple=ptbv_mult),
             PtMethodInput(id="street_anchor", label="Street Consensus", enabled=True, weight=10.0, target_multiple=None),
         ]
-    )
+        hg_desc = "40% FCF / 35% P/E / 15% EV-EBITDA / 10% Street with wider upside band."
+
+    cyc_fcf_mult = round(_clamp(fcf_mult * 0.90, 7.0, 36.0), 1)
+    cyc_pe_mult = round(_clamp(pe_mult * 0.90, 8.0, 34.0), 1)
+    cyc_ev_mult = round(_clamp(ev_mult * 0.95, 6.0, 26.0), 1)
+    if pe_fwd is not None and 0.0 < pe_fwd < 5.0:
+        cyc_fcf_mult = min(cyc_fcf_mult, 12.0)
+    if is_auto_oem:
+        cyc_pe_mult = min(round(_clamp(pe_mult * 0.90, 6.0, 34.0), 1), 9.5)
+        cyc_ev_mult = min(round(_clamp(ev_mult * 0.95, 5.5, 26.0), 1), 8.5)
+    if is_captive_auto:
+        cyc_methods = [
+            PtMethodInput(id="fcf_multiple", label="FCF Multiple", enabled=False, weight=0.0, target_multiple=cyc_fcf_mult),
+            PtMethodInput(id="forward_pe", label="Forward P/E", enabled=True, weight=50.0, target_multiple=cyc_pe_mult),
+            PtMethodInput(id="ev_ebitda", label="EV / EBITDA", enabled=True, weight=35.0, target_multiple=cyc_ev_mult),
+            PtMethodInput(id="ev_sales", label="EV / Sales", enabled=False, weight=0.0, target_multiple=evs_mult),
+            PtMethodInput(id="p_tbv", label="P / TBV", enabled=False, weight=0.0, target_multiple=ptbv_mult),
+            PtMethodInput(id="street_anchor", label="Street Consensus", enabled=True, weight=15.0, target_multiple=None),
+        ]
+        cyc_desc = "Captive-finance Auto OEM: excludes FCF; 50% P/E / 35% EV-EBITDA / 15% Street."
+    else:
+        cyc_methods = [
+            PtMethodInput(id="fcf_multiple", label="FCF Multiple", enabled=True, weight=25.0, target_multiple=cyc_fcf_mult),
+            PtMethodInput(id="forward_pe", label="Forward P/E", enabled=True, weight=30.0, target_multiple=cyc_pe_mult),
+            PtMethodInput(id="ev_ebitda", label="EV / EBITDA", enabled=True, weight=35.0, target_multiple=cyc_ev_mult),
+            PtMethodInput(id="ev_sales", label="EV / Sales", enabled=False, weight=0.0, target_multiple=evs_mult),
+            PtMethodInput(id="p_tbv", label="P / TBV", enabled=False, weight=0.0, target_multiple=ptbv_mult),
+            PtMethodInput(id="street_anchor", label="Street Consensus", enabled=True, weight=10.0, target_multiple=None),
+        ]
+        cyc_desc = "35% EV/EBITDA / 30% P/E / 25% FCF / 10% Street for capital-intensive cycles."
 
     return [
         PtArchetypePreset(
@@ -1724,11 +776,7 @@ def _build_archetype_presets(
         PtArchetypePreset(
             key="high_growth",
             label="High-Growth",
-            description=(
-                "Pre-FCF growth mode: 45% EV/Sales / 35% P/E / 20% Street."
-                if pre_fcf
-                else "40% FCF / 35% P/E / 15% EV-EBITDA / 10% Street with wider upside band."
-            ),
+            description=hg_desc,
             methods=high_growth_methods,
             recommended_bear_spread_pct=round(_clamp(base_bear_spread + 2.0, 10.0, 40.0), 0),
             recommended_bull_spread_pct=round(_clamp(base_bull_spread + 4.0, 14.0, 46.0), 0),
@@ -1736,15 +784,8 @@ def _build_archetype_presets(
         PtArchetypePreset(
             key="cyclical",
             label="Cyclical",
-            description="35% EV/EBITDA / 30% P/E / 25% FCF / 10% Street for capital-intensive cycles.",
-            methods=[
-                PtMethodInput(id="fcf_multiple", label="FCF Multiple", enabled=True, weight=25.0, target_multiple=round(_clamp(fcf_mult * 0.90, 7.0, 36.0), 1)),
-                PtMethodInput(id="forward_pe", label="Forward P/E", enabled=True, weight=30.0, target_multiple=round(_clamp(pe_mult * 0.90, 8.0, 34.0), 1)),
-                PtMethodInput(id="ev_ebitda", label="EV / EBITDA", enabled=True, weight=35.0, target_multiple=round(_clamp(ev_mult * 0.95, 6.0, 26.0), 1)),
-                PtMethodInput(id="ev_sales", label="EV / Sales", enabled=False, weight=0.0, target_multiple=evs_mult),
-                PtMethodInput(id="p_tbv", label="P / TBV", enabled=False, weight=0.0, target_multiple=ptbv_mult),
-                PtMethodInput(id="street_anchor", label="Street Consensus", enabled=True, weight=10.0, target_multiple=None),
-            ],
+            description=cyc_desc,
+            methods=cyc_methods,
             recommended_bear_spread_pct=round(_clamp(base_bear_spread + 4.0, 14.0, 40.0), 0),
             recommended_bull_spread_pct=round(_clamp(base_bull_spread, 14.0, 44.0), 0),
         ),
@@ -2041,11 +1082,29 @@ def load_pt_builder_context(
         median_p_tbv=matched_pg.median_p_tbv if matched_pg else 1.8,
     )
 
-    algo_pt = _compute_algo_snapshot_offline(conn, row, durability_payload, ws_details, live_fund)
+    consolidated_shares = _resolve_consolidated_shares(
+        conn, sym, row["name"], current_price, _safe_float(row["market_cap"])
+    )
+    algo_pt = _compute_algo_snapshot_offline(
+        conn,
+        row,
+        durability_payload,
+        ws_details,
+        live_fund,
+        profile=profile,
+        consolidated_shares=consolidated_shares,
+    )
     eff_cycle = (durability_payload or {}).get("cycle_risk_level") or row["cycle_risk_level"]
     eff_dur = (durability_payload or {}).get("durability_score") or row["durability_score"]
     algo_haircut_pct = _estimate_algo_haircut_pct(
-        algo_pt, eff_cycle, eff_dur, forward_pe, raw_med_pe
+        algo_pt,
+        eff_cycle,
+        eff_dur,
+        forward_pe,
+        raw_med_pe,
+        eps_growth_fwd=_safe_float(row["eps_growth_fwd"]),
+        sector=row["sector"],
+        industry=row["industry"],
     )
 
     (
@@ -2057,7 +1116,14 @@ def load_pt_builder_context(
         street_high,
         street_analyst_count,
         _,
-    ) = _build_input_cascade(row, durability_payload, live_fund, ws_details, profile=profile)
+    ) = _build_input_cascade(
+        row,
+        durability_payload,
+        live_fund,
+        ws_details,
+        profile=profile,
+        consolidated_shares=consolidated_shares,
+    )
 
     fcf_val_for_sbc = metrics["fcf_per_share"].value
     sbc_pct_of_fcf = (
@@ -2073,7 +1139,9 @@ def load_pt_builder_context(
     is_custom_published = bool(row["model_pt_is_custom"]) and custom_row is not None
     custom_updated_at = str(custom_row["updated_at"]) if custom_row is not None else None
 
-    arch_key, arch_label, arch_reason = _detect_valuation_archetype(row, eff_cycle, eff_dur)
+    arch_key, arch_label, arch_reason = _detect_valuation_archetype(
+        row, eff_cycle, eff_dur, profile=profile
+    )
     rec_bear, rec_bull = _compute_volatility_spreads(
         price=current_price,
         beta=_safe_float(row["beta_24m"]),
@@ -2083,7 +1151,16 @@ def load_pt_builder_context(
         archetype_key=arch_key,
     )
     presets = _build_archetype_presets(
-        raw_peer_group, rec_bear, rec_bull, fcf_per_share=metrics["fcf_per_share"].value
+        raw_peer_group,
+        rec_bear,
+        rec_bull,
+        fcf_per_share=metrics["fcf_per_share"].value,
+        revenue_fwd=_safe_float(row["revenue_fwd"]),
+        pe_fwd=forward_pe,
+        industry=row["industry"],
+        net_debt_ps=net_debt_ps,
+        current_price=current_price,
+        lt_debt_to_cap=_safe_float(row["lt_debt_to_cap"]),
     )
     matched_preset = next((p for p in presets if p.key == arch_key), presets[0] if presets else None)
     macro_quad, macro_stance, macro_mos_pct, macro_mos_reason = _compute_macro_mos_suggestion(
@@ -2093,10 +1170,65 @@ def load_pt_builder_context(
     min_upside_pct = float(profile_cfg.get("min_upside_to_base_pct") or 18.0)
     min_asymmetry_rr = float(profile_cfg.get("min_asymmetry_rr") or 1.75)
 
+    # Hydrate Phase 2 DCF + Evidence inputs and share count (for DCF + Evidence and SOTP modes)
+    from .economic_dcf import compute_economic_valuation
+
+    shares_out_m = round(consolidated_shares / 1e6, 2) if (consolidated_shares and consolidated_shares > 0) else None
+    default_dcf_inputs: Optional[PtDcfInputs] = None
+    try:
+        econ_ctx = compute_economic_valuation(
+            conn=conn,
+            sym=sym,
+            current_price=current_price,
+            sector=row["sector"],
+            industry=row["industry"],
+            market_cap=_safe_float(row["market_cap"]),
+            forward_pe=forward_pe,
+            price_to_cf=_safe_float(row["price_to_cf"]),
+            eps_growth_fwd=_safe_float(row["eps_growth_fwd"]),
+            revenue_fwd=_safe_float(row["revenue_fwd"]),
+            beta=_safe_float(row["beta_24m"]),
+            yield_fwd=_safe_float(row["yield_fwd"]),
+            payout_ratio=_safe_float(row["payout_ratio"]),
+            lt_debt_to_cap=_safe_float(row["lt_debt_to_cap"]),
+            debt_to_fcf=_safe_float(row["debt_to_fcf"]),
+            eps_estimate=_safe_float(row["eps_estimate"]),
+            shares_out=consolidated_shares,
+            profile=profile,
+            consensus=(durability_payload or {}).get("consensus") or {},
+            eco=(durability_payload or {}).get("ecosystem_capex"),
+        )
+        if econ_ctx is not None:
+            pq = econ_ctx.get("pure_quant_detail") or {}
+            default_dcf_inputs = PtDcfInputs(
+                accounting_lens=str(econ_ctx["accounting_lens"]),
+                metric_label=str(econ_ctx["metric_label"]),
+                metric0=round(float(pq.get("metric0") or econ_ctx["metric0"]), 4),
+                g0_pct=round(float(pq.get("g0") or 0.08) * 100.0, 2),
+                g_term_pct=round(float(pq.get("g_term") or 0.03) * 100.0, 2),
+                decay=round(float(pq.get("decay") or 0.72), 3),
+                hurdle_pct=round(float(pq.get("r_disc") or 0.095) * 100.0, 2),
+                oe_conv=round(float(pq.get("oe_conv") or 0.85), 3),
+                exit_reinv_keep=0.80,
+                bv0=_safe_float(pq.get("bv0")),
+                roe0_pct=round(float(pq["roe0"]) * 100.0, 2) if pq.get("roe0") is not None else None,
+                payout_ratio=_safe_float(row["payout_ratio"]),
+                cur_opm_pct=round(float(profile.get("operating_margin") or -0.10) * 100.0, 1) if econ_ctx["accounting_lens"] == "hypergrowth_rev_dcf" else None,
+                target_opm_pct=round(float(pq["target_opm"]) * 100.0, 1) if pq.get("target_opm") is not None else None,
+                disabled_evidence_ids=[],
+                evidence_items=list(econ_ctx.get("evidence_adjustments") or []),
+            )
+    except Exception:
+        default_dcf_inputs = None
+
     if custom_row is not None and custom_row["payload_json"]:
         try:
             saved = json.loads(custom_row["payload_json"])
             inputs = PtBuilderInputs(**saved)
+            if inputs.dcf_inputs is None and default_dcf_inputs is not None:
+                inputs.dcf_inputs = default_dcf_inputs
+            if inputs.shares_out_m is None and shares_out_m is not None:
+                inputs.shares_out_m = shares_out_m
             # Hydrate new fields cleanly for legacy saved Custom PTs
             if inputs.sbc_per_share is None and sbc_per_share is not None:
                 inputs.sbc_per_share = sbc_per_share
@@ -2139,6 +1271,11 @@ def load_pt_builder_context(
                 macro_mos_pct=macro_mos_pct,
                 sbc_per_share=sbc_per_share,
             )
+            inputs.dcf_inputs = default_dcf_inputs
+            inputs.shares_out_m = shares_out_m
+            if default_dcf_inputs is not None:
+                inputs.valuation_mode = "dcf_evidence"
+                inputs.cyclical_haircut_pct = 0.0
     else:
         inputs = _default_inputs_from_context(
             raw_peer_group,
@@ -2151,6 +1288,12 @@ def load_pt_builder_context(
             macro_mos_pct=macro_mos_pct,
             sbc_per_share=sbc_per_share,
         )
+        inputs.dcf_inputs = default_dcf_inputs
+        inputs.shares_out_m = shares_out_m
+        if default_dcf_inputs is not None:
+            inputs.valuation_mode = "dcf_evidence"
+            # Economic DCF already applies peak-cycle & moat discipline — avoid double-haircutting
+            inputs.cyclical_haircut_pct = 0.0
 
     active_peer_obj = next((pg for pg in peer_groups if pg.key == inputs.override_group), raw_peer_group)
     multiple_anchors = _compute_multiple_anchors(
@@ -2173,6 +1316,7 @@ def load_pt_builder_context(
         eps_growth_fwd=_safe_float(row["eps_growth_fwd"]),
         hist_5y_pe=(multiple_anchors.get("forward_pe") or {}).get("hist_5y"),
         peer_median_pe=active_peer_obj.median_pe,
+        forward_pe=forward_pe,
     )
 
     return PtBuilderContextResponse(
@@ -2219,482 +1363,20 @@ def load_pt_builder_context(
         preview=preview,
     )
 
-
-def preview_pt_for_symbol(
-    conn: sqlite3.Connection,
-    symbol: str,
-    inputs: PtBuilderInputs,
-) -> PtBuilderOutput:
-    sym = (symbol or "").strip().upper()
-    row = conn.execute("SELECT * FROM stocks WHERE symbol = ?", (sym,)).fetchone()
-    if row is None:
-        raise ValueError(f"Stock symbol '{sym}' not found.")
-    current_price = _safe_float(row["price"]) or 0.0
-    durability_payload = _peek_cached_durability_payload(sym)
-    live_fund = _load_cached_pt_fundamentals(conn, sym)
-    ws_details = _peek_cached_wall_street_details(sym)
-    algo_pt = _compute_algo_snapshot_offline(conn, row, durability_payload, ws_details, live_fund)
-    algo_peers = _get_peer_multiples(conn, sym, row["sector"], row["industry"])
-    eff_cycle = (durability_payload or {}).get("cycle_risk_level") or row["cycle_risk_level"]
-    eff_dur = (durability_payload or {}).get("durability_score") or row["durability_score"]
-    algo_haircut_pct = _estimate_algo_haircut_pct(
-        algo_pt,
-        eff_cycle,
-        eff_dur,
-        _safe_float(row["pe_fwd"]),
-        float(algo_peers.get("peer_median_pe") or 20.0),
-    )
-    profile = get_investor_profile(conn)
-    return calculate_pt_preview(
-        current_price=current_price,
-        inputs=inputs,
-        algo_base_pt=_safe_float((algo_pt or {}).get("base_target")),
-        algo_haircut_pct=algo_haircut_pct,
-        min_upside_pct=float(profile.get("min_upside_to_base_pct") or 18.0),
-        min_asymmetry_rr=float(profile.get("min_asymmetry_rr") or 1.75),
-        eps_growth_fwd=_safe_float(row["eps_growth_fwd"]),
-        hist_5y_pe=_safe_float(live_fund.get("hist_5y_pe")),
-        peer_median_pe=float(algo_peers.get("peer_median_pe") or 20.0),
-    )
-
-
-def _evict_ticker_caches(conn: sqlite3.Connection, sym: str) -> None:
-    try:
-        from .durability import _DURABILITY_CACHE, _DURABILITY_LOCK
-
-        with _DURABILITY_LOCK:
-            _DURABILITY_CACHE.pop(sym, None)
-    except Exception:
-        pass
-    try:
-        conn.execute(
-            "DELETE FROM ai_cache WHERE cache_key = ? OR cache_key LIKE 'prebuy_ai_rank%'",
-            (f"memo:{sym}",),
-        )
-    except Exception:
-        pass
-
-
-def publish_custom_pt(
-    conn: sqlite3.Connection,
-    symbol: str,
-    inputs: PtBuilderInputs,
-) -> PtBuilderContextResponse:
-    sym = (symbol or "").strip().upper()
-    row = conn.execute("SELECT * FROM stocks WHERE symbol = ?", (sym,)).fetchone()
-    if row is None:
-        raise ValueError(f"Stock symbol '{sym}' not found.")
-    current_price = _safe_float(row["price"]) or 0.0
-    preview = preview_pt_for_symbol(conn, sym, inputs)
-    if (
-        preview.final_base_pt is None
-        or preview.final_base_pt <= 0
-        or preview.bear_pt is None
-        or preview.bull_pt is None
-    ):
-        raise ValueError("Cannot publish Custom PT: final Base, Bear, and Bull targets must be positive.")
-
-    now_iso = _now_iso()
-    today_iso = now_iso[:10]
-    conn.execute(
-        """
-        INSERT INTO custom_price_targets (
-            symbol, updated_at, payload_json, raw_pt, final_base_pt, bear_pt, bull_pt,
-            asymmetry_rr, override_group, cyclical_haircut_pct, mos_discount_pct,
-            haircut_note, thesis_note
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-        ON CONFLICT(symbol) DO UPDATE SET
-            updated_at = excluded.updated_at,
-            payload_json = excluded.payload_json,
-            raw_pt = excluded.raw_pt,
-            final_base_pt = excluded.final_base_pt,
-            bear_pt = excluded.bear_pt,
-            bull_pt = excluded.bull_pt,
-            asymmetry_rr = excluded.asymmetry_rr,
-            override_group = excluded.override_group,
-            cyclical_haircut_pct = excluded.cyclical_haircut_pct,
-            mos_discount_pct = excluded.mos_discount_pct,
-            haircut_note = excluded.haircut_note,
-            thesis_note = excluded.thesis_note
-        """,
-        (
-            sym,
-            now_iso,
-            inputs.model_dump_json(),
-            preview.raw_blended_pt,
-            preview.final_base_pt,
-            preview.bear_pt,
-            preview.bull_pt,
-            preview.asymmetry_rr,
-            inputs.override_group,
-            float(inputs.cyclical_haircut_pct or 0.0),
-            float(inputs.mos_discount_pct or 0.0),
-            (inputs.haircut_note or "").strip(),
-            (inputs.thesis_note or "").strip(),
-        ),
-    )
-
-    conn.execute(
-        """
-        UPDATE stocks
-        SET model_bear_target = ?,
-            model_base_target = ?,
-            model_bull_target = ?,
-            model_asymmetry_rr = ?,
-            model_pt_is_custom = 1,
-            model_updated_at = ?
-        WHERE symbol = ?
-        """,
-        (
-            preview.bear_pt,
-            preview.final_base_pt,
-            preview.bull_pt,
-            preview.asymmetry_rr,
-            now_iso,
-            sym,
-        ),
-    )
-
-    record_price_target_snapshot(
-        conn,
-        sym,
-        {
-            "current_price": current_price,
-            "bear_target": preview.bear_pt,
-            "base_target": preview.final_base_pt,
-            "bull_target": preview.bull_pt,
-            "weighting_regime": "Custom PT",
-            "confidence": "Custom",
-            "discount_rate": None,
-            "signal_alignment": "Custom",
-        },
-    )
-    conn.execute(
-        "UPDATE score_history SET model_base_target = ? WHERE symbol = ? AND date = ?",
-        (preview.final_base_pt, sym, today_iso),
-    )
-    _evict_ticker_caches(conn, sym)
-    conn.commit()
-    return load_pt_builder_context(conn, sym, live_refresh=False)
-
-
-def reset_custom_pt(conn: sqlite3.Connection, symbol: str) -> PtBuilderContextResponse:
-    sym = (symbol or "").strip().upper()
-    row = conn.execute("SELECT * FROM stocks WHERE symbol = ?", (sym,)).fetchone()
-    if row is None:
-        raise ValueError(f"Stock symbol '{sym}' not found.")
-
-    conn.execute("DELETE FROM custom_price_targets WHERE symbol = ?", (sym,))
-    conn.execute("UPDATE stocks SET model_pt_is_custom = 0 WHERE symbol = ?", (sym,))
-
-    durability_payload = _peek_cached_durability_payload(sym)
-    live_fund = _load_cached_pt_fundamentals(conn, sym)
-    ws_details = _peek_cached_wall_street_details(sym)
-    algo_pt = _compute_algo_snapshot_offline(conn, row, durability_payload, ws_details, live_fund)
-
-    now_iso = _now_iso()
-    if algo_pt is not None:
-        conn.execute(
-            """
-            UPDATE stocks
-            SET model_bear_target = ?,
-                model_base_target = ?,
-                model_bull_target = ?,
-                model_asymmetry_rr = ?,
-                model_pt_is_custom = 0,
-                model_updated_at = ?
-            WHERE symbol = ?
-            """,
-            (
-                algo_pt.get("bear_target"),
-                algo_pt.get("base_target"),
-                algo_pt.get("bull_target"),
-                algo_pt.get("asymmetry_rr"),
-                now_iso,
-                sym,
-            ),
-        )
-        record_price_target_snapshot(conn, sym, algo_pt)
-    else:
-        conn.execute(
-            """
-            UPDATE stocks
-            SET model_bear_target = NULL,
-                model_base_target = NULL,
-                model_bull_target = NULL,
-                model_asymmetry_rr = NULL,
-                model_pt_is_custom = 0,
-                model_updated_at = NULL
-            WHERE symbol = ?
-            """,
-            (sym,),
-        )
-
-    _evict_ticker_caches(conn, sym)
-    conn.commit()
-    return load_pt_builder_context(conn, sym, live_refresh=False)
-
-
-def list_custom_pts(conn: sqlite3.Connection) -> List[PtCustomSummaryItem]:
-    rows = conn.execute(
-        """
-        SELECT c.*, s.name, s.sector, s.price, s.model_pt_is_custom
-        FROM custom_price_targets c
-        LEFT JOIN stocks s ON s.symbol = c.symbol
-        WHERE COALESCE(s.model_pt_is_custom, 1) = 1
-        ORDER BY c.updated_at DESC
-        """
-    ).fetchall()
-    items: List[PtCustomSummaryItem] = []
-    for r in rows:
-        px = _safe_float(r["price"])
-        base = float(r["final_base_pt"])
-        bear = float(r["bear_pt"])
-        bull = float(r["bull_pt"])
-        upside = round((base - px) / px, 4) if (px is not None and px > 0) else None
-        rr = _safe_rr(px, bear, base)
-        items.append(
-            PtCustomSummaryItem(
-                symbol=str(r["symbol"]).upper(),
-                name=r["name"],
-                sector=r["sector"],
-                price=round(px, 2) if px is not None else None,
-                bear_pt=round(bear, 2),
-                final_base_pt=round(base, 2),
-                bull_pt=round(bull, 2),
-                upside_pct=upside,
-                asymmetry_rr=rr,
-                override_group=r["override_group"],
-                cyclical_haircut_pct=float(r["cyclical_haircut_pct"] or 0.0),
-                mos_discount_pct=float(r["mos_discount_pct"] or 0.0),
-                haircut_note=str(r["haircut_note"] or ""),
-                thesis_note=str(r["thesis_note"] or ""),
-                updated_at=str(r["updated_at"]),
-            )
-        )
-    return items
-
-
-def get_pt_calibration_audit(conn: sqlite3.Connection, limit: int = 15) -> List[PtCalibrationAuditItem]:
-    """Identify Portfolio, Antechamber, and Custom PT tickers needing PT calibration review."""
-    lim = max(1, min(50, int(limit)))
-    port_syms = {
-        str(r["symbol"]).upper()
-        for r in conn.execute("SELECT symbol FROM portfolio_holdings").fetchall()
-    }
-    prebuy_syms = {
-        str(r["symbol"]).upper()
-        for r in conn.execute("SELECT symbol FROM prebuy_items").fetchall()
-    }
-    custom_rows = conn.execute(
-        "SELECT symbol, updated_at, payload_json FROM custom_price_targets"
-    ).fetchall()
-    custom_map = {str(r["symbol"]).upper(): dict(r) for r in custom_rows}
-    target_syms = sorted(port_syms | prebuy_syms | set(custom_map.keys()))
-    if not target_syms:
-        return []
-
-    placeholders = ",".join("?" for _ in target_syms)
-    srows = conn.execute(
-        f"""
-        SELECT symbol, yahoo_symbol, name, sector, price, model_base_target,
-               model_pt_is_custom, model_updated_at
-        FROM stocks
-        WHERE symbol IN ({placeholders})
-        """,
-        tuple(target_syms),
-    ).fetchall()
-    now = datetime.now(timezone.utc)
-    items: List[Tuple[int, PtCalibrationAuditItem]] = []
-
-    for r in srows:
-        sym = str(r["symbol"]).upper()
-        yahoo_sym = str(r["yahoo_symbol"] or sym)
-        px = _safe_float(r["price"])
-        base_pt = _safe_float(r["model_base_target"])
-        in_port = sym in port_syms
-        in_pb = sym in prebuy_syms
-        is_custom = bool(r["model_pt_is_custom"]) and sym in custom_map
-
-        c_row = custom_map.get(sym)
-        street_pt: Optional[float] = None
-        if c_row and c_row.get("payload_json"):
-            try:
-                pjson = json.loads(c_row["payload_json"])
-                street_pt = _safe_float(pjson.get("street_target"))
-            except Exception:
-                pass
-        if street_pt is None:
-            ws = _peek_cached_wall_street_details(sym)
-            if ws.get("target_mean") is None and yahoo_sym != sym:
-                ws = _peek_cached_wall_street_details(yahoo_sym)
-            street_pt = _safe_float(ws.get("target_mean"))
-        if street_pt is None:
-            lf = _load_cached_pt_fundamentals(conn, sym)
-            street_pt = _safe_float(lf.get("target_mean"))
-
-        vs_street_pct: Optional[float] = None
-        if base_pt is not None and street_pt is not None and street_pt > 0:
-            vs_street_pct = round((base_pt - street_pt) / street_pt, 4)
-
-        ref_ts = (c_row.get("updated_at") if is_custom and c_row else None) or r["model_updated_at"]
-        days_old: Optional[int] = None
-        if ref_ts:
-            try:
-                dt = datetime.fromisoformat(str(ref_ts).replace("Z", "+00:00"))
-                if dt.tzinfo is None:
-                    dt = dt.replace(tzinfo=timezone.utc)
-                days_old = max(0, (now - dt).days)
-            except Exception:
-                days_old = None
-
-        flags: List[str] = []
-        notes: List[str] = []
-        if base_pt is None or base_pt <= 0:
-            flags.append("missing_pt")
-            notes.append("No Model PT")
-        if is_custom and days_old is not None and days_old > 45:
-            flags.append("stale_custom")
-            notes.append(f"Custom PT {days_old}d old")
-        if vs_street_pct is not None and abs(vs_street_pct) >= 0.25:
-            flags.append("wide_street_divergence")
-            notes.append(f"{vs_street_pct * 100:+.0f}% vs Street")
-        if in_pb and px is not None and px > 0 and base_pt is not None and base_pt > 0 and base_pt < px:
-            flags.append("below_spot")
-            notes.append("PT below spot")
-
-        if not flags:
-            continue
-
-        severity = "critical" if ("missing_pt" in flags or "below_spot" in flags) else "warning"
-        priority = (2 if in_port else (1 if in_pb else 0)) * 10 + len(flags) * 3 + (2 if severity == "critical" else 0)
-        items.append(
-            (
-                priority,
-                PtCalibrationAuditItem(
-                    symbol=sym,
-                    name=r["name"],
-                    sector=r["sector"],
-                    price=round(px, 2) if px is not None else None,
-                    in_portfolio=in_port,
-                    in_prebuy=in_pb,
-                    is_custom=is_custom,
-                    model_base_target=round(base_pt, 2) if base_pt is not None else None,
-                    street_target=round(street_pt, 2) if street_pt is not None else None,
-                    vs_street_pct=vs_street_pct,
-                    days_since_update=days_old,
-                    flags=flags,
-                    severity=severity,
-                    summary=" · ".join(notes),
-                ),
-            )
-        )
-
-    items.sort(key=lambda pair: (-pair[0], pair[1].symbol))
-    return [pair[1] for pair in items[:lim]]
-
-
-def apply_custom_pt_overlay(
-    conn: sqlite3.Connection,
-    sym: str,
-    current_price: Optional[float],
-    algo_pt: Optional[Dict[str, Any]],
-) -> Optional[Dict[str, Any]]:
-    """Overlay a published Custom PT onto a durability price_target dict without mutating algo_pt."""
-    key = (sym or "").strip().upper()
-    srow = conn.execute(
-        "SELECT COALESCE(model_pt_is_custom, 0) AS is_custom, price, sector, industry FROM stocks WHERE symbol = ?",
-        (key,),
-    ).fetchone()
-    if srow is None or int(srow["is_custom"] or 0) != 1:
-        return algo_pt
-
-    crow = conn.execute(
-        "SELECT * FROM custom_price_targets WHERE symbol = ?",
-        (key,),
-    ).fetchone()
-    if crow is None:
-        return algo_pt
-
-    px = current_price if (current_price is not None and current_price > 0) else (_safe_float(srow["price"]) or 0.0)
-    bear = float(crow["bear_pt"])
-    base = float(crow["final_base_pt"])
-    bull = float(crow["bull_pt"])
-
-    inputs_obj: Optional[PtBuilderInputs] = None
-    anchors_out: List[Dict[str, Any]] = []
-    if crow["payload_json"]:
-        try:
-            inputs_obj = PtBuilderInputs(**json.loads(crow["payload_json"]))
-            prev = calculate_pt_preview(px if px > 0 else base, inputs_obj)
-            for m in prev.methods:
-                if m.enabled and m.available and m.effective_weight_pct > 0 and m.implied_price is not None:
-                    anchors_out.append(
-                        {
-                            "id": m.id,
-                            "name": m.label,
-                            "implied_price": m.implied_price,
-                            "weight_pct": m.effective_weight_pct,
-                            "summary": m.formula_text,
-                        }
-                    )
-        except Exception:
-            pass
-
-    out = dict(algo_pt) if algo_pt else {}
-    algo_base = _safe_float((algo_pt or {}).get("base_target"))
-
-    upside_base = round((base - px) / px, 4) if px > 0 else 0.0
-    downside_bear = round((bear - px) / px, 4) if px > 0 else 0.0
-    upside_bull = round((bull - px) / px, 4) if px > 0 else 0.0
-    rr = _safe_rr(px, bear, base)
-
-    ws_target = _safe_float(out.get("wall_street_target"))
-    if ws_target is None and inputs_obj and inputs_obj.street_target:
-        ws_target = _safe_float(inputs_obj.street_target)
-    vs_ws = round((base - ws_target) / ws_target, 4) if (ws_target is not None and ws_target > 0) else None
-
-    note_parts = []
-    if crow["override_group"]:
-        note_parts.append(f"Group: {crow['override_group'].split(':', 1)[-1]}")
-    if float(crow["cyclical_haircut_pct"] or 0.0) > 0:
-        note_parts.append(f"Cycle Haircut -{float(crow['cyclical_haircut_pct']):.0f}%")
-    if float(crow["mos_discount_pct"] or 0.0) > 0:
-        note_parts.append(f"MOS -{float(crow['mos_discount_pct']):.0f}%")
-    if algo_base is not None:
-        note_parts.append(f"Algo PT ${algo_base:.2f}")
-    custom_note = (crow["thesis_note"] or "").strip() or (crow["haircut_note"] or "").strip() or None
-
-    out.update(
-        {
-            "current_price": round(px, 2),
-            "bear_target": round(bear, 2),
-            "base_target": round(base, 2),
-            "bull_target": round(bull, 2),
-            "upside_to_base_pct": upside_base,
-            "downside_to_bear_pct": downside_bear,
-            "upside_to_bull_pct": upside_bull,
-            "asymmetry_rr": rr,
-            "wall_street_target": round(ws_target, 2) if ws_target is not None else out.get("wall_street_target"),
-            "vs_wall_street_pct": vs_ws,
-            "peer_median_pe": out.get("peer_median_pe") or 20.0,
-            "peer_group_scope": (crow["override_group"] or out.get("peer_group_scope") or "Custom"),
-            "discount_rate": out.get("discount_rate") or 0.095,
-            "signal_alignment": out.get("signal_alignment") or "Neutral",
-            "conviction_score": out.get("conviction_score") or 50,
-            "signal_notes": out.get("signal_notes") or [],
-            "confidence": "Custom",
-            "weighting_regime": "Custom PT",
-            "methodology_summary": (
-                f"Published Custom PT ({', '.join(note_parts) if note_parts else 'custom valuation blend'})."
-                + (f" Thesis: {custom_note}" if custom_note else "")
-            ),
-            "anchors": anchors_out or out.get("anchors") or [],
-            "is_custom": True,
-            "algo_base_target": round(algo_base, 2) if algo_base is not None else None,
-            "custom_updated_at": str(crow["updated_at"]),
-            "custom_note": custom_note,
-            "override_group": crow["override_group"],
-        }
-    )
-    return out
+# Re-export cohesive submodules for backwards compatibility
+from .pt_builder_valuation import (  # noqa: E402,F401
+    _build_input_cascade,
+    _compute_expectations,
+    _estimate_algo_haircut_pct,
+    _evaluate_methods_for_scale,
+    calculate_pt_preview,
+)
+from .pt_builder_storage import (  # noqa: E402,F401
+    _evict_ticker_caches,
+    apply_custom_pt_overlay,
+    get_pt_calibration_audit,
+    list_custom_pts,
+    preview_pt_for_symbol,
+    publish_custom_pt,
+    reset_custom_pt,
+)

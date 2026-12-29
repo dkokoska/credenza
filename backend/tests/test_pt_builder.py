@@ -9,7 +9,7 @@ sys.path.insert(0, str(BACKEND_DIR))
 
 from app import main
 from app.apps.stocks.durability import _persist_durability_snapshot
-from app.apps.stocks.models import PtBuilderInputs, PtMethodInput
+from app.apps.stocks.models import PtBuilderInputs, PtMethodInput, PtSotpSegment
 from app.apps.stocks.price_target import backfill_baseline_price_targets
 from app.apps.stocks.pt_builder import apply_custom_pt_overlay, calculate_pt_preview
 from app.core import database
@@ -338,6 +338,7 @@ def test_publish_protection_overlay_and_reset(pt_env):
         ctx = ctx_resp.json()
 
         inputs = PtBuilderInputs(**ctx["inputs"])
+        inputs.valuation_mode = "multiples"
         inputs.override_group = "sector:Technology"
         inputs.cyclical_haircut_pct = 0.0
         inputs.mos_discount_pct = 10.0
@@ -635,3 +636,398 @@ def test_pt_builder_anet_expectations_cap_and_peer_mismatch():
     mismatch = next((e for e in out.exceptions if e.code == "PEER_MULTIPLE_MISMATCH"), None)
     assert mismatch is not None
     assert mismatch.action_hint == "snap_5y_multiples"
+
+
+def test_pt_builder_dual_class_hypergrowth_auto_oem_and_optionality(pt_env):
+    import json
+
+    conn = database.get_connection(pt_env)
+    try:
+        # 1. Dual-class share count consistency (FOXX vs FOXAX sharing identical company-wide FCF/rev)
+        conn.executemany(
+            """
+            INSERT OR REPLACE INTO stocks (
+                symbol, yahoo_symbol, name, sector, industry, is_benchmark, in_watchlist,
+                price, market_cap, pe_fwd, eps_growth_fwd, revenue_fwd, beta_24m,
+                lt_debt_to_cap, durability_score, cycle_risk_level
+            ) VALUES (?, ?, ?, ?, ?, 0, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            [
+                ("FOXX", "FOXX", "Fox Test Corp", "Communication Services", "Entertainment", 64.0, 26_000_000_000.0, 13.1, 0.67, 0.22, 0.60, 0.37, 76, "Low"),
+                ("FOXAX", "FOXAX", "Fox Test Corp", "Communication Services", "Entertainment", 72.0, 39_600_000_000.0, 13.1, 0.67, 0.22, 0.60, 0.37, 68, "Moderate"),
+                # 2. Pre-profit hypergrowth (ANTX)
+                ("ANTX", "ANTX", "Anthropic Test", "Technology", "Software - Application", 144.0, 1_640_000_000_000.0, -200.0, None, 5.0, 1.2, 0.20, 70, "Moderate"),
+                # 3. Captive-finance Auto OEM (GMX)
+                ("GMX", "GMX", "GM Test Corp", "Consumer Cyclical", "Auto Manufacturers", 91.0, 70_000_000_000.0, 5.6, 1.76, 0.03, 1.4, 0.67, 56, "Moderate"),
+            ],
+        )
+        conn.executemany(
+            """
+            INSERT OR REPLACE INTO stock_company_profiles (symbol, profile_json, updated_at)
+            VALUES (?, ?, '2026-12-20T00:00:00+00:00')
+            """,
+            [
+                ("FOXX", json.dumps({"free_cashflow": 1_200_000_000.0, "total_revenue": 18_000_000_000.0, "ev_to_ebitda": 6.5})),
+                ("FOXAX", json.dumps({"free_cashflow": 1_200_000_000.0, "total_revenue": 18_000_000_000.0, "ev_to_ebitda": 7.4})),
+                ("ANTX", json.dumps({"total_revenue": 35_000_000_000.0})),
+                ("GMX", json.dumps({"free_cashflow": 28_000_000_000.0, "total_revenue": 187_000_000_000.0, "ev_to_ebitda": 9.3})),
+            ],
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+    with TestClient(main.app) as client:
+        # Dual-class FOXAX and FOXX should share consolidated share count (550M) for per-share revenue & FCF
+        foxx = client.get("/api/stocks/pt-builder/FOXX").json()
+        foxax = client.get("/api/stocks/pt-builder/FOXAX").json()
+        assert foxx["metrics"]["revenue_per_share"]["value"] == pytest.approx(
+            foxax["metrics"]["revenue_per_share"]["value"], abs=0.1
+        )
+        assert foxx["detected_archetype_key"] == "compounder_garp"
+
+        # Pre-profit hypergrowth enables EV/Sales at 80% with growth-scaled multiple & 200% rev growth clamp
+        antx = client.get("/api/stocks/pt-builder/ANTX").json()
+        assert antx["detected_archetype_key"] == "high_growth"
+        evs_m = next(m for m in antx["inputs"]["methods"] if m["id"] == "ev_sales")
+        assert evs_m["enabled"] is True
+        assert evs_m["weight"] == pytest.approx(80.0, abs=0.1)
+        assert evs_m["target_multiple"] >= 15.0
+        # TTM rev/sh ~= 35B / (1640B/144) ~= $3.07; +200% clamp => ~$9.22 (well above old +50% $4.61)
+        assert antx["metrics"]["revenue_per_share"]["value"] > 8.0
+
+        # Captive-finance Auto OEM disables FCF Multiple & caps Forward P/E / EV-EBITDA
+        gmx = client.get("/api/stocks/pt-builder/GMX").json()
+        assert gmx["detected_archetype_key"] == "cyclical"
+        gm_methods = {m["id"]: m for m in gmx["inputs"]["methods"]}
+        assert gm_methods["fcf_multiple"]["enabled"] is False
+        assert gm_methods["forward_pe"]["target_multiple"] <= 9.5
+        assert gm_methods["ev_ebitda"]["target_multiple"] <= 8.5
+
+    # 4. EXTREME_MULTIPLE_OPTIONALITY exception fires for TSLA-like inputs
+    opt_inputs = PtBuilderInputs(
+        fcf_per_share=1.4,
+        fcf_source="NTM",
+        ntm_eps=2.16,
+        eps_source="NTM",
+        street_target=290.0,
+        methods=[
+            PtMethodInput(id="forward_pe", label="Forward P/E", enabled=True, weight=100.0, target_multiple=10.0)
+        ],
+    )
+    opt_out = calculate_pt_preview(current_price=393.90, inputs=opt_inputs, forward_pe=167.5)
+    opt_exc = next((e for e in opt_out.exceptions if e.code == "EXTREME_MULTIPLE_OPTIONALITY"), None)
+    assert opt_exc is not None
+    assert opt_exc.action_hint == "blend_street_optionality"
+
+
+def test_pt_builder_dcf_mode_default_toggle_and_publish(pt_env):
+    import json
+    from datetime import datetime, timezone
+
+    now_iso = datetime.now(timezone.utc).isoformat()
+    conn = database.get_connection(pt_env)
+    try:
+        conn.execute(
+            """
+            INSERT OR REPLACE INTO ai_cache (cache_key, payload_json, model_used, created_at)
+            VALUES ('filing_brief_latest:ANET', ?, 'test', ?)
+            """,
+            (
+                json.dumps(
+                    {
+                        "form": "10-Q",
+                        "tone": "Bullish",
+                        "headline": "Strong AI Ethernet demand and expanding backlog",
+                        "generated_at": now_iso,
+                        "valuation_signals": {
+                            "margin_durability": "expanding_structural",
+                            "moat_trend": "widening",
+                            "growth_confidence": "accelerating",
+                            "segment_mix_shift": "positive",
+                            "rationale": "Cloud Ethernet mix structurally lifts margins.",
+                        },
+                    }
+                ),
+                now_iso,
+            ),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+    with TestClient(main.app) as client:
+        ctx = client.get("/api/stocks/pt-builder/ANET").json()
+        # Unlocked stocks default to DCF + Evidence
+        assert ctx["inputs"]["valuation_mode"] == "dcf_evidence"
+        dcf = ctx["inputs"]["dcf_inputs"]
+        assert dcf is not None
+        assert any(ev["id"] == "filing_brief" for ev in dcf["evidence_items"])
+        assert ctx["preview"]["dcf_pure_quant_pt"] is not None
+        assert ctx["preview"]["reverse_dcf"] is not None
+
+        # Toggling off the filing_brief evidence removes its dollar adjustment
+        inputs_with = PtBuilderInputs(**ctx["inputs"])
+        out_with = calculate_pt_preview(current_price=ctx["current_price"], inputs=inputs_with)
+
+        inputs_without = PtBuilderInputs(**ctx["inputs"])
+        assert inputs_without.dcf_inputs is not None
+        inputs_without.dcf_inputs.disabled_evidence_ids = ["filing_brief"]
+        out_without = calculate_pt_preview(current_price=ctx["current_price"], inputs=inputs_without)
+        assert out_with.dcf_evidence_delta_usd != pytest.approx(out_without.dcf_evidence_delta_usd or 0.0, abs=0.05)
+        assert out_with.final_base_pt > out_without.final_base_pt
+
+        # Publish DCF Custom PT and verify saved valuation_mode persists
+        inputs_with.mos_discount_pct = 5.0
+        inputs_with.thesis_note = "DCF + Evidence conviction lock"
+        pub = client.post("/api/stocks/pt-builder/ANET/publish", json={"inputs": inputs_with.model_dump()})
+        assert pub.status_code == 200
+        pub_data = pub.json()
+        assert pub_data["is_custom_published"] is True
+        assert pub_data["preview"]["valuation_mode"] == "dcf_evidence"
+
+        reloaded = client.get("/api/stocks/pt-builder/ANET").json()
+        assert reloaded["inputs"]["valuation_mode"] == "dcf_evidence"
+        assert reloaded["is_custom_published"] is True
+
+
+def test_pt_builder_sotp_mode_draft_and_publish(pt_env):
+    import json
+
+    conn = database.get_connection(pt_env)
+    try:
+        conn.execute(
+            """
+            INSERT OR REPLACE INTO stock_company_profiles (symbol, profile_json, updated_at)
+            VALUES ('MSFT', ?, '2026-12-20T00:00:00+00:00')
+            """,
+            (json.dumps({"total_revenue": 240_000_000_000.0, "operating_margin": 0.44}),),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+    with TestClient(main.app) as client:
+        draft_resp = client.post("/api/stocks/pt-builder/MSFT/draft-sotp")
+        assert draft_resp.status_code == 200
+        draft = draft_resp.json()
+        assert draft["source"] == "starter_template"
+        assert len(draft["segments"]) == 2
+        assert draft["shares_out_m"] > 0
+
+        ctx = client.get("/api/stocks/pt-builder/MSFT").json()
+        inputs = PtBuilderInputs(**ctx["inputs"])
+        inputs.valuation_mode = "sotp"
+        inputs.shares_out_m = 1000.0
+        inputs.net_debt_per_share = 10.0  # $10B net debt
+        inputs.sotp_segments = [
+            PtSotpSegment(id="seg_1", name="Cloud", metric_type="revenue", value_b=100.0, multiple=4.0, enabled=True),
+            PtSotpSegment(id="seg_2", name="Core", metric_type="ebit", value_b=20.0, multiple=10.0, enabled=True),
+        ]
+        # Total EV = 400 + 200 = $600B, minus $10B net debt = $590B / 1000M = $590.00/sh
+        inputs.mos_discount_pct = 0.0
+        inputs.cyclical_haircut_pct = 0.0
+        pub = client.post("/api/stocks/pt-builder/MSFT/publish", json={"inputs": inputs.model_dump()})
+        assert pub.status_code == 200
+        pub_data = pub.json()
+        assert pub_data["preview"]["valuation_mode"] == "sotp"
+        assert pub_data["preview"]["sotp_total_ev_b"] == pytest.approx(600.0, abs=0.1)
+        assert pub_data["preview"]["sotp_equity_b"] == pytest.approx(590.0, abs=0.1)
+        assert pub_data["preview"]["final_base_pt"] == pytest.approx(590.0, abs=0.1)
+
+
+def test_pt_builder_ai_synthesis_precedence_and_clear(pt_env, monkeypatch):
+    import json
+    from datetime import datetime, timezone
+    from app.apps.stocks import pt_builder_ai
+    from app.apps.stocks.economic_dcf import _collect_evidence_levers, _load_evidence_inputs
+
+    now_iso = datetime.now(timezone.utc).isoformat()
+    conn = database.get_connection(pt_env)
+    try:
+        conn.execute(
+            """
+            INSERT OR REPLACE INTO ai_cache (cache_key, payload_json, model_used, created_at)
+            VALUES
+              ('filing_brief_latest:MSFT', ?, 'test', ?),
+              ('call_brief:MSFT', ?, 'test', ?)
+            """,
+            (
+                json.dumps({"form": "10-Q", "tone": "Bearish", "headline": "Temporary caution", "generated_at": now_iso}),
+                now_iso,
+                json.dumps({"management_tone": "Cautious", "headline": "Qtr commentary", "generated_at": now_iso}),
+                now_iso,
+            ),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+    monkeypatch.setattr(pt_builder_ai, "resolve_gemini_api_key", lambda _conn: "mock-key")
+    monkeypatch.setattr(
+        pt_builder_ai,
+        "call_gemini_json",
+        lambda _key, _prompt, temperature=0.2: {
+            "g0_delta_pct": 12.0,  # should clamp to 6.0
+            "decay_delta": 0.05,
+            "hurdle_delta_bps": -40,
+            "margin_delta_pct": 2.0,
+            "summary": "Cloud backlog outweighs near-term CapEx caution.",
+            "drivers": [
+                {"label": "Cloud backlog", "direction": "positive", "rationale": "Strong multi-year RPO."}
+            ],
+        },
+    )
+
+    with TestClient(main.app) as client:
+        syn_resp = client.post("/api/stocks/pt-builder/MSFT/synthesize-evidence?force_refresh=true")
+        assert syn_resp.status_code == 200
+        syn_data = syn_resp.json()
+        assert syn_data["synthesis"]["g0_delta_pct"] == pytest.approx(6.0, abs=0.01)
+        assert syn_data["price_target"] is not None
+
+        conn = database.get_connection(pt_env)
+        try:
+            ev = _load_evidence_inputs(conn, "MSFT")
+            levers = _collect_evidence_levers(ev, {"revision_trend": "Upgrading"}, None)
+            ids = {lv["id"] for lv in levers}
+            # AI synthesis takes precedence over raw text briefs/calls while preserving quantitative consensus_rev
+            assert "ai_synthesis" in ids
+            assert "filing_brief" not in ids
+            assert "call_brief" not in ids
+            assert "consensus_rev" in ids
+        finally:
+            conn.close()
+
+        # DELETE reverts cleanly back to deterministic raw briefs
+        del_resp = client.delete("/api/stocks/pt-builder/MSFT/synthesize-evidence")
+        assert del_resp.status_code == 200
+        assert del_resp.json()["cleared"] is True
+
+        conn = database.get_connection(pt_env)
+        try:
+            ev2 = _load_evidence_inputs(conn, "MSFT")
+            levers2 = _collect_evidence_levers(ev2, {"revision_trend": "Upgrading"}, None)
+            ids2 = {lv["id"] for lv in levers2}
+            assert "ai_synthesis" not in ids2
+            assert "filing_brief" in ids2
+            assert "call_brief" in ids2
+        finally:
+            conn.close()
+
+
+def test_economic_dcf_structured_valuation_signals(pt_env):
+    import json
+    from datetime import datetime, timezone
+    from app.apps.stocks.economic_dcf import _collect_evidence_levers, _load_evidence_inputs
+
+    now_iso = datetime.now(timezone.utc).isoformat()
+    conn = database.get_connection(pt_env)
+    try:
+        conn.execute(
+            """
+            INSERT OR REPLACE INTO ai_cache (cache_key, payload_json, model_used, created_at)
+            VALUES ('filing_brief_latest:ANET', ?, 'test', ?)
+            """,
+            (
+                json.dumps(
+                    {
+                        "form": "10-Q",
+                        "tone": "Neutral",
+                        "headline": "Headline neutral but structured signals show cyclical peak",
+                        "generated_at": now_iso,
+                        "valuation_signals": {
+                            "margin_durability": "cyclical_peak",
+                            "moat_trend": "eroding",
+                            "growth_confidence": "decelerating",
+                            "segment_mix_shift": "negative",
+                            "rationale": "Peak cycle pricing expected to normalize.",
+                        },
+                    }
+                ),
+                now_iso,
+            ),
+        )
+        conn.commit()
+        ev = _load_evidence_inputs(conn, "ANET")
+        levers = _collect_evidence_levers(ev, {}, None)
+        fb_lever = next(lv for lv in levers if lv["id"] == "filing_brief")
+        assert fb_lever["sentiment"] == "negative"
+        assert fb_lever["g0_delta"] < 0
+        assert fb_lever["margin_delta"] < 0
+        assert fb_lever["hurdle_delta"] > 0
+        assert "Peak cycle pricing" in fb_lever["detail"]
+    finally:
+        conn.close()
+
+
+def test_economic_dcf_megacap_fortress_beta_cap():
+    from app.apps.stocks.economic_dcf import compute_pure_quant_dcf
+
+    base_kwargs = dict(
+        current_price=200.0,
+        sector="Technology",
+        industry="Software - Infrastructure",
+        forward_pe=20.0,
+        price_to_cf=18.0,
+        eps_growth_fwd=0.18,
+        revenue_fwd=0.15,
+        beta=2.5,
+        yield_fwd=0.0,
+        payout_ratio=0.0,
+        lt_debt_to_cap=0.20,
+        debt_to_fcf=1.5,
+        eps_estimate=10.0,
+        shares_out=1_000_000_000.0,
+        profile={
+            "roa": 0.14,
+            "roe": 0.28,
+            "operating_margin": 0.25,
+            "gross_margin": 0.58,
+            "total_revenue": 150_000_000_000.0,
+        },
+        macro={"ten_year_yield": 0.042},
+    )
+    mega = compute_pure_quant_dcf(market_cap=650_000_000_000.0, **base_kwargs)
+    small = compute_pure_quant_dcf(market_cap=20_000_000_000.0, **base_kwargs)
+    semi_kwargs = {**base_kwargs, "industry": "Semiconductors"}
+    semi_mega = compute_pure_quant_dcf(market_cap=650_000_000_000.0, **semi_kwargs)
+    assert mega is not None and small is not None and semi_mega is not None
+    assert mega["r_disc"] <= 0.115
+    assert small["r_disc"] > mega["r_disc"] + 0.015
+    assert semi_mega["r_disc"] > mega["r_disc"] + 0.015
+    assert mega["fair_value"] > small["fair_value"]
+
+
+def test_economic_dcf_gaap_eps_comp_distortion_guard():
+    from app.apps.stocks.economic_dcf import compute_pure_quant_dcf
+
+    common = dict(
+        current_price=60.0,
+        sector="Technology",
+        industry="Software - Application",
+        market_cap=120_000_000_000.0,
+        forward_pe=14.0,
+        price_to_cf=12.0,
+        eps_growth_fwd=-0.92,
+        beta=1.25,
+        yield_fwd=0.0,
+        payout_ratio=0.0,
+        lt_debt_to_cap=0.35,
+        debt_to_fcf=2.2,
+        eps_estimate=4.3,
+        shares_out=2_000_000_000.0,
+        profile={
+            "roa": 0.065,
+            "roe": 0.13,
+            "operating_margin": 0.12,
+            "gross_margin": 0.41,
+            "total_revenue": 56_000_000_000.0,
+        },
+        macro={"ten_year_yield": 0.042},
+    )
+    growing = compute_pure_quant_dcf(revenue_fwd=0.096, **common)
+    flat = compute_pure_quant_dcf(revenue_fwd=0.01, **common)
+    assert growing is not None and flat is not None
+    assert growing["g0"] >= 0.07
+    assert growing["fair_value"] > flat["fair_value"] * 1.25

@@ -15,12 +15,14 @@ import {
   VolumeX,
   X,
 } from "lucide-react";
+import type { DeskTheme } from "../desk/deskThemes";
 import type { MetisCoWatchState } from "../metis/useMetisCoWatch";
 import type { MetisController } from "../metis/useMetisController";
 
 interface Props {
   controller: MetisController;
   cowatch: MetisCoWatchState;
+  theme?: DeskTheme;
   onNavigateHash: (hash: string) => void;
   onOpenDebateHash: (hash: string) => void;
   onAskMetis: (prompt: string) => void;
@@ -46,6 +48,7 @@ function fmtShortTime(iso: string): string {
 export const MetisCoWatchRail: React.FC<Props> = ({
   controller,
   cowatch,
+  theme,
   onNavigateHash,
   onOpenDebateHash,
   onAskMetis,
@@ -71,7 +74,11 @@ export const MetisCoWatchRail: React.FC<Props> = ({
   return (
     <div className="flex-1 min-h-0 flex flex-col gap-2 overflow-hidden">
       {/* Header + Start/Stop */}
-      <div className="shrink-0 rounded-xl border border-slate-800 bg-[#060a14]/80 p-2.5 space-y-2">
+      <div
+        className={`shrink-0 rounded-xl border ${theme?.borderCls ?? "border-slate-800"} ${
+          theme?.subCardBg ?? "bg-[#060a14]/80"
+        } p-2.5 space-y-2`}
+      >
         <div className="flex items-center justify-between gap-2">
           <div className="flex items-center gap-1.5 min-w-0">
             <span
@@ -178,7 +185,11 @@ export const MetisCoWatchRail: React.FC<Props> = ({
       {/* Scrollable Footnotes Feed */}
       <div className="flex-1 min-h-0 overflow-y-auto space-y-2 pr-0.5">
         {cowatch.footnotes.length === 0 ? (
-          <div className="rounded-xl border border-dashed border-slate-800 bg-[#060a14]/50 p-3.5 text-center space-y-1.5">
+          <div
+            className={`rounded-xl border border-dashed ${theme?.borderCls ?? "border-slate-800"} ${
+              theme?.subCardBg ?? "bg-[#060a14]/50"
+            } p-3.5 text-center space-y-1.5`}
+          >
             <Radio className="w-5 h-5 text-cyan-400/70 mx-auto" />
             <div className="text-xs font-semibold text-slate-300">Silent Co-Watch Footnotes</div>
             <p className="text-[10.5px] text-slate-500 leading-relaxed">
@@ -189,7 +200,9 @@ export const MetisCoWatchRail: React.FC<Props> = ({
           cowatch.footnotes.map((fn) => (
             <div
               key={fn.id}
-              className="rounded-xl border border-slate-800 bg-[#060a14]/80 p-2.5 space-y-1.5 hover:border-cyan-500/35 transition"
+              className={`rounded-xl border ${theme?.borderCls ?? "border-slate-800"} ${
+                theme?.subCardBg ?? "bg-[#060a14]/80"
+              } p-2.5 space-y-1.5 hover:border-cyan-500/35 transition`}
             >
               <div className="flex items-start justify-between gap-2">
                 <div className="flex items-center gap-1.5 min-w-0">
@@ -255,7 +268,11 @@ export const MetisCoWatchRail: React.FC<Props> = ({
       </div>
 
       {/* Collapsible Live Transcript Drawer */}
-      <div className="shrink-0 rounded-xl border border-slate-800/90 bg-[#060a14]/80 overflow-hidden">
+      <div
+        className={`shrink-0 rounded-xl border ${theme?.borderCls ?? "border-slate-800/90"} ${
+          theme?.subCardBg ?? "bg-[#060a14]/80"
+        } overflow-hidden`}
+      >
         <button
           type="button"
           onClick={() => setShowTranscript((v) => !v)}

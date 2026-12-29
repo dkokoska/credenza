@@ -747,6 +747,8 @@ class MacroHorizonResponse(BaseModel):
     prediction_markets: List[MacroPredictionMarketItem] = Field(default_factory=list)
     cftc_positioning: List[MacroCftcPositionItem] = Field(default_factory=list)
     oecd_cli: Dict[str, Any] = Field(default_factory=dict)
+    fedwatch: Optional[Dict[str, Any]] = None
+    fx_ecb: Optional[Dict[str, Any]] = None
     internal_pulse: Dict[str, Any] = Field(default_factory=dict)
     action_posture: MacroActionPosture
     playbooks: List[MacroActionPosture] = Field(default_factory=list)
@@ -2057,6 +2059,17 @@ class PriceTargetModel(BaseModel):
     custom_updated_at: Optional[str] = None
     custom_note: Optional[str] = None
     override_group: Optional[str] = None
+    accounting_lens: Optional[str] = None
+    moat_score: Optional[float] = None
+    pure_quant_target: Optional[float] = None
+    evidence_delta_usd: Optional[float] = None
+    evidence_delta_pct: Optional[float] = None
+    evidence_adjustments: List[Dict[str, Any]] = Field(default_factory=list)
+    reverse_dcf: Optional[Dict[str, Any]] = None
+    cross_checks: Optional[Dict[str, Any]] = None
+    valuation_regime_flag: Optional[str] = None
+    peak_cycle_haircut_applied: Optional[bool] = None
+    cyclical_adjustment_note: Optional[str] = None
 
 
 class ValuationBatchRequest(BaseModel):
@@ -2227,7 +2240,40 @@ class PtMethodInput(BaseModel):
     target_multiple: Optional[float] = Field(default=None, ge=0.0, le=200.0)
 
 
+class PtDcfInputs(BaseModel):
+    accounting_lens: str = "operating_owner_dcf"
+    metric_label: str = "EPS"
+    metric0: float = 0.0
+    g0_pct: float = 8.0
+    g_term_pct: float = 3.0
+    decay: float = 0.72
+    hurdle_pct: float = 9.5
+    oe_conv: float = 0.85
+    exit_reinv_keep: float = 0.80
+    bv0: Optional[float] = None
+    roe0_pct: Optional[float] = None
+    payout_ratio: Optional[float] = None
+    cur_opm_pct: Optional[float] = None
+    target_opm_pct: Optional[float] = None
+    disabled_evidence_ids: List[str] = Field(default_factory=list)
+    evidence_items: List[Dict[str, Any]] = Field(default_factory=list)
+
+
+class PtSotpSegment(BaseModel):
+    id: str
+    name: str
+    metric_type: Literal["revenue", "ebit", "ebitda", "fcf"] = "revenue"
+    value_b: float = Field(default=0.0, ge=0.0)
+    multiple: float = Field(default=5.0, ge=0.0, le=200.0)
+    enabled: bool = True
+    note: str = ""
+
+
 class PtBuilderInputs(BaseModel):
+    valuation_mode: Literal["dcf_evidence", "sotp", "multiples"] = "multiples"
+    dcf_inputs: Optional[PtDcfInputs] = None
+    sotp_segments: List[PtSotpSegment] = Field(default_factory=list)
+    shares_out_m: Optional[float] = None
     override_group: Optional[str] = None
     cyclical_haircut_pct: float = Field(default=0.0, ge=0.0, le=60.0)
     mos_discount_pct: float = Field(default=0.0, ge=0.0, le=50.0)
@@ -2346,6 +2392,12 @@ class PtBuilderOutput(BaseModel):
     waterfall: List[PtWaterfallStep] = Field(default_factory=list)
     exceptions: List[PtExceptionFlag] = Field(default_factory=list)
     sensitivity: PtSensitivityMatrix = Field(default_factory=PtSensitivityMatrix)
+    valuation_mode: str = "multiples"
+    dcf_pure_quant_pt: Optional[float] = None
+    dcf_evidence_delta_usd: Optional[float] = None
+    sotp_total_ev_b: Optional[float] = None
+    sotp_equity_b: Optional[float] = None
+    reverse_dcf: Optional[Dict[str, Any]] = None
 
 
 class PtBuilderContextResponse(BaseModel):

@@ -15,6 +15,7 @@ import {
   Sun,
   Users,
 } from "lucide-react";
+import type { DeskTheme } from "../desk/deskThemes";
 import { metisApi } from "../metis/api";
 import type { MetisController } from "../metis/useMetisController";
 import type {
@@ -28,6 +29,7 @@ import type {
 
 interface Props {
   controller: MetisController;
+  theme?: Partial<Pick<DeskTheme, "cardBg" | "subCardBg" | "borderCls" | "textMuted">>;
   latest: MetisNoonerLatestResponse | null;
   onUpdateLatest: (next: MetisNoonerLatestResponse) => void;
   onBackToChat: () => void;
@@ -161,6 +163,7 @@ function metricToneClasses(tone: string): string {
 
 export const MetisNoonerDeck: React.FC<Props> = ({
   controller,
+  theme,
   latest,
   onUpdateLatest,
   onBackToChat,
@@ -510,7 +513,7 @@ export const MetisNoonerDeck: React.FC<Props> = ({
               className={`flex items-center justify-center gap-1.5 rounded-xl border px-2 py-1.5 text-xs font-bold transition ${
                 active
                   ? t.activeBtn
-                  : "border-slate-800/90 bg-[#070d1c]/70 text-slate-400 hover:border-slate-600 hover:text-slate-100"
+                  : `${theme?.borderCls ?? "border-slate-800/90"} ${theme?.subCardBg ?? "bg-[#070d1c]/70"} ${theme?.textMuted ?? "text-slate-400"} hover:border-slate-600 hover:text-slate-100`
               }`}
             >
               <Icon className="w-3.5 h-3.5 shrink-0" />
@@ -522,7 +525,7 @@ export const MetisNoonerDeck: React.FC<Props> = ({
 
       {/* Broadcast Header Bar */}
       <div
-        className={`flex flex-wrap items-center justify-between gap-2 rounded-xl border ${showMeta.headerBorder} bg-[#081020]/75 backdrop-blur-md px-3 py-2 shrink-0`}
+        className={`flex flex-wrap items-center justify-between gap-2 rounded-xl border ${showMeta.headerBorder} ${theme?.cardBg ?? "bg-[#081020]/75"} backdrop-blur-md px-3 py-2 shrink-0`}
       >
         <div className="flex items-center gap-2 min-w-0">
           <button
@@ -623,7 +626,7 @@ export const MetisNoonerDeck: React.FC<Props> = ({
           Loading {showMeta.label}…
         </div>
       ) : !edition ? (
-        <div className="flex-1 min-h-0 flex flex-col items-center justify-center text-center gap-3 px-6 rounded-2xl border border-slate-800/80 bg-[#070d1c]/70 backdrop-blur-md">
+        <div className={`flex-1 min-h-0 flex flex-col items-center justify-center text-center gap-3 px-6 rounded-2xl border ${theme?.borderCls ?? "border-slate-800/80"} ${theme?.cardBg ?? "bg-[#070d1c]/70"} backdrop-blur-md`}>
           <ShowIcon className={`w-10 h-10 opacity-90 ${showMeta.titleText}`} />
           <div className="space-y-1 max-w-sm">
             <h3 className="text-base font-bold text-slate-100">No {showMeta.label} Ready Yet</h3>
@@ -680,7 +683,7 @@ export const MetisNoonerDeck: React.FC<Props> = ({
 
           {/* Active Frosted Slide Card */}
           {activeChapter && (
-            <div className="flex-1 min-h-0 overflow-y-auto rounded-2xl border border-slate-700/75 bg-[#070d1c]/78 backdrop-blur-md p-4 flex flex-col gap-3">
+            <div className={`flex-1 min-h-0 overflow-y-auto rounded-2xl border ${theme?.borderCls ?? "border-slate-700/75"} ${theme?.cardBg ?? "bg-[#070d1c]/78"} backdrop-blur-md p-4 flex flex-col gap-3`}>
               <div className="space-y-1">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <span className={`text-[10.5px] font-bold uppercase tracking-wider ${showMeta.titleText}`}>
@@ -720,7 +723,7 @@ export const MetisNoonerDeck: React.FC<Props> = ({
 
               {/* Two-Voice Roundtable Dialogue */}
               {Array.isArray(activeChapter.dialogue) && activeChapter.dialogue.length > 0 && (
-                <div className="space-y-2 rounded-xl border border-slate-800/85 bg-[#050912]/70 p-3">
+                <div className={`space-y-2 rounded-xl border ${theme?.borderCls ?? "border-slate-800/85"} ${theme?.subCardBg ?? "bg-[#050912]/70"} p-3`}>
                   {activeChapter.dialogue.map((turn, ti) => {
                     const isOpp = turn.speaker === "opponent";
                     return (
@@ -831,7 +834,7 @@ export const MetisNoonerDeck: React.FC<Props> = ({
           )}
 
           {/* Bottom Transport Bar */}
-          <div className="shrink-0 flex items-center justify-between gap-2 rounded-xl border border-slate-700/80 bg-[#070d1c]/82 backdrop-blur-md px-3 py-2">
+          <div className={`shrink-0 flex items-center justify-between gap-2 rounded-xl border ${theme?.borderCls ?? "border-slate-700/80"} ${theme?.cardBg ?? "bg-[#070d1c]/82"} backdrop-blur-md px-3 py-2`}>
             <div className="flex items-center gap-1.5">
               <button
                 type="button"

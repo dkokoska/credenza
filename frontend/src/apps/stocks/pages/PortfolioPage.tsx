@@ -36,6 +36,7 @@ import { AiRatingBadge } from "../components/AiRatingBadge";
 import { PriceSparkline1W } from "../components/PriceSparkline1W";
 import { daysUntil } from "../components/CatalystsPanel";
 import { ClosedTradesPanel } from "../components/ClosedTradesPanel";
+import { InfoTooltip } from "../components/InfoTooltip";
 import { PlaybookGuardrailsStrip, type PlaybookFilterMode } from "../components/PlaybookGuardrailsStrip";
 import { PortfolioAnalyticsPanels } from "../components/PortfolioAnalyticsPanels";
 import { PortfolioBrinsonPanel } from "../components/PortfolioBrinsonPanel";
@@ -76,164 +77,20 @@ interface Props {
   onPortfolioChanged?: () => void;
 }
 
-type SortKey =
-  | "symbol"
-  | "market_value"
-  | "weight_pct"
-  | "day_pnl"
-  | "total_pnl"
-  | "total_pnl_pct"
-  | "annual_dividend"
-  | "composite_score"
-  | "model_upside_pct"
-  | "change_1w_pct"
-  | "rsi_14"
-  | "stance";
-
-function shortTierLabel(tier?: string | null): string {
-  if (!tier) return "";
-  if (tier === "Strong Buy") return "SB";
-  if (tier === "Hold / Watch") return "Hold";
-  if (tier === "Caution") return "Caut";
-  return tier;
-}
-
-function shortCycleLabel(level?: string | null): string {
-  if (!level) return "Est";
-  if (level === "Moderate") return "Mod";
-  if (level === "Elevated") return "Elev";
-  return level;
-}
-
-function formatShortEarningsBadge(raw?: string | null, dEarn?: number | null): string | null {
-  if (!raw) return null;
-  if (dEarn != null && dEarn >= 0) return `E ${dEarn}d`;
-  const iso = String(raw).trim().slice(0, 10);
-  if (/^\d{4}-\d{2}-\d{2}$/.test(iso)) {
-    const dt = new Date(`${iso}T00:00:00`);
-    if (!Number.isNaN(dt.getTime())) {
-      return `E ${dt.toLocaleDateString("en-US", { month: "short", day: "numeric" })}`;
-    }
-  }
-  return `E ${raw}`;
-}
-
-function stanceBadgeCls(tone: HoldingStance["tone"]): string {
-  if (tone === "rose") return "bg-rose-500/15 border-rose-500/45 text-rose-300";
-  if (tone === "amber") return "bg-amber-500/15 border-amber-500/45 text-amber-300";
-  if (tone === "cyan") return "bg-cyan-500/15 border-cyan-500/45 text-cyan-300";
-  if (tone === "emerald") return "bg-emerald-500/15 border-emerald-500/40 text-emerald-300";
-  return "bg-slate-800/80 border-slate-700 text-slate-300";
-}
-
-type PortfolioTab = "holdings" | "charts" | "sold" | "activity" | "dividends" | "ai";
-
-function fmtCompactUsd(val: number): string {
-  const abs = Math.abs(val);
-  const sign = val < 0 ? "-" : "";
-  if (abs >= 1_000_000) return `${sign}$${(abs / 1_000_000).toFixed(2).replace(/\.00$/, "")}M`;
-  if (abs >= 1_000) return `${sign}$${(abs / 1_000).toFixed(1).replace(/\.0$/, "")}k`;
-  return `${sign}$${Math.round(abs).toLocaleString("en-US")}`;
-}
-
-function fmtSignedCurrency(val: number): string {
-  const sign = val >= 0 ? "+" : "-";
-  return `${sign}$${Math.abs(val).toLocaleString("en-US", {
-    minimumFractionDigits: 2,
-    maximumFractionDigits: 2,
-  })}`;
-}
-
-function fmtMoney(val: number): string {
-  return `$${val.toLocaleString("en-US", {
-    minimumFractionDigits: 2,
-    maximumFractionDigits: 2,
-  })}`;
-}
-
-function formatNextDivDate(
-  exDivDate?: string | null,
-  payoutDate?: string | null,
-  freq?: string | null
-): { label: string; tone: "amber" | "cyan" | "emerald" | "muted"; title: string } | null {
-  const parseLocal = (raw?: string | null): Date | null => {
-    if (!raw) return null;
-    const iso = String(raw).trim().slice(0, 10);
-    if (!/^\d{4}-\d{2}-\d{2}$/.test(iso)) return null;
-    const d = new Date(`${iso}T00:00:00`);
-    return Number.isNaN(d.getTime()) ? null : d;
-  };
-  const now = new Date();
-  const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
-  const daysUntil = (d: Date) => Math.round((d.getTime() - today.getTime()) / 86_400_000);
-  const shortFmt = (d: Date) =>
-    d.toLocaleDateString("en-US", { month: "short", day: "numeric" });
-
-  const exD = parseLocal(exDivDate);
-  const payD = parseLocal(payoutDate);
-  if (!exD && !payD) return null;
-
-  const metaParts: string[] = [];
-  if (exDivDate) metaParts.push(`Ex-Div: ${String(exDivDate).slice(0, 10)}`);
-  if (payoutDate) metaParts.push(`Pay Date: ${String(payoutDate).slice(0, 10)}`);
-  if (freq) metaParts.push(`Frequency: ${freq}`);
-  const title = metaParts.join(" · ");
-
-  const daysEx = exD ? daysUntil(exD) : null;
-  const daysPay = payD ? daysUntil(payD) : null;
-
-  if (exD && daysEx !== null && daysEx >= 0) {
-    return {
-      label: daysEx <= 14 ? `Ex ${shortFmt(exD)} · ${daysEx}d` : `Ex ${shortFmt(exD)}`,
-      tone: daysEx <= 14 ? "amber" : "cyan",
-      title,
-    };
-  }
-  if (payD && daysPay !== null && daysPay >= 0) {
-    return {
-      label: `Pay ${shortFmt(payD)}`,
-      tone: "emerald",
-      title,
-    };
-  }
-  if (exD) {
-    return { label: `Ex ${shortFmt(exD)}`, tone: "muted", title };
-  }
-  if (payD) {
-    return { label: `Pay ${shortFmt(payD)}`, tone: "muted", title };
-  }
-  return null;
-}
-
-function gradeBadgeStyle(grade: string): string {
-  if (grade.startsWith("A")) return "bg-emerald-500/15 border-emerald-500/40 text-emerald-300";
-  if (grade.startsWith("B")) return "bg-cyan-500/15 border-cyan-500/40 text-cyan-300";
-  if (grade.startsWith("C")) return "bg-amber-500/15 border-amber-500/40 text-amber-300";
-  return "bg-rose-500/15 border-rose-500/40 text-rose-300";
-}
-
-function sleeveBadge(sleeve?: string): { label: string; cls: string; title: string } {
-  const s = String(sleeve || "core").toLowerCase();
-  if (s === "swing") {
-    return {
-      label: "Swing",
-      cls: "bg-amber-500/15 border-amber-500/40 text-amber-300",
-      title: "Tactical Swing sleeve: strict stop & profit-target discipline",
-    };
-  }
-  if (s === "turnaround") {
-    return {
-      label: "Turn",
-      cls: "bg-violet-500/15 border-violet-500/40 text-violet-300",
-      title: "Turnaround / Income sleeve: wider stop tolerance through thesis reset",
-    };
-  }
-  return {
-    label: "Core",
-    cls: "bg-cyan-500/15 border-cyan-500/35 text-cyan-300",
-    title: "Core Compounder sleeve: tolerate normal pullbacks unless thesis or cap breaks",
-  };
-}
+import {
+  type PortfolioTab,
+  type SortKey,
+  fmtCompactUsd,
+  fmtMoney,
+  fmtSignedCurrency,
+  formatNextDivDate,
+  formatShortEarningsBadge,
+  gradeBadgeStyle,
+  shortCycleLabel,
+  shortTierLabel,
+  sleeveBadge,
+  stanceBadgeCls,
+} from "./portfolioHelpers";
 
 export const PortfolioPage: React.FC<Props> = ({
   watchlist,
@@ -1030,7 +887,9 @@ export const PortfolioPage: React.FC<Props> = ({
                     }
                   >
                     <div className="text-[10.5px] uppercase tracking-wider text-slate-400 font-semibold leading-tight flex items-center justify-between gap-1">
-                      <span>Score &amp; Beta</span>
+                      <InfoTooltip term="beta_24m" showIcon>
+                        <span>Score &amp; Beta</span>
+                      </InfoTooltip>
                       {(data.sector_cap_breaches?.length ?? 0) > 0 && (
                         <span className="px-1 py-0.5 rounded bg-amber-500/20 border border-amber-500/40 text-[8.5px] text-amber-300 normal-case">
                           Cap: {data.sector_cap_breaches?.[0]}
@@ -1571,7 +1430,11 @@ export const PortfolioPage: React.FC<Props> = ({
         </div>
 
         <div className="space-y-1">
-          <label className="text-[11px] text-slate-400 block">Sleeve</label>
+          <label className="text-[11px] text-slate-400 block">
+            <InfoTooltip term="portfolio_sleeves" showIcon>
+              Sleeve
+            </InfoTooltip>
+          </label>
           <div className="inline-flex items-center rounded-lg bg-slate-950 border border-slate-700 p-0.5">
             {(["core", "swing", "turnaround"] as const).map((slKey) => {
               const active = sleeveInput === slKey;
@@ -1838,7 +1701,7 @@ export const PortfolioPage: React.FC<Props> = ({
           <table className="w-full text-xs">
             <thead>
               <tr className="border-b border-slate-800 text-[10px] uppercase tracking-wider text-slate-400 bg-slate-900/60">
-                <th className="py-2 px-3 text-left">
+                <th className="py-2 px-3 text-left sticky left-0 z-10 bg-[#0f172a] border-r border-slate-800/70">
                   <button onClick={() => handleSort("symbol")} className="inline-flex items-center gap-1 hover:text-slate-200">
                     Holding <SortIcon col="symbol" />
                   </button>
@@ -1912,7 +1775,7 @@ export const PortfolioPage: React.FC<Props> = ({
                       }`}
                     >
                       {/* 1. Holding: Ticker + Earnings/Div badges + Name + Shares @ Avg */}
-                      <td className="py-1.5 px-3">
+                      <td className="py-1.5 px-3 sticky left-0 z-10 bg-[#0d1424] border-r border-slate-800/60">
                         <div className="flex items-center gap-1.5">
                           <button
                             type="button"
@@ -2943,7 +2806,9 @@ export const PortfolioPage: React.FC<Props> = ({
                               </div>
                               <div className="flex items-center gap-2 text-[11px]">
                                 <span className="px-2 py-0.5 rounded bg-slate-900 border border-slate-700 text-slate-300 tabular-nums">
-                                  HHI: <strong>{Math.round(data.concentration_hhi ?? 0)}</strong>
+                                  <InfoTooltip term="concentration_hhi" showIcon>
+                                    HHI: <strong>{Math.round(data.concentration_hhi ?? 0)}</strong>
+                                  </InfoTooltip>
                                 </span>
                                 {(data.max_position_weight_pct ?? 0) > 25 && (
                                   <span className="px-2 py-0.5 rounded bg-amber-500/15 border border-amber-500/40 text-amber-300 font-semibold tabular-nums">
@@ -3034,7 +2899,9 @@ export const PortfolioPage: React.FC<Props> = ({
                                   {fmtSignedCurrency(data.stress_spy_down_15_pnl ?? 0)}
                                 </div>
                                 <div className="text-[11px] text-slate-400 tabular-nums mt-0.5">
-                                  Beta-weighted equity impact
+                                  <InfoTooltip term="beta_shock" showIcon>
+                                    Beta-weighted equity impact
+                                  </InfoTooltip>
                                 </div>
                               </div>
 

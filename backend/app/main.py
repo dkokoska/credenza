@@ -169,16 +169,11 @@ async def _bind_active_llm_app(request: Request, call_next):
     if path.startswith("/assets/"):
         alpha_unlocked = True
     else:
-        conn = get_connection()
-        try:
-            alpha_unlocked = alpha_lock.is_alpha_unlocked_for_cookie(
-                conn,
-                request.cookies.get(alpha_lock.ALPHA_SESSION_COOKIE),
-                client_host=request.client.host if request.client else None,
-                headers=request.headers,
-            )
-        finally:
-            conn.close()
+        alpha_unlocked = alpha_lock.is_alpha_unlocked_fast(
+            request.cookies.get(alpha_lock.ALPHA_SESSION_COOKIE),
+            client_host=request.client.host if request.client else None,
+            headers=request.headers,
+        )
     alpha_tok = alpha_lock.set_alpha_unlocked_context(alpha_unlocked)
     try:
         if request.method != "OPTIONS" and not alpha_unlocked and alpha_lock.is_alpha_api_path(path):

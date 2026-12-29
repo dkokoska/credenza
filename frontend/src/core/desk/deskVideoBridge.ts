@@ -24,6 +24,8 @@ function ensurePresenceChannel(): BroadcastChannel | null {
       if (!data) return;
       if (data.type === "companion_presence") {
         lastCompanionSeenAt = data.open === true ? Date.now() : 0;
+      } else if (data.type === "close_companion") {
+        lastCompanionSeenAt = 0;
       }
     };
     presenceChannel = ch;

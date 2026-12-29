@@ -152,6 +152,14 @@ def init_metis_mood_schema(conn: sqlite3.Connection) -> None:
     conn.execute(
         "CREATE INDEX IF NOT EXISTS idx_metis_mood_drops_created ON metis_mood_drops(created_at DESC, id DESC)"
     )
+    cols = {
+        str(r[1])
+        for r in conn.execute("PRAGMA table_info(metis_mood_drops)").fetchall()
+    }
+    if "thumbnail_url" not in cols:
+        conn.execute(
+            "ALTER TABLE metis_mood_drops ADD COLUMN thumbnail_url TEXT NOT NULL DEFAULT ''"
+        )
 
 
 register_schema_initializer(init_metis_mood_schema)
@@ -189,6 +197,7 @@ def _safe_table_exists(conn: sqlite3.Connection, table_name: str) -> bool:
 
 
 def _row_to_drop(row: sqlite3.Row) -> Dict[str, Any]:
+    keys = row.keys()
     return {
         "id": int(row["id"]),
         "mood": str(row["mood"] or "calm"),
@@ -198,6 +207,7 @@ def _row_to_drop(row: sqlite3.Row) -> Dict[str, Any]:
         "dedup_key": str(row["dedup_key"] or ""),
         "action_hash": str(row["action_hash"] or ""),
         "debate_hash": str(row["debate_hash"] or ""),
+        "thumbnail_url": str(row["thumbnail_url"] or "") if "thumbnail_url" in keys else "",
         "chime_kind": str(row["chime_kind"] or "calm"),
         "speak_allowed": bool(row["speak_allowed"]),
         "created_at": str(row["created_at"] or ""),
@@ -257,6 +267,7 @@ def _insert_drop(
     dedup_key: str,
     action_hash: str = "",
     debate_hash: str = "",
+    thumbnail_url: str = "",
     chime_kind: str = "calm",
     speak_allowed: bool = True,
     now_utc: Optional[datetime] = None,
@@ -267,8 +278,8 @@ def _insert_drop(
         """
         INSERT INTO metis_mood_drops (
             mood, kind, headline, spoken_text, dedup_key,
-            action_hash, debate_hash, chime_kind, speak_allowed, created_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            action_hash, debate_hash, thumbnail_url, chime_kind, speak_allowed, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         """,
         (
             mood,
@@ -278,6 +289,7 @@ def _insert_drop(
             str(dedup_key or "")[:160],
             str(action_hash or "")[:240],
             str(debate_hash or "")[:600],
+            str(thumbnail_url or "")[:300],
             str(chime_kind or "calm")[:40],
             1 if speak_allowed else 0,
             now_iso,
@@ -305,23 +317,121 @@ def _recent_dedup_keys(conn: sqlite3.Connection, limit: int = 20) -> set[str]:
     return {str(r[0]) for r in rows if r[0]}
 
 
+def _pct_pts(raw: Any) -> float:
+    """Normalize stocks.change_pct (decimal fraction in live alpha.db vs percentage pts in legacy tests)."""
+    val = float(raw)
+    return val * 100.0 if abs(val) <= 0.50 else val
+
+
 def _market_tone(conn: sqlite3.Connection) -> str:
-    if is_briefcase_standalone() or not _safe_table_exists(conn, "stocks"):
+    if is_briefcase_standalone():
         return "general"
     try:
-        row = conn.execute(
-            "SELECT AVG(change_pct) FROM stocks WHERE COALESCE(in_watchlist, 0) = 1 AND change_pct IS NOT NULL"
-        ).fetchone()
+        from ..apps.stocks.db import alpha_conn_for
+
+        with alpha_conn_for(conn) as aconn:
+            if not _safe_table_exists(aconn, "stocks"):
+                return "general"
+            row = aconn.execute(
+                "SELECT AVG(change_pct) FROM stocks WHERE COALESCE(in_watchlist, 0) = 1 AND change_pct IS NOT NULL"
+            ).fetchone()
         avg_chg = row[0] if row and row[0] is not None else None
         if avg_chg is None:
             return "general"
-        if float(avg_chg) <= -0.45:
+        avg_pts = _pct_pts(avg_chg)
+        if avg_pts <= -0.45:
             return "red_market"
-        if float(avg_chg) >= 0.45:
+        if avg_pts >= 0.45:
             return "green_market"
     except Exception:
         pass
     return "general"
+
+
+def _pick_photo_on_this_day(
+    conn: sqlite3.Connection,
+    *,
+    recent_keys: set[str],
+    now_utc: datetime,
+    rng: Optional[random.Random] = None,
+) -> Optional[Dict[str, Any]]:
+    """Read-only Photos 'On This Day' callback for Calm mode."""
+    if is_alpha_standalone() or is_briefcase_standalone():
+        return None
+    rand = rng or random
+    try:
+        from ..apps.photos.db import photos_db_path, resolve_photos_root
+
+        root, _ = resolve_photos_root(conn)
+        db_path = photos_db_path(root)
+        if not db_path.is_file():
+            return None
+
+        eff = now_utc if now_utc.tzinfo is not None else now_utc.replace(tzinfo=timezone.utc)
+        try:
+            et_now = eff.astimezone(ZoneInfo("America/New_York"))
+        except Exception:
+            et_now = eff.astimezone(timezone(timedelta(hours=-5)))
+        month_day = et_now.strftime("%m-%d")
+        cur_year = et_now.year
+
+        pconn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
+        pconn.row_factory = sqlite3.Row
+        try:
+            rows = pconn.execute(
+                """
+                SELECT id, filename, captured_at, captured_date, location_label,
+                       ai_caption, ai_scene, favorite, rating, thumb_version
+                FROM photos
+                WHERE trashed = 0 AND month_day = ?
+                ORDER BY favorite DESC, rating DESC, captured_at ASC
+                LIMIT 30
+                """,
+                (month_day,),
+            ).fetchall()
+        finally:
+            pconn.close()
+
+        if not rows:
+            return None
+
+        def _row_year(r: sqlite3.Row) -> int:
+            raw_d = str(r["captured_date"] or r["captured_at"] or "")
+            try:
+                return int(raw_d[:4])
+            except Exception:
+                return cur_year
+
+        prior_rows = [r for r in rows if _row_year(r) < cur_year]
+        pool = prior_rows if prior_rows else list(rows)
+        unseen = [r for r in pool if f"photo_otd:{int(r['id'])}" not in recent_keys]
+        if not unseen:
+            return None
+
+        pick = rand.choice(unseen[:8])
+        pid = int(pick["id"])
+        yr = _row_year(pick)
+        thumb_ver = int(pick["thumb_version"] or 1)
+        caption = _clean_text(pick["ai_caption"] or "", 110)
+        loc = _clean_text(pick["location_label"] or "", 60)
+        scene = _clean_text(pick["ai_scene"] or "", 60)
+        fname = _clean_text(re.sub(r"[_-]+", " ", str(pick["filename"] or "")).rsplit(".", 1)[0], 60)
+        desc = caption or loc or scene or fname or "a favorite photo"
+        if loc and caption and loc.lower() not in caption.lower():
+            desc = f"{caption} ({loc})"
+
+        return {
+            "kind": "photo_memory",
+            "headline": f"On This Day ({yr}): {desc}",
+            "spoken_text": f"A quiet memory from this day in {yr}: {desc}.",
+            "dedup_key": f"photo_otd:{pid}",
+            "action_hash": "#/photos/timeline",
+            "debate_hash": "",
+            "thumbnail_url": f"/api/photos/items/{pid}/thumb?size=sm&v={thumb_ver}",
+            "chime_kind": "mood_calm",
+        }
+    except Exception:
+        return None
 
 
 def _pick_calm_drop(
@@ -333,6 +443,11 @@ def _pick_calm_drop(
     rng: Optional[random.Random] = None,
 ) -> Dict[str, Any]:
     rand = rng or random
+    # ~25% chance for a Photos "On This Day" callback in Calm mode
+    if rand.random() < 0.25:
+        otd = _pick_photo_on_this_day(conn, recent_keys=recent_keys, now_utc=now_utc, rng=rand)
+        if otd:
+            return otd
     # ~25% chance for a subtle memory callback when memories exist
     try:
         mems = list_memories(conn, status="active", limit=20)
@@ -387,16 +502,23 @@ def _find_latest_youtube(
     allow_seen: bool = False,
 ) -> Optional[Dict[str, Any]]:
     candidates: List[Dict[str, Any]] = []
-    if not is_briefcase_standalone() and _safe_table_exists(conn, "youtube_analyses"):
+    if not is_briefcase_standalone():
         try:
-            for r in conn.execute(
-                """
-                SELECT video_id, title, channel_name, stance, summary, analyzed_at
-                FROM youtube_analyses
-                ORDER BY analyzed_at DESC
-                LIMIT 6
-                """
-            ).fetchall():
+            from ..apps.stocks.db import alpha_conn_for
+
+            with alpha_conn_for(conn) as aconn:
+                if _safe_table_exists(aconn, "youtube_analyses"):
+                    yt_rows = aconn.execute(
+                        """
+                        SELECT video_id, title, channel_name, stance, summary, analyzed_at
+                        FROM youtube_analyses
+                        ORDER BY analyzed_at DESC
+                        LIMIT 6
+                        """
+                    ).fetchall()
+                else:
+                    yt_rows = []
+            for r in yt_rows:
                 vid = str(r["video_id"] or "")
                 dk = f"yt:{vid}"
                 if not vid or (not allow_seen and dk in recent_keys):
@@ -459,35 +581,44 @@ def _find_stock_mover(
     recent_keys: set[str],
     allow_seen: bool = False,
 ) -> Optional[Dict[str, Any]]:
-    if is_briefcase_standalone() or not _safe_table_exists(conn, "stocks"):
+    if is_briefcase_standalone():
         return None
     try:
+        from ..apps.stocks.db import alpha_conn_for
+
         rows: List[Dict[str, Any]] = []
-        if alpha_unlocked and _safe_table_exists(conn, "portfolio_holdings"):
-            for r in conn.execute(
+        with alpha_conn_for(conn) as aconn:
+            if not _safe_table_exists(aconn, "stocks"):
+                return None
+            if alpha_unlocked and _safe_table_exists(aconn, "portfolio_holdings"):
+                for r in aconn.execute(
+                    """
+                    SELECT s.symbol, s.name, s.price, s.change_pct, 1 AS is_holding
+                    FROM portfolio_holdings h
+                    JOIN stocks s ON UPPER(s.symbol) = UPPER(h.symbol)
+                    WHERE h.shares > 0 AND s.change_pct IS NOT NULL
+                    ORDER BY ABS(s.change_pct) DESC
+                    LIMIT 12
+                    """
+                ).fetchall():
+                    d = dict(r)
+                    if abs(_pct_pts(d["change_pct"])) >= min_abs_pct:
+                        d["change_pct"] = _pct_pts(d["change_pct"])
+                        rows.append(d)
+            for r in aconn.execute(
                 """
-                SELECT s.symbol, s.name, s.price, s.change_pct, 1 AS is_holding
-                FROM portfolio_holdings h
-                JOIN stocks s ON UPPER(s.symbol) = UPPER(h.symbol)
-                WHERE h.shares > 0 AND s.change_pct IS NOT NULL AND ABS(s.change_pct) >= ?
-                ORDER BY ABS(s.change_pct) DESC
-                LIMIT 6
-                """,
-                (min_abs_pct,),
+                SELECT symbol, name, price, change_pct, 0 AS is_holding
+                FROM stocks
+                WHERE COALESCE(is_benchmark, 0) = 0 AND COALESCE(in_watchlist, 0) = 1
+                  AND change_pct IS NOT NULL
+                ORDER BY ABS(change_pct) DESC
+                LIMIT 16
+                """
             ).fetchall():
-                rows.append(dict(r))
-        for r in conn.execute(
-            """
-            SELECT symbol, name, price, change_pct, 0 AS is_holding
-            FROM stocks
-            WHERE COALESCE(is_benchmark, 0) = 0 AND COALESCE(in_watchlist, 0) = 1
-              AND change_pct IS NOT NULL AND ABS(change_pct) >= ?
-            ORDER BY ABS(change_pct) DESC
-            LIMIT 8
-            """,
-            (min_abs_pct,),
-        ).fetchall():
-            rows.append(dict(r))
+                d = dict(r)
+                if abs(_pct_pts(d["change_pct"])) >= min_abs_pct:
+                    d["change_pct"] = _pct_pts(d["change_pct"])
+                    rows.append(d)
 
         for d in rows:
             sym = str(d.get("symbol") or "").upper()
@@ -500,6 +631,56 @@ def _find_stock_mover(
     return None
 
 
+def _last_mood_drop_kinds(conn: sqlite3.Connection, mood: str, limit: int = 2) -> List[str]:
+    if not _safe_table_exists(conn, "metis_mood_drops"):
+        return []
+    try:
+        rows = conn.execute(
+            "SELECT kind FROM metis_mood_drops WHERE mood = ? ORDER BY id DESC LIMIT ?",
+            (mood, int(limit)),
+        ).fetchall()
+        return [str(r["kind"] or "") for r in rows]
+    except Exception:
+        return []
+
+
+def _build_lively_youtube_drop(yt: Dict[str, Any]) -> Dict[str, Any]:
+    ch = _clean_text(yt["channel"], 45)
+    ti = _clean_text(yt["title"], 90)
+    stance_bit = f" ({yt['stance']})" if yt.get("stance") else ""
+    return {
+        "kind": "youtube",
+        "headline": f"New from {ch}: {ti}",
+        "spoken_text": f"New upload just landed from {ch}{stance_bit}: {ti}.",
+        "dedup_key": yt["dedup_key"],
+        "action_hash": yt["action_hash"],
+        "debate_hash": "",
+        "chime_kind": "mood_lively",
+    }
+
+
+def _build_lively_mover_drop(mv: Dict[str, Any]) -> Dict[str, Any]:
+    sym = str(mv["symbol"]).upper()
+    chg = float(mv["change_pct"])
+    direction = "up" if chg >= 0 else "down"
+    label = "holding" if mv.get("is_holding") else "watchlist name"
+    headline = f"{sym} is {direction} {abs(chg):.1f}% (${float(mv['price']):.2f})"
+    debate_hash = (
+        f"#/metis?tab=debate&mode=stock&symbol={urllib.parse.quote(sym)}"
+        f"&name={urllib.parse.quote(str(mv.get('name') or sym))}"
+        f"&topic={urllib.parse.quote(headline)}"
+    )
+    return {
+        "kind": "stock_move",
+        "headline": headline,
+        "spoken_text": f"Heads up — {label} {sym} is moving {direction} {abs(chg):.1f} percent at {float(mv['price']):.2f}.",
+        "dedup_key": f"stk:{sym}",
+        "action_hash": f"#/stock/{sym}",
+        "debate_hash": debate_hash,
+        "chime_kind": "mood_lively",
+    }
+
+
 def _pick_lively_drop(
     conn: sqlite3.Connection,
     *,
@@ -507,50 +688,11 @@ def _pick_lively_drop(
     alpha_unlocked: bool,
     force: bool,
 ) -> Optional[Dict[str, Any]]:
-    # 1. Fresh YouTube drop
-    yt = _find_latest_youtube(conn, recent_keys=recent_keys, allow_seen=False)
-    if yt:
-        ch = _clean_text(yt["channel"], 45)
-        ti = _clean_text(yt["title"], 90)
-        stance_bit = f" ({yt['stance']})" if yt.get("stance") else ""
-        return {
-            "kind": "youtube",
-            "headline": f"New from {ch}: {ti}",
-            "spoken_text": f"New upload just landed from {ch}{stance_bit}: {ti}.",
-            "dedup_key": yt["dedup_key"],
-            "action_hash": yt["action_hash"],
-            "debate_hash": "",
-            "chime_kind": "mood_lively",
-        }
-
-    # 2. Active stock mover (>= 2.5%)
-    mv = _find_stock_mover(conn, min_abs_pct=2.5, alpha_unlocked=alpha_unlocked, recent_keys=recent_keys, allow_seen=False)
-    if mv:
-        sym = str(mv["symbol"]).upper()
-        chg = float(mv["change_pct"])
-        direction = "up" if chg >= 0 else "down"
-        label = "holding" if mv.get("is_holding") else "watchlist name"
-        headline = f"{sym} is {direction} {abs(chg):.1f}% (${float(mv['price']):.2f})"
-        debate_hash = (
-            f"#/metis?tab=debate&mode=stock&symbol={urllib.parse.quote(sym)}"
-            f"&name={urllib.parse.quote(str(mv.get('name') or sym))}"
-            f"&topic={urllib.parse.quote(headline)}"
-        )
-        return {
-            "kind": "stock_move",
-            "headline": headline,
-            "spoken_text": f"Heads up — {label} {sym} is moving {direction} {abs(chg):.1f} percent at {float(mv['price']):.2f}.",
-            "dedup_key": f"stk:{sym}",
-            "action_hash": f"#/stock/{sym}",
-            "debate_hash": debate_hash,
-            "chime_kind": "mood_lively",
-        }
-
-    # 3. Recent unread high-interest nudge (sports/sitroom)
+    # 1. Fresh high-signal unread nudges (Briefcase / Sports / Alpha) take top priority
     if _safe_table_exists(conn, "metis_nudges"):
-        allowed_cats = ("sports_live", "sitroom_watch", "sitroom_flashpoint")
+        allowed_cats = ("sitroom_odds_shock", "sitroom_watch", "sitroom_flashpoint", "sports_live")
         if alpha_unlocked:
-            allowed_cats = (*allowed_cats, "prebuy", "holding_video")
+            allowed_cats = (*allowed_cats, "prebuy", "news_pulse", "holding_guard", "holding_video", "bargain_radar")
         ph = ",".join("?" for _ in allowed_cats)
         try:
             rows = conn.execute(
@@ -558,7 +700,7 @@ def _pick_lively_drop(
                 SELECT id, category, title, body, action_hash
                 FROM metis_nudges
                 WHERE dismissed = 0 AND category IN ({ph})
-                ORDER BY id DESC LIMIT 6
+                ORDER BY id DESC LIMIT 10
                 """,
                 allowed_cats,
             ).fetchall()
@@ -578,6 +720,44 @@ def _pick_lively_drop(
                 }
         except Exception:
             pass
+
+    # 2. Rotate between active stock movers and YouTube uploads so YouTube never starves the tape
+    recent_kinds = _last_mood_drop_kinds(conn, "lively", limit=2)
+    last_was_youtube = bool(recent_kinds and recent_kinds[0] == "youtube")
+
+    if last_was_youtube:
+        mv = _find_stock_mover(
+            conn,
+            min_abs_pct=2.0,
+            alpha_unlocked=alpha_unlocked,
+            recent_keys=recent_keys,
+            allow_seen=False,
+        )
+        if mv:
+            return _build_lively_mover_drop(mv)
+        if (
+            not force
+            and len(recent_kinds) >= 2
+            and recent_kinds[0] == "youtube"
+            and recent_kinds[1] == "youtube"
+        ):
+            return None
+        yt = _find_latest_youtube(conn, recent_keys=recent_keys, allow_seen=False)
+        if yt:
+            return _build_lively_youtube_drop(yt)
+    else:
+        yt = _find_latest_youtube(conn, recent_keys=recent_keys, allow_seen=False)
+        if yt:
+            return _build_lively_youtube_drop(yt)
+        mv = _find_stock_mover(
+            conn,
+            min_abs_pct=2.5,
+            alpha_unlocked=alpha_unlocked,
+            recent_keys=recent_keys,
+            allow_seen=False,
+        )
+        if mv:
+            return _build_lively_mover_drop(mv)
 
     if not force:
         return None
@@ -640,7 +820,7 @@ def _pick_war_room_drop(
                 SELECT id, category, severity, title, action_hash
                 FROM metis_nudges
                 WHERE dismissed = 0 AND severity IN ('critical', 'high')
-                  AND category IN ('sitroom_watch', 'sitroom_flashpoint')
+                  AND category IN ('sitroom_watch', 'sitroom_flashpoint', 'sitroom_odds_shock')
                 ORDER BY id DESC LIMIT 5
                 """
             ).fetchall()
@@ -663,18 +843,24 @@ def _pick_war_room_drop(
             pass
 
     # 2. Pre-Buy target hit (only when Alpha unlocked)
-    if alpha_unlocked and _safe_table_exists(conn, "prebuy_items") and _safe_table_exists(conn, "stocks"):
+    if alpha_unlocked and not is_briefcase_standalone():
         try:
-            rows = conn.execute(
-                """
-                SELECT p.symbol, p.target_entry, s.price, s.name
-                FROM prebuy_items p
-                JOIN stocks s ON UPPER(s.symbol) = UPPER(p.symbol)
-                WHERE p.target_entry IS NOT NULL AND s.price IS NOT NULL AND s.price <= p.target_entry
-                ORDER BY (p.target_entry - s.price) DESC
-                LIMIT 5
-                """
-            ).fetchall()
+            from ..apps.stocks.db import alpha_conn_for
+
+            with alpha_conn_for(conn) as aconn:
+                if _safe_table_exists(aconn, "prebuy_items") and _safe_table_exists(aconn, "stocks"):
+                    rows = aconn.execute(
+                        """
+                        SELECT p.symbol, p.target_entry, s.price, s.name
+                        FROM prebuy_items p
+                        JOIN stocks s ON UPPER(s.symbol) = UPPER(p.symbol)
+                        WHERE p.target_entry IS NOT NULL AND s.price IS NOT NULL AND s.price <= p.target_entry
+                        ORDER BY (p.target_entry - s.price) DESC
+                        LIMIT 5
+                        """
+                    ).fetchall()
+                else:
+                    rows = []
             for r in rows:
                 sym = str(r["symbol"]).upper()
                 dk = f"wr_pb:{sym}"
@@ -738,30 +924,34 @@ def _pick_socratic_drop(
     target: Optional[Dict[str, Any]] = None
 
     # Gather stock candidates (holdings first if Alpha unlocked)
-    if not is_briefcase_standalone() and _safe_table_exists(conn, "stocks"):
+    if not is_briefcase_standalone():
         try:
+            from ..apps.stocks.db import alpha_conn_for
+
             stock_rows: List[Dict[str, Any]] = []
-            if alpha_unlocked and _safe_table_exists(conn, "portfolio_holdings"):
-                for r in conn.execute(
-                    """
-                    SELECT s.symbol, s.name, s.price, s.pe_fwd, s.change_pct, s.composite_score, 1 AS is_holding
-                    FROM portfolio_holdings h
-                    JOIN stocks s ON UPPER(s.symbol) = UPPER(h.symbol)
-                    WHERE h.shares > 0
-                    LIMIT 6
-                    """
-                ).fetchall():
-                    stock_rows.append(dict(r))
-            for r in conn.execute(
-                """
-                SELECT symbol, name, price, pe_fwd, change_pct, composite_score, 0 AS is_holding
-                FROM stocks
-                WHERE COALESCE(is_benchmark, 0) = 0 AND COALESCE(in_watchlist, 0) = 1
-                ORDER BY COALESCE(composite_score, 0) DESC
-                LIMIT 6
-                """
-            ).fetchall():
-                stock_rows.append(dict(r))
+            with alpha_conn_for(conn) as aconn:
+                if _safe_table_exists(aconn, "stocks"):
+                    if alpha_unlocked and _safe_table_exists(aconn, "portfolio_holdings"):
+                        for r in aconn.execute(
+                            """
+                            SELECT s.symbol, s.name, s.price, s.pe_fwd, s.change_pct, s.composite_score, 1 AS is_holding
+                            FROM portfolio_holdings h
+                            JOIN stocks s ON UPPER(s.symbol) = UPPER(h.symbol)
+                            WHERE h.shares > 0
+                            LIMIT 6
+                            """
+                        ).fetchall():
+                            stock_rows.append(dict(r))
+                    for r in aconn.execute(
+                        """
+                        SELECT symbol, name, price, pe_fwd, change_pct, composite_score, 0 AS is_holding
+                        FROM stocks
+                        WHERE COALESCE(is_benchmark, 0) = 0 AND COALESCE(in_watchlist, 0) = 1
+                        ORDER BY COALESCE(composite_score, 0) DESC
+                        LIMIT 6
+                        """
+                    ).fetchall():
+                        stock_rows.append(dict(r))
             for d in stock_rows:
                 sym = str(d.get("symbol") or "").upper()
                 if sym and f"soc_stk:{sym}" not in recent_keys:
@@ -1101,6 +1291,7 @@ def evaluate_mood_heartbeat(
         dedup_key=candidate["dedup_key"],
         action_hash=candidate.get("action_hash") or "",
         debate_hash=candidate.get("debate_hash") or "",
+        thumbnail_url=str(candidate.get("thumbnail_url") or ""),
         chime_kind=candidate.get("chime_kind") or "calm",
         speak_allowed=speak_allowed,
         now_utc=eff_now,

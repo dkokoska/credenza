@@ -364,15 +364,34 @@ def _collect_nightcap_context(
                 markets["day_pnl_pct"] = port.get("day_pnl_pct")
                 markets["day_pnl"] = port.get("day_pnl")
                 holdings = list(port.get("holdings") or [])
+
+                def _sh_chg_pts(raw: Any) -> Optional[float]:
+                    if raw is None:
+                        return None
+                    v = float(raw)
+                    return round(v * 100.0 if abs(v) <= 0.50 else v, 2)
+
                 movers = sorted(
-                    [h for h in holdings if h.get("day_change_pct") is not None],
-                    key=lambda h: abs(float(h.get("day_change_pct") or 0.0)),
+                    [h for h in holdings if (h.get("day_change_pct") is not None or h.get("day_pnl_pct") is not None or h.get("change_pct") is not None)],
+                    key=lambda h: abs(
+                        _sh_chg_pts(
+                            h.get("day_change_pct")
+                            if h.get("day_change_pct") is not None
+                            else (h.get("day_pnl_pct") if h.get("day_pnl_pct") is not None else h.get("change_pct"))
+                        )
+                        or 0.0
+                    ),
                     reverse=True,
                 )[:4]
                 markets["movers"] = [
                     {
                         "symbol": str(h.get("symbol") or "").upper(),
-                        "change_pct": round(float(h.get("day_change_pct") or 0.0), 2),
+                        "change_pct": _sh_chg_pts(
+                            h.get("day_change_pct")
+                            if h.get("day_change_pct") is not None
+                            else (h.get("day_pnl_pct") if h.get("day_pnl_pct") is not None else h.get("change_pct"))
+                        )
+                        or 0.0,
                         "price": h.get("price"),
                         "is_holding": True,
                     }
@@ -380,23 +399,32 @@ def _collect_nightcap_context(
                 ]
             except Exception:
                 pass
-        if not markets["movers"] and _table_exists(conn, "stocks"):
+        if not markets["movers"]:
             try:
-                rows = conn.execute(
-                    """
-                    SELECT symbol, name, price, change_pct
-                    FROM stocks
-                    WHERE COALESCE(is_benchmark, 0) = 0 AND COALESCE(in_watchlist, 0) = 1
-                      AND change_pct IS NOT NULL
-                    ORDER BY ABS(change_pct) DESC
-                    LIMIT 4
-                    """
-                ).fetchall()
+                from ..apps.stocks.db import alpha_conn_for
+
+                with alpha_conn_for(conn) as aconn:
+                    if _table_exists(aconn, "stocks"):
+                        rows = aconn.execute(
+                            """
+                            SELECT symbol, name, price, change_pct
+                            FROM stocks
+                            WHERE COALESCE(is_benchmark, 0) = 0 AND COALESCE(in_watchlist, 0) = 1
+                              AND change_pct IS NOT NULL
+                            ORDER BY ABS(change_pct) DESC
+                            LIMIT 4
+                            """
+                        ).fetchall()
+                    else:
+                        rows = []
                 markets["movers"] = [
                     {
                         "symbol": str(r["symbol"]).upper(),
                         "name": str(r["name"] or ""),
-                        "change_pct": round(float(r["change_pct"]), 2),
+                        "change_pct": round(
+                            (float(r["change_pct"]) * 100.0 if abs(float(r["change_pct"])) <= 0.50 else float(r["change_pct"])),
+                            2,
+                        ),
                         "price": r["price"],
                         "is_holding": False,
                     }
@@ -486,33 +514,42 @@ def _collect_roundtable_context(
     foil = _resolve_foil(foil_id)
 
     movers: List[Dict[str, Any]] = []
-    if not is_briefcase_standalone() and _table_exists(conn, "stocks"):
+    if not is_briefcase_standalone():
         try:
-            if alpha_unlocked and _table_exists(conn, "portfolio_holdings"):
-                for r in conn.execute(
-                    """
-                    SELECT s.symbol, s.name, s.price, s.change_pct, 1 AS is_holding
-                    FROM portfolio_holdings h
-                    JOIN stocks s ON UPPER(s.symbol) = UPPER(h.symbol)
-                    WHERE h.shares > 0 AND s.change_pct IS NOT NULL
-                    ORDER BY ABS(s.change_pct) DESC
-                    LIMIT 4
-                    """
-                ).fetchall():
-                    movers.append(dict(r))
-            for r in conn.execute(
-                """
-                SELECT symbol, name, price, change_pct, 0 AS is_holding
-                FROM stocks
-                WHERE COALESCE(is_benchmark, 0) = 0 AND COALESCE(in_watchlist, 0) = 1
-                  AND change_pct IS NOT NULL
-                ORDER BY ABS(change_pct) DESC
-                LIMIT 5
-                """
-            ).fetchall():
-                d = dict(r)
-                if not any(m["symbol"] == d["symbol"] for m in movers):
-                    movers.append(d)
+            from ..apps.stocks.db import alpha_conn_for
+
+            with alpha_conn_for(conn) as aconn:
+                if _table_exists(aconn, "stocks"):
+                    if alpha_unlocked and _table_exists(aconn, "portfolio_holdings"):
+                        for r in aconn.execute(
+                            """
+                            SELECT s.symbol, s.name, s.price, s.change_pct, 1 AS is_holding
+                            FROM portfolio_holdings h
+                            JOIN stocks s ON UPPER(s.symbol) = UPPER(h.symbol)
+                            WHERE h.shares > 0 AND s.change_pct IS NOT NULL
+                            ORDER BY ABS(s.change_pct) DESC
+                            LIMIT 4
+                            """
+                        ).fetchall():
+                            d = dict(r)
+                            cv = float(d["change_pct"])
+                            d["change_pct"] = round(cv * 100.0 if abs(cv) <= 0.50 else cv, 2)
+                            movers.append(d)
+                    for r in aconn.execute(
+                        """
+                        SELECT symbol, name, price, change_pct, 0 AS is_holding
+                        FROM stocks
+                        WHERE COALESCE(is_benchmark, 0) = 0 AND COALESCE(in_watchlist, 0) = 1
+                          AND change_pct IS NOT NULL
+                        ORDER BY ABS(change_pct) DESC
+                        LIMIT 5
+                        """
+                    ).fetchall():
+                        d = dict(r)
+                        if not any(m["symbol"] == d["symbol"] for m in movers):
+                            cv = float(d["change_pct"])
+                            d["change_pct"] = round(cv * 100.0 if abs(cv) <= 0.50 else cv, 2)
+                            movers.append(d)
         except Exception:
             pass
     movers = movers[:5]
@@ -544,23 +581,27 @@ def _collect_roundtable_context(
             pass
 
     videos: List[Dict[str, str]] = []
-    if not is_briefcase_standalone() and _table_exists(conn, "youtube_analyses"):
+    if not is_briefcase_standalone():
         try:
-            for r in conn.execute(
-                """
-                SELECT title, channel_name, stance
-                FROM youtube_analyses
-                ORDER BY analyzed_at DESC
-                LIMIT 4
-                """
-            ).fetchall():
-                videos.append(
-                    {
-                        "title": str(r["title"] or "")[:100],
-                        "channel": str(r["channel_name"] or "YouTube")[:50],
-                        "stance": str(r["stance"] or "")[:32],
-                    }
-                )
+            from ..apps.stocks.db import alpha_conn_for
+
+            with alpha_conn_for(conn) as aconn:
+                if _table_exists(aconn, "youtube_analyses"):
+                    for r in aconn.execute(
+                        """
+                        SELECT title, channel_name, stance
+                        FROM youtube_analyses
+                        ORDER BY analyzed_at DESC
+                        LIMIT 4
+                        """
+                    ).fetchall():
+                        videos.append(
+                            {
+                                "title": str(r["title"] or "")[:100],
+                                "channel": str(r["channel_name"] or "YouTube")[:50],
+                                "stance": str(r["stance"] or "")[:32],
+                            }
+                        )
         except Exception:
             pass
     if not is_alpha_standalone() and _table_exists(conn, "sitroom_video_cache"):
@@ -1336,7 +1377,7 @@ def deliver_show_to_telegram(
         str(edition.get("headline") or ""),
         edition.get("chapters") or [],
     )
-    res_txt = send_telegram_push(conn, safe_html, silent=silent, parse_mode="HTML")
+    res_txt = send_telegram_push(conn, safe_html, silent=silent, parse_mode="HTML", preformatted_html=True)
     text_sent = bool(res_txt.get("ok"))
 
     ogg_p = _full_ogg_path(sid, ed_date)
@@ -1357,6 +1398,7 @@ def deliver_show_to_telegram(
                 duration_sec=int(round(float(edition.get("audio_duration_sec") or 0))),
                 silent=True,
                 filename=f"metis-{sid}-{ed_date}.ogg",
+                preformatted_html=True,
             )
             voice_sent = bool(res_v.get("ok"))
         except Exception as exc:

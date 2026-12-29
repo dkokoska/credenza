@@ -151,6 +151,19 @@ export function useMetisMoodEngine({
     }
   }, [mood]);
 
+  // Listen for ritual-driven soundscape changes (e.g., "Switch to Calm with rain")
+  useEffect(() => {
+    const onSetSoundscape = (ev: Event) => {
+      const detail = (ev as CustomEvent<{ mode?: string }>).detail;
+      const mode = String(detail?.mode || "").toLowerCase();
+      if (mode === "off" || mode === "rain" || mode === "hearth" || mode === "hum") {
+        setSoundscapeMode(mode);
+      }
+    };
+    window.addEventListener("metis:set-soundscape", onSetSoundscape);
+    return () => window.removeEventListener("metis:set-soundscape", onSetSoundscape);
+  }, [setSoundscapeMode]);
+
   const speakDrop = useCallback(async (drop: MetisMoodDrop, opts?: { forceSpeak?: boolean }) => {
     const ctrl = controllerRef.current;
     if (!opts?.forceSpeak) {

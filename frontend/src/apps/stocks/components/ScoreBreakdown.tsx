@@ -10,6 +10,7 @@ import {
 } from "recharts";
 import type { StockSummary } from "../types";
 import { scoreTextColor } from "../utils/format";
+import { InfoTooltip } from "./InfoTooltip";
 
 interface Props {
   stock: StockSummary;
@@ -34,13 +35,20 @@ export const ScoreBreakdown: React.FC<Props> = ({ stock }) => {
     <div className="bg-slate-900/70 border border-slate-800 rounded-xl p-4 space-y-4">
       <div className="flex items-center justify-between">
         <div>
-          <h3 className="text-sm font-semibold text-slate-100">Quantitative Score Breakdown</h3>
+          <h3 className="text-sm font-semibold text-slate-100">
+            <InfoTooltip term="four_pillars" showIcon>
+              Quantitative Score Breakdown
+            </InfoTooltip>
+          </h3>
           <p className="text-xs text-slate-400">
             4-pillar Balanced GARP + Technical Entry scoring model
           </p>
         </div>
         <div className={`text-2xl font-bold tabular-nums ${scoreTextColor(stock.composite_score)}`}>
-          {stock.composite_score?.toFixed(1) ?? "—"} <span className="text-xs text-slate-500">/ 100</span>
+          <InfoTooltip term="composite_score" className="border-b-0">
+            {stock.composite_score?.toFixed(1) ?? "—"}
+          </InfoTooltip>{" "}
+          <span className="text-xs text-slate-500">/ 100</span>
         </div>
       </div>
 

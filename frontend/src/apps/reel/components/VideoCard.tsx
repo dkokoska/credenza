@@ -1,6 +1,7 @@
 import React, { useState } from "react";
 import { Check, CheckCircle2, FileText, ListPlus, Play, Sparkles, Tv, Youtube } from "lucide-react";
 import { formatDuration, formatRelativeDate, formatViews, type ReelVideoItem } from "../types";
+import { SendToAppMenu, type ReelSendResult } from "./SendToAppMenu";
 
 interface Props {
   video: ReelVideoItem;
@@ -11,6 +12,8 @@ interface Props {
   onToggleWatched?: (video: ReelVideoItem) => void;
   onSendToTv?: (video: ReelVideoItem) => void;
   onOpenChannel?: (channelId: string, channelTitle: string) => void;
+  onSentToApp?: (result: ReelSendResult) => void;
+  onSendToAppError?: (err: string) => void;
 }
 
 export const VideoCard: React.FC<Props> = ({
@@ -22,6 +25,8 @@ export const VideoCard: React.FC<Props> = ({
   onToggleWatched,
   onSendToTv,
   onOpenChannel,
+  onSentToApp,
+  onSendToAppError,
 }) => {
   const [imgFailed, setImgFailed] = useState(false);
 
@@ -35,7 +40,7 @@ export const VideoCard: React.FC<Props> = ({
 
   return (
     <div
-      className={`group rounded-xl bg-slate-900/80 border transition overflow-hidden flex flex-col ${
+      className={`group rounded-xl bg-slate-900/80 border transition flex flex-col ${
         video.watched
           ? "border-slate-800/60 opacity-75 hover:opacity-100"
           : "border-slate-800 hover:border-rose-500/45"
@@ -45,7 +50,7 @@ export const VideoCard: React.FC<Props> = ({
       <button
         type="button"
         onClick={() => onPlay(video)}
-        className="relative aspect-video w-full bg-slate-950 overflow-hidden text-left"
+        className="relative aspect-video w-full bg-slate-950 rounded-t-xl overflow-hidden text-left"
       >
         {!imgFailed && video.thumbnail_url ? (
           <img
@@ -68,12 +73,28 @@ export const VideoCard: React.FC<Props> = ({
         </div>
 
         {/* Badges */}
-        <div className="absolute top-1.5 left-1.5 flex items-center gap-1">
+        <div className="absolute top-1.5 left-1.5 flex items-center gap-1 flex-wrap pr-2">
           {video.folder_name && (
-            <span className="px-1.5 py-0.5 rounded bg-slate-950/85 border border-slate-700/80 text-[9px] font-semibold text-slate-200 backdrop-blur-sm">
-              {video.folder_name}
+            <span
+              className={`px-1.5 py-0.5 rounded border text-[9px] font-semibold backdrop-blur-sm ${
+                video.folder_name === "Credenza"
+                  ? "bg-cyan-950/85 border-cyan-500/45 text-cyan-200"
+                  : "bg-slate-950/85 border-slate-700/80 text-slate-200"
+              }`}
+            >
+              {video.folder_name === "Credenza" && video.credenza_apps?.length
+                ? `Credenza · ${video.credenza_apps.join(" · ")}`
+                : video.folder_name}
             </span>
           )}
+          {video.folder_name &&
+            video.folder_name !== "Credenza" &&
+            video.credenza_apps &&
+            video.credenza_apps.length > 0 && (
+              <span className="px-1.5 py-0.5 rounded bg-cyan-950/85 border border-cyan-500/45 text-[9px] font-semibold text-cyan-200 backdrop-blur-sm">
+                {video.credenza_apps.join(" · ")}
+              </span>
+            )}
           {video.has_brief && (
             <span
               className="px-1.5 py-0.5 rounded bg-rose-500/85 text-slate-950 text-[9px] font-bold inline-flex items-center gap-0.5"
@@ -208,6 +229,24 @@ export const VideoCard: React.FC<Props> = ({
               >
                 <CheckCircle2 className="w-3.5 h-3.5" />
               </button>
+            )}
+            {onSentToApp && (
+              <SendToAppMenu
+                variant="icon"
+                align="right"
+                video={{
+                  videoId: video.video_id,
+                  title: video.title,
+                  channelId: video.channel_id,
+                  channelTitle: video.channel_title,
+                  thumbnailUrl: video.thumbnail_url,
+                  publishedAt: video.published_at,
+                  folderName: video.folder_name,
+                  credenzaApps: video.credenza_apps,
+                }}
+                onSent={onSentToApp}
+                onError={onSendToAppError}
+              />
             )}
             {onSendToTv && hasActiveTv && (
               <button

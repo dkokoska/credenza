@@ -133,7 +133,7 @@ def search_suite(
                         "title": sym,
                         "subtitle": str(r["name"] or r["sector"] or ""),
                         "badge": badge,
-                        "hash": f"#/detail/{sym}",
+                        "hash": f"#/stock/{sym}",
                         "meta": meta,
                     }
                 )
@@ -296,7 +296,7 @@ def search_suite(
                         "title": str(r["name"] or ""),
                         "subtitle": str(r["world_name"] or "Interactive Atlas"),
                         "badge": "Atlas",
-                        "hash": "#/sidequest/atlas",
+                        "hash": f"#/sidequest/game?game={gid}" if gid else "#/sidequest/map",
                         "meta": {"game_id": gid},
                     }
                 )

@@ -22,6 +22,7 @@ import {
   YAxis,
 } from "recharts";
 import { api } from "../api";
+import { InfoTooltip } from "../components/InfoTooltip";
 import { PreBuyPillButton } from "../components/PreBuyPillButton";
 import {
   SentimentGauge,
@@ -687,7 +688,11 @@ export const SentimentPage: React.FC<Props> = ({
             <div className="xl:col-span-5 bg-[#0d1424] border border-slate-800 rounded-xl p-4 flex flex-col justify-between space-y-3">
               <div className="flex flex-wrap items-start justify-between gap-2">
                 <div>
-                  <h3 className="text-sm font-bold text-slate-100">US Treasury Yield Curve</h3>
+                  <h3 className="text-sm font-bold text-slate-100">
+                    <InfoTooltip term="yield_curve_10y3m" showIcon>
+                      US Treasury Yield Curve
+                    </InfoTooltip>
+                  </h3>
                   <p className="text-[11px] text-slate-400">Live 3M → 5Y → 10Y → 30Y sovereign curve</p>
                 </div>
                 <div className="flex flex-wrap items-center gap-1.5 text-[10px] font-semibold tabular-nums">
@@ -1159,7 +1164,11 @@ export const SentimentPage: React.FC<Props> = ({
           <div className="xl:col-span-5 bg-[#0d1424] border border-slate-800 rounded-xl p-4 space-y-3">
             <div className="flex items-center justify-between gap-2">
               <h2 className="text-sm font-bold text-slate-100">7-Factor Index Internals</h2>
-              <span className="text-[11px] text-slate-500">Fear 0 → 100 Greed</span>
+              <span className="text-[11px] text-slate-500">
+                <InfoTooltip term="fear_greed_index" showIcon>
+                  Fear 0 → 100 Greed
+                </InfoTooltip>
+              </span>
             </div>
 
             <div className="divide-y divide-slate-800/70">

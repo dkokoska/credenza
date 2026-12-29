@@ -476,6 +476,7 @@ def summarize_sec_filing(
         '- "guidance_updates": array of 1-3 concise bullet strings on raised/lowered/maintained outlook or capex plans (or empty array if none stated)\n'
         '- "segment_highlights": array of 2-3 bullet strings on business unit / product / geographic trends\n'
         '- "risk_flags": array of 1-3 bullet strings on key risks, headwinds, legal/regulatory, or balance-sheet flags\n'
+        '- "valuation_signals": object with {"margin_durability": "expanding_structural|stable|cyclical_peak|compressing", "moat_trend": "widening|stable|eroding", "growth_confidence": "accelerating|confirmed|decelerating", "segment_mix_shift": "positive|neutral|negative", "rationale": "1 concise sentence"}\n'
     )
 
     if local_only:
@@ -500,6 +501,7 @@ def summarize_sec_filing(
         "guidance_updates": _str_list(parsed.get("guidance_updates"), 4),
         "segment_highlights": _str_list(parsed.get("segment_highlights"), 4),
         "risk_flags": _str_list(parsed.get("risk_flags"), 4),
+        "valuation_signals": parsed.get("valuation_signals") if isinstance(parsed.get("valuation_signals"), dict) else None,
         "model_used": actual_model,
         "generated_at": now_iso,
     }
@@ -773,6 +775,7 @@ def analyze_earnings_call(
         '- "key_quotes": array of 1-3 direct short verbatim executive quotes reflecting strategy or demand\n'
         '- "bullish_signals": array of 2-3 bullet strings supporting the bull thesis\n'
         '- "red_flags": array of 1-3 bullet strings highlighting risks, evasiveness, or headwinds\n'
+        '- "valuation_signals": object with {"margin_durability": "expanding_structural|stable|cyclical_peak|compressing", "moat_trend": "widening|stable|eroding", "growth_confidence": "accelerating|confirmed|decelerating", "segment_mix_shift": "positive|neutral|negative", "rationale": "1 concise sentence"}\n'
     )
 
     parsed = call_gemini_json(api_key, prompt, temperature=0.2)
@@ -794,6 +797,7 @@ def analyze_earnings_call(
         "key_quotes": _str_list(parsed.get("key_quotes"), 3),
         "bullish_signals": _str_list(parsed.get("bullish_signals"), 4),
         "red_flags": _str_list(parsed.get("red_flags"), 4),
+        "valuation_signals": parsed.get("valuation_signals") if isinstance(parsed.get("valuation_signals"), dict) else None,
         "model_used": get_last_llm_model_used() or DEFAULT_GEMINI_MODEL,
         "generated_at": now_iso,
     }

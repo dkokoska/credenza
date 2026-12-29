@@ -173,10 +173,12 @@ def _tg_call(
         else:
             resp = requests.get(url, params=params or {}, timeout=timeout)
     except requests.RequestException as exc:
-        raise ValueError(f"Telegram network error: {exc}") from exc
+        safe_err = str(exc).replace(clean_tok, "[REDACTED]")
+        raise ValueError(f"Telegram network error: {safe_err}") from None
 
     if resp.status_code != 200:
-        raise ValueError(f"Telegram API HTTP {resp.status_code}: {resp.text[:220]}")
+        safe_body = resp.text[:220].replace(clean_tok, "[REDACTED]")
+        raise ValueError(f"Telegram API HTTP {resp.status_code}: {safe_body}")
     try:
         data = resp.json()
     except Exception as exc:
@@ -319,6 +321,7 @@ def send_telegram_push(
     pending_action_id: Optional[int] = None,
     task_id: Optional[int] = None,
     parse_mode: Optional[str] = "HTML",
+    preformatted_html: bool = False,
 ) -> Dict[str, Any]:
     """Push a text message (with optional inline Approve/Reject buttons) to the paired Telegram chat."""
     cfg = get_metis_config(conn)
@@ -340,7 +343,7 @@ def send_telegram_push(
     for idx, chunk in enumerate(chunks):
         body: Dict[str, Any] = {
             "chat_id": chat_id,
-            "text": _markdown_to_telegram_html(chunk) if use_html else chunk,
+            "text": (chunk if preformatted_html else _markdown_to_telegram_html(chunk)) if use_html else chunk,
             "disable_notification": bool(silent),
         }
         if use_html:
@@ -386,6 +389,7 @@ def send_telegram_voice(
     duration_sec: int = 0,
     silent: bool = False,
     filename: str = "the-nooner.ogg",
+    preformatted_html: bool = False,
 ) -> Dict[str, Any]:
     """Send a playable OGG/Opus voice note to the paired Telegram chat."""
     cfg = get_metis_config(conn)
@@ -405,7 +409,8 @@ def send_telegram_voice(
     }
     clean_caption = (caption or "").strip()
     if clean_caption:
-        data["caption"] = _markdown_to_telegram_html(clean_caption[:1000])[:1000]
+        cap_text = clean_caption[:1000] if preformatted_html else _markdown_to_telegram_html(clean_caption[:1000])[:1000]
+        data["caption"] = cap_text
         data["parse_mode"] = "HTML"
     if duration_sec and int(duration_sec) > 0:
         data["duration"] = str(int(duration_sec))

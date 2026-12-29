@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useState } from "react";
 import { Layers, RefreshCw } from "lucide-react";
 import { api } from "../api";
 import type { PortfolioBrinsonResponse } from "../types";
+import { InfoTooltip } from "./InfoTooltip";
 
 type PeriodKey = "3M" | "6M" | "1Y";
 
@@ -44,7 +45,9 @@ export const PortfolioBrinsonPanel: React.FC = () => {
         <div>
           <h3 className="text-sm font-bold text-slate-100 flex items-center gap-1.5">
             <Layers className="w-4 h-4 text-cyan-400" />
-            Brinson Performance Attribution
+            <InfoTooltip term="brinson_attribution" showIcon>
+              Brinson Performance Attribution
+            </InfoTooltip>
           </h3>
           <p className="text-[11px] text-slate-400">
             Splits active return vs. S&amp;P 500 Sector ETFs into Allocation (sector bets) vs. Selection (stock picking)
@@ -94,28 +97,44 @@ export const PortfolioBrinsonPanel: React.FC = () => {
               <div className="text-[10px] text-slate-400">vs {fmtSigned(data.benchmark_return_pct)} BM</div>
             </div>
             <div className="rounded-lg bg-slate-950/75 border border-slate-800 p-3">
-              <div className="text-[10px] uppercase text-slate-500">Active Return</div>
+              <div className="text-[10px] uppercase text-slate-500">
+                <InfoTooltip term="brinson_active_return" showIcon>
+                  Active Return
+                </InfoTooltip>
+              </div>
               <div className={`text-base font-bold mt-0.5 ${colorCls(data.active_return_pct)}`}>
                 {fmtSigned(data.active_return_pct)}
               </div>
               <div className="text-[10px] text-slate-400">Total edge</div>
             </div>
             <div className="rounded-lg bg-slate-950/75 border border-slate-800 p-3">
-              <div className="text-[10px] uppercase text-slate-500">Allocation</div>
+              <div className="text-[10px] uppercase text-slate-500">
+                <InfoTooltip term="brinson_allocation" showIcon>
+                  Allocation
+                </InfoTooltip>
+              </div>
               <div className={`text-base font-bold mt-0.5 ${colorCls(data.total_allocation_pct)}`}>
                 {fmtSigned(data.total_allocation_pct)}
               </div>
               <div className="text-[10px] text-slate-400">Sector weights</div>
             </div>
             <div className="rounded-lg bg-slate-950/75 border border-slate-800 p-3">
-              <div className="text-[10px] uppercase text-slate-500">Selection</div>
+              <div className="text-[10px] uppercase text-slate-500">
+                <InfoTooltip term="brinson_selection" showIcon>
+                  Selection
+                </InfoTooltip>
+              </div>
               <div className={`text-base font-bold mt-0.5 ${colorCls(data.total_selection_pct)}`}>
                 {fmtSigned(data.total_selection_pct)}
               </div>
               <div className="text-[10px] text-slate-400">Stock picking</div>
             </div>
             <div className="rounded-lg bg-slate-950/75 border border-slate-800 p-3">
-              <div className="text-[10px] uppercase text-slate-500">Interaction</div>
+              <div className="text-[10px] uppercase text-slate-500">
+                <InfoTooltip term="brinson_interaction" showIcon>
+                  Interaction
+                </InfoTooltip>
+              </div>
               <div className={`text-base font-bold mt-0.5 ${colorCls(data.total_interaction_pct)}`}>
                 {fmtSigned(data.total_interaction_pct)}
               </div>

@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from "react";
-import { Droplets, Pause, RotateCcw, Timer as TimerIcon, X } from "lucide-react";
+import { Droplets, Pause, RotateCcw, SlidersHorizontal, Timer as TimerIcon, X } from "lucide-react";
 
 const METIS_GLASS_OPACITY_KEY = "credenza_metis_glass_opacity";
 const METIS_GLASS_LAST_FROSTED_KEY = "credenza_metis_glass_last_frosted";
@@ -41,6 +41,7 @@ function loadLastFrostedOpacity(): number {
 }
 import { metisApi } from "../metis/api";
 import { useMetisController } from "../metis/useMetisController";
+import { MetisMobileStatusSheet } from "./MetisMobileStatusSheet";
 import { MetisQuickBar } from "./MetisQuickBar";
 import { type MetisTab, MetisWorkspacePanel } from "./MetisWorkspacePanel";
 
@@ -68,6 +69,7 @@ export const MetisGlobalWidget: React.FC<Props> = ({
 }) => {
   const [open, setOpen] = useState(false);
   const [quickBarOpen, setQuickBarOpen] = useState(false);
+  const [statusSheetOpen, setStatusSheetOpen] = useState(false);
   const [requestedTab, setRequestedTab] = useState<{ tab: MetisTab; seq: number } | null>(null);
   const [, setTickNow] = useState(() => Date.now());
   const [glassOpacity, setGlassOpacity] = useState<number>(() => loadGlassOpacity());
@@ -112,6 +114,7 @@ export const MetisGlobalWidget: React.FC<Props> = ({
 
   const controller = useMetisController({
     surface: "main",
+    audioSurface: "widget",
     activeContext: { active_app: activeAppId, active_tab: activeTab, hash },
     onNavigateMain: onNavigateHash,
   });
@@ -136,6 +139,9 @@ export const MetisGlobalWidget: React.FC<Props> = ({
       setOpen(false);
       setQuickBarOpen(true);
     };
+    const onOpenStatusSheet = () => {
+      setStatusSheetOpen(true);
+    };
     const onKeyDown = (e: KeyboardEvent) => {
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k" && e.shiftKey && !e.altKey) {
         e.preventDefault();
@@ -154,12 +160,14 @@ export const MetisGlobalWidget: React.FC<Props> = ({
     window.addEventListener("metis:toggle-drawer", onToggle);
     window.addEventListener("metis:open-drawer", onOpenDrawer);
     window.addEventListener("metis:open-quickbar", onOpenQuickBar);
+    window.addEventListener("credenza:open-metis-status", onOpenStatusSheet);
     window.addEventListener("credenza:ask-metis", onAskMetis);
     window.addEventListener("keydown", onKeyDown);
     return () => {
       window.removeEventListener("metis:toggle-drawer", onToggle);
       window.removeEventListener("metis:open-drawer", onOpenDrawer);
       window.removeEventListener("metis:open-quickbar", onOpenQuickBar);
+      window.removeEventListener("credenza:open-metis-status", onOpenStatusSheet);
       window.removeEventListener("credenza:ask-metis", onAskMetis);
       window.removeEventListener("keydown", onKeyDown);
     };
@@ -292,17 +300,27 @@ export const MetisGlobalWidget: React.FC<Props> = ({
         <div
           style={glassStyle}
           data-metis-glass={isFrosted ? "on" : "off"}
-          className="metis-glass-surface fixed inset-2 md:inset-y-3 md:left-auto md:right-3 z-50 md:w-[min(94vw,520px)] rounded-2xl border border-white/15 flex flex-col p-3.5 sm:p-4 transition-[background-color,backdrop-filter] duration-200"
+          className="metis-glass-surface fixed inset-1.5 sm:inset-2 md:inset-y-3 md:left-auto md:right-3 max-h-[calc(100dvh-0.75rem)] md:max-h-none z-50 md:w-[min(94vw,520px)] rounded-2xl border border-white/15 flex flex-col p-3 sm:p-4 pb-[max(0.75rem,env(safe-area-inset-bottom))] transition-[background-color,backdrop-filter] duration-200"
         >
           <div className="flex items-center justify-between gap-2 pb-2 mb-1 border-b border-slate-800/80 shrink-0">
             <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-400 truncate">
               {isStandaloneAlpha
-                ? "Alpha AI Mentor · Ctrl+Shift+K Quick-Bar"
+                ? "Alpha AI Mentor"
                 : isStandaloneBriefcase
-                ? "Briefcase AI Assistant · Ctrl+Shift+K Quick-Bar"
-                : "Credenza Suite Mentor · Ctrl+Shift+K Quick-Bar"}
+                ? "Briefcase AI Assistant"
+                : "Credenza Mentor"}
+              <span className="hidden sm:inline"> · Ctrl+Shift+K Quick-Bar</span>
             </span>
             <div className="flex items-center gap-1.5 shrink-0">
+              <button
+                type="button"
+                onClick={() => setStatusSheetOpen(true)}
+                title="Open Metis Status, Mood & Sleep controls"
+                className="inline-flex items-center gap-1 px-2 py-1 rounded-lg border border-amber-500/40 bg-amber-500/15 hover:bg-amber-500/25 text-amber-200 text-[10.5px] font-bold transition touch-manipulation"
+              >
+                <SlidersHorizontal className="w-3 h-3" />
+                <span>Status</span>
+              </button>
               <div
                 className="inline-flex items-center gap-1.5 px-1.5 py-0.5 rounded-lg border border-slate-700/70 bg-slate-900/60"
                 title={isFrosted ? `Frosted glass (${glassOpacity}%) — click icon for Solid` : "Solid surface — click icon for Frosted Glass"}
@@ -353,6 +371,12 @@ export const MetisGlobalWidget: React.FC<Props> = ({
           </div>
         </div>
       )}
+      {/* Mobile-Friendly Metis Status / Mood / Sleep Bottom Sheet */}
+      <MetisMobileStatusSheet
+        open={statusSheetOpen}
+        onClose={() => setStatusSheetOpen(false)}
+        onNavigateHash={onNavigateHash}
+      />
     </>
   );
 };

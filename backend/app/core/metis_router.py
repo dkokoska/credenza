@@ -14,7 +14,9 @@ from pydantic import BaseModel, Field
 from .agent_runtime import delete_core_agent_thread, get_core_agent_thread, list_core_agent_threads
 from .alpha_lock import (
     ALPHA_LOCKED_ACTION_TYPES,
+    ALPHA_LOCKED_MEMORY_CATEGORIES,
     ALPHA_LOCKED_NUDGE_CATEGORIES,
+    is_alpha_unlocked_for_cookie,
     is_alpha_unlocked_in_context,
     reset_alpha_unlocked_context,
     set_alpha_unlocked_context,
@@ -41,6 +43,7 @@ from .metis_db import (
     get_metis_config,
     get_ui_commands_since,
     is_in_quiet_hours,
+    is_manual_sleep_active,
     link_nudge_thread,
     list_memories,
     list_nudges,
@@ -49,6 +52,7 @@ from .metis_db import (
     mark_nudges_read,
     mask_metis_config,
     public_game_view,
+    set_metis_manual_sleep,
     push_ui_command,
     save_metis_config,
     update_memory,
@@ -108,6 +112,11 @@ from .metis_telegram import (
 from .scheduler import notify_scheduler_wakeup
 
 router = APIRouter(prefix="/api/metis", tags=["metis"])
+
+
+class MetisSleepRequest(BaseModel):
+    sleeping: bool = True
+    until_hour_et: int = 7
 
 
 class MetisConfigUpdate(BaseModel):
@@ -428,6 +437,10 @@ def get_metis_state(after_cmd_seq: int = Query(default=0, ge=0)):
         memories = list_memories(conn, status="active", limit=60)
         pending_memories = list_pending_memories(conn, limit=30)
         due_decisions = list_due_decision_memories(conn, limit=10)
+        if not is_alpha_unlocked_in_context():
+            memories = [m for m in memories if m.get("category") not in ALPHA_LOCKED_MEMORY_CATEGORIES]
+            pending_memories = [m for m in pending_memories if m.get("category") not in ALPHA_LOCKED_MEMORY_CATEGORIES]
+            due_decisions = [d for d in due_decisions if d.get("category") not in ALPHA_LOCKED_MEMORY_CATEGORIES]
         tasks = list_tasks(conn, status="all", limit=80)
         phrases = list_phrases(conn)
         active_game = public_game_view(get_active_game_session(conn))
@@ -437,6 +450,8 @@ def get_metis_state(after_cmd_seq: int = Query(default=0, ge=0)):
             "ambient_mood": mood_state["mood"],
             "latest_mood_drop": mood_state["latest"],
             "in_quiet_hours": is_in_quiet_hours(cfg),
+            "manual_sleeping": is_manual_sleep_active(cfg),
+            "sleep_until": str(cfg.get("sleep_until") or ""),
             "timer": timer,
             "desk_pad": get_desk_pad(conn),
             "pending_actions": pending,
@@ -456,6 +471,19 @@ def get_metis_state(after_cmd_seq: int = Query(default=0, ge=0)):
             "cmd_seq": latest_seq,
             "commands": commands,
         }
+    finally:
+        conn.close()
+
+
+@router.post("/sleep")
+def toggle_metis_sleep(payload: MetisSleepRequest):
+    conn = get_connection()
+    try:
+        return set_metis_manual_sleep(
+            conn,
+            sleeping=bool(payload.sleeping),
+            until_hour_et=max(0, min(23, int(payload.until_hour_et))),
+        )
     finally:
         conn.close()
 
@@ -774,7 +802,10 @@ def metis_orpheus_probe(payload: MetisOrpheusProbeRequest):
         url = (payload.url if payload.url is not None else str(cfg.get("orpheus_url") or DEFAULT_ORPHEUS_URL)).strip()
     finally:
         conn.close()
-    return probe_orpheus_endpoint(url)
+    try:
+        return probe_orpheus_endpoint(url)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
 
 
 @router.post("/tts")
@@ -853,10 +884,17 @@ def metis_avatar_vrm_delete():
 def metis_list_memories(category: Optional[str] = Query(default=None), query: Optional[str] = Query(default=None)):
     conn = get_connection()
     try:
+        memories = list_memories(conn, category=category, query=query, status="active", limit=100)
+        pending_memories = list_pending_memories(conn, limit=30)
+        due_decisions = list_due_decision_memories(conn, limit=10)
+        if not is_alpha_unlocked_in_context():
+            memories = [m for m in memories if m.get("category") not in ALPHA_LOCKED_MEMORY_CATEGORIES]
+            pending_memories = [m for m in pending_memories if m.get("category") not in ALPHA_LOCKED_MEMORY_CATEGORIES]
+            due_decisions = [d for d in due_decisions if d.get("category") not in ALPHA_LOCKED_MEMORY_CATEGORIES]
         return {
-            "memories": list_memories(conn, category=category, query=query, status="active", limit=100),
-            "pending_memories": list_pending_memories(conn, limit=30),
-            "due_decisions": list_due_decision_memories(conn, limit=10),
+            "memories": memories,
+            "pending_memories": pending_memories,
+            "due_decisions": due_decisions,
         }
     finally:
         conn.close()

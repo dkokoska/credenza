@@ -377,6 +377,8 @@ export function handleReelDemoRequest(req: DemoParsedRequest): unknown | undefin
     const unwatchedOnly = query.get("unwatched_only") === "true";
     const hideShorts = query.get("hide_shorts") !== "false";
     const q = (query.get("q") || "").toLowerCase();
+    const limit = Math.max(1, Math.min(200, Number(query.get("limit") || 60) || 60));
+    const offset = Math.max(0, Number(query.get("offset") || 0) || 0);
     const items = st.videos.filter((v) => {
       if (channelId && v.channel_id !== channelId) return false;
       if (folderId === "unfiled" && v.folder_id != null) return false;
@@ -386,13 +388,14 @@ export function handleReelDemoRequest(req: DemoParsedRequest): unknown | undefin
       if (q && !v.title.toLowerCase().includes(q) && !v.channel_title.toLowerCase().includes(q)) return false;
       return true;
     });
+    const paged = items.slice(offset, offset + limit);
     return {
-      items,
+      items: paged,
       total: items.length,
-      limit: 60,
-      offset: 0,
+      limit,
+      offset,
       last_feed_sync_at: st.status.last_feed_sync_at,
-      enriched_count: items.length,
+      enriched_count: paged.length,
       sync_errors: [],
     };
   }

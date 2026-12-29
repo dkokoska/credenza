@@ -9,6 +9,8 @@ export interface MetisConfig {
   quiet_hours_start: number;
   quiet_hours_end: number;
   quiet_hours_flash_mode?: "silent" | "audible" | "block";
+  sleep_until?: string;
+  sleep_prev_mood?: string;
   proactive_morning_brief: boolean;
   morning_brief_hour: number;
   proactive_nooner?: boolean;
@@ -60,6 +62,8 @@ export interface MetisConfigUpdate {
   quiet_hours_start?: number;
   quiet_hours_end?: number;
   quiet_hours_flash_mode?: "silent" | "audible" | "block";
+  sleep_until?: string;
+  sleep_prev_mood?: string;
   proactive_morning_brief?: boolean;
   morning_brief_hour?: number;
   proactive_nooner?: boolean;
@@ -450,6 +454,8 @@ export interface MetisStateResponse {
   ambient_mood?: MetisAmbientMood;
   latest_mood_drop?: MetisMoodDrop | null;
   in_quiet_hours: boolean;
+  manual_sleeping?: boolean;
+  sleep_until?: string;
   timer?: MetisDeskTimerState;
   desk_pad?: MetisDeskPadState;
   pending_actions: MetisPendingAction[];
@@ -657,6 +663,7 @@ export interface MetisMoodDrop {
   dedup_key: string;
   action_hash: string;
   debate_hash: string;
+  thumbnail_url?: string;
   chime_kind: string;
   speak_allowed: boolean;
   created_at: string;

@@ -27,6 +27,9 @@ import {
 } from "recharts";
 import { FolderTabShell } from "../../../core/components/FolderTabBar";
 import { api } from "../api";
+import { CmeFedWatchCard } from "../components/CmeFedWatchCard";
+import { EcbFxRatesCard } from "../components/EcbFxRatesCard";
+import { InfoTooltip } from "../components/InfoTooltip";
 import type {
   MacroAiForecastResponse,
   MacroHorizonResponse,
@@ -838,7 +841,11 @@ export const MacroHorizonPage: React.FC<{ onNavigateHash?: (hash: string) => voi
                   </span>
                 </div>
                 <div className="bg-slate-950/70 border border-slate-800 rounded-lg px-2.5 py-1.5 flex items-center justify-between">
-                  <span className="text-slate-400">Inflation Axis</span>
+                  <span className="text-slate-400">
+                    <InfoTooltip term="inflation_axis" showIcon>
+                      Inflation Axis
+                    </InfoTooltip>
+                  </span>
                   <span
                     className={data.inflation_axis >= 0 ? "text-rose-300 font-bold" : "text-emerald-300 font-bold"}
                   >
@@ -853,7 +860,9 @@ export const MacroHorizonPage: React.FC<{ onNavigateHash?: (hash: string) => voi
                 <div>
                   <div className="flex flex-wrap items-center gap-2">
                     <span className="text-xs font-bold uppercase tracking-wider text-slate-100">
-                      1–3M Macro Regime Score
+                      <InfoTooltip term="macro_regime" showIcon>
+                        1–3M Macro Regime Score
+                      </InfoTooltip>
                     </span>
                     <span className={`px-2 py-0.5 rounded-full border text-[10.5px] font-bold ${toneBadgeCls(data.tone)}`}>
                       {data.regime_label}
@@ -970,6 +979,12 @@ export const MacroHorizonPage: React.FC<{ onNavigateHash?: (hash: string) => voi
               </div>
             )}
           </div>
+
+          {/* CME Group FedWatch (FOMC Rate Probabilities via Firecrawl Alexandria) */}
+          <CmeFedWatchCard initialData={data.fedwatch ?? null} />
+
+          {/* ECB Reference FX Rates & Converter (Frankfurter, Free) */}
+          <EcbFxRatesCard initialData={data.fx_ecb ?? null} />
 
           {/* Kalshi/Polymarket Forward Odds & CFTC Positioning Tables */}
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">

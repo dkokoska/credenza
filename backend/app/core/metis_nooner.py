@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
+import html
 import io
 import json
 import logging
@@ -329,54 +330,69 @@ def collect_nooner_context(
             markets_out["tape"] = summarize_opening_tape_for_ai() or {}
         except Exception:
             pass
-        try:
-            from ..apps.stocks.db import alpha_conn_for
-            from ..apps.stocks.portfolio import get_portfolio_summary
+        from .alpha_lock import is_alpha_unlocked_in_context
 
-            with alpha_conn_for(conn) as aconn:
-                port = get_portfolio_summary(aconn, include_extended=is_weekend) or {}
-            holdings = list(port.get("holdings") or [])
-            movers = sorted(
-                [h for h in holdings if h.get("day_change_pct") is not None],
-                key=lambda h: abs(float(h.get("day_change_pct") or 0.0)),
-                reverse=True,
-            )[:6]
-            markets_out["portfolio"] = {
-                "total_value": port.get("total_value"),
-                "day_pnl": port.get("day_pnl"),
-                "day_pnl_pct": port.get("day_pnl_pct"),
-                "cash": port.get("cash"),
-                "top_movers": [
-                    {
-                        "symbol": h.get("symbol"),
-                        "price": h.get("price"),
-                        "day_change_pct": h.get("day_change_pct"),
-                        "day_pnl": h.get("day_pnl"),
-                    }
-                    for h in movers
-                ],
-            }
-        except Exception:
-            pass
-        try:
-            from ..apps.stocks.db import alpha_conn_for
-            from ..apps.stocks.prebuy import get_prebuy_summary
+        if is_alpha_unlocked_in_context():
+            try:
+                from ..apps.stocks.db import alpha_conn_for
+                from ..apps.stocks.portfolio import get_portfolio_summary
 
-            with alpha_conn_for(conn) as aconn:
-                pb = get_prebuy_summary(aconn, include_extended=False) or {}
-            pb_items = list(pb.get("items") or [])
-            markets_out["prebuy_hits"] = [
-                {
-                    "symbol": it.get("symbol"),
-                    "price": it.get("price"),
-                    "entry_target": it.get("entry_target") or it.get("target_entry"),
-                    "in_buy_zone": bool(it.get("in_buy_zone")),
+                with alpha_conn_for(conn) as aconn:
+                    port = get_portfolio_summary(aconn, include_extended=is_weekend) or {}
+                holdings = list(port.get("holdings") or [])
+
+                def _h_chg_pct(h: Dict[str, Any]) -> Optional[float]:
+                    raw = h.get("day_change_pct")
+                    if raw is None:
+                        raw = h.get("day_pnl_pct")
+                    if raw is None:
+                        raw = h.get("change_pct")
+                    if raw is None:
+                        return None
+                    val = float(raw)
+                    return val * 100.0 if abs(val) <= 0.50 else val
+
+                movers = sorted(
+                    [h for h in holdings if _h_chg_pct(h) is not None],
+                    key=lambda h: abs(_h_chg_pct(h) or 0.0),
+                    reverse=True,
+                )[:6]
+                markets_out["portfolio"] = {
+                    "total_value": port.get("total_value"),
+                    "day_pnl": port.get("day_pnl"),
+                    "day_pnl_pct": port.get("day_pnl_pct"),
+                    "cash": port.get("cash"),
+                    "top_movers": [
+                        {
+                            "symbol": h.get("symbol"),
+                            "price": h.get("price"),
+                            "day_change_pct": round(_h_chg_pct(h) or 0.0, 2),
+                            "day_pnl": h.get("day_pnl"),
+                        }
+                        for h in movers
+                    ],
                 }
-                for it in pb_items
-                if it.get("in_buy_zone") or it.get("near_buy_zone")
-            ][:5]
-        except Exception:
-            pass
+            except Exception:
+                pass
+            try:
+                from ..apps.stocks.db import alpha_conn_for
+                from ..apps.stocks.prebuy import get_prebuy_summary
+
+                with alpha_conn_for(conn) as aconn:
+                    pb = get_prebuy_summary(aconn, include_extended=False) or {}
+                pb_items = list(pb.get("items") or [])
+                markets_out["prebuy_hits"] = [
+                    {
+                        "symbol": it.get("symbol"),
+                        "price": it.get("price"),
+                        "entry_target": it.get("entry_target") or it.get("target_entry"),
+                        "in_buy_zone": bool(it.get("in_buy_zone")),
+                    }
+                    for it in pb_items
+                    if it.get("in_buy_zone") or it.get("near_buy_zone")
+                ][:5]
+            except Exception:
+                pass
         ctx["markets"] = markets_out
 
     # Pillar 2: Morning YouTube Highlights (Alpha + Briefcase cached feeds & analyses)
@@ -1013,10 +1029,11 @@ def deliver_nooner_voice_to_telegram(
             res_v = send_telegram_voice(
                 conn,
                 ogg_p.read_bytes(),
-                caption=f"🌞 <b>{edition['title']}</b>\n{edition['headline']}",
+                caption=f"🌞 <b>{html.escape(str(edition.get('title') or ''))}</b>\n{html.escape(str(edition.get('headline') or ''))}",
                 duration_sec=int(round(float(edition.get("audio_duration_sec") or 0))),
                 silent=silent,
                 filename=f"the-nooner-{ed_date}.ogg",
+                preformatted_html=True,
             )
             voice_sent = bool(res_v.get("ok"))
         except Exception as exc:

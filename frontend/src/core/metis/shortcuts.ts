@@ -92,6 +92,55 @@ const ALL_SLASH_COMMANDS: SlashCommandDef[] = [
     insertPrefix: "/nooner ",
   },
   {
+    cmd: "/dj",
+    syntax: "/dj [vibe]",
+    description: "Activate Radio DJ mode & queue a matching Spotify playlist.",
+    example: "/dj coding",
+    insertPrefix: "/dj ",
+  },
+  {
+    cmd: "/catchup",
+    syntax: "/catchup [since ...]",
+    description: "Instant zero-LLM 60-second digest across markets, YT, tasks & alerts.",
+    example: "/catchup since noon",
+    insertPrefix: "/catchup",
+  },
+  {
+    cmd: "/debate",
+    syntax: "/debate <topic> [as contrarian|realist|futurist]",
+    description: "Launch the Two-Voice Debate Desk with your chosen foil.",
+    example: "/debate NVDA as realist",
+    insertPrefix: "/debate ",
+  },
+  {
+    cmd: "/mood",
+    syntax: "/mood <calm|lively|war_room|socratic|radio_dj|silent> [rain|hearth|hum|off]",
+    description: "Switch Metis's ambient mood (and optional Calm soundscape).",
+    example: "/mood calm rain",
+    insertPrefix: "/mood ",
+  },
+  {
+    cmd: "/show",
+    syntax: "/show <nooner|nightcap|roundtable|collector>",
+    description: "Open a broadcast show directly in Metis Studio.",
+    example: "/show nightcap",
+    insertPrefix: "/show ",
+  },
+  {
+    cmd: "/sleep",
+    syntax: "/sleep",
+    description: "Mute Metis into Silent sleep mode until 7 AM ET.",
+    example: "/sleep",
+    insertPrefix: "/sleep",
+  },
+  {
+    cmd: "/wake",
+    syntax: "/wake",
+    description: "Cancel manual sleep and restore Metis's previous mood.",
+    example: "/wake",
+    insertPrefix: "/wake",
+  },
+  {
     cmd: "/go",
     syntax: "/go <screen>",
     description: IS_STANDALONE_ALPHA
@@ -101,6 +150,13 @@ const ALL_SLASH_COMMANDS: SlashCommandDef[] = [
       : "Jump main Credenza workspace (`portfolio`, `target lock`, `antechamber`, `briefcase`, `chef`, `chronicle`).",
     example: IS_STANDALONE_BRIEFCASE ? "/go theaters" : "/go portfolio",
     insertPrefix: "/go ",
+  },
+  {
+    cmd: "/stop",
+    syntax: "/stop",
+    description: "Immediately stop Metis speaking, cancel streaming, or end a live call.",
+    example: "/stop",
+    insertPrefix: "/stop",
   },
   {
     cmd: "/help",
@@ -118,9 +174,11 @@ const BRIEFCASE_HIDDEN_SLASH_COMMANDS = new Set([
   "/swap",
   "/timer",
   "/pad",
+  "/dj",
+  "/show",
 ]);
 
-const ALPHA_HIDDEN_SLASH_COMMANDS = new Set(["/timer", "/pad"]);
+const ALPHA_HIDDEN_SLASH_COMMANDS = new Set(["/timer", "/pad", "/dj", "/show"]);
 
 export const SLASH_COMMANDS: SlashCommandDef[] = IS_STANDALONE_BRIEFCASE
   ? ALL_SLASH_COMMANDS.filter((c) => !BRIEFCASE_HIDDEN_SLASH_COMMANDS.has(c.cmd))

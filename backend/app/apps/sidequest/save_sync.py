@@ -695,6 +695,15 @@ def parse_palworld_world_save(world_dir: Path, player_id: Optional[str] = None) 
 
 
 _PLAYER_POS_CACHE: Dict[str, Tuple[int, Optional[Dict[str, Any]]]] = {}
+_MAX_PLAYER_POS_CACHE_ENTRIES = 64
+
+
+def _cache_player_pos(cache_key: str, mtime_ns: int, value: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
+    _PLAYER_POS_CACHE.pop(cache_key, None)
+    if len(_PLAYER_POS_CACHE) >= _MAX_PLAYER_POS_CACHE_ENTRIES:
+        _PLAYER_POS_CACHE.pop(next(iter(_PLAYER_POS_CACHE)), None)
+    _PLAYER_POS_CACHE[cache_key] = (mtime_ns, value)
+    return value
 
 
 def parse_palworld_player_position(
@@ -728,22 +737,18 @@ def parse_palworld_player_position(
     lt_pos = pgvas.find(b"LastTransform\x00")
     t_pos = pgvas.find(b"Translation\x00", lt_pos if lt_pos >= 0 else 0)
     if t_pos < 0:
-        _PLAYER_POS_CACHE[cache_key] = (stat.st_mtime_ns, None)
-        return None
+        return _cache_player_pos(cache_key, stat.st_mtime_ns, None)
     v_pos = pgvas.find(b"Vector\x00", t_pos)
     vec_offset = v_pos + 7 + 17
     if v_pos < 0 or vec_offset + 24 > len(pgvas):
-        _PLAYER_POS_CACHE[cache_key] = (stat.st_mtime_ns, None)
-        return None
+        return _cache_player_pos(cache_key, stat.st_mtime_ns, None)
 
     wx, wy, wz = struct.unpack_from("<ddd", pgvas, vec_offset)
     if abs(wx) < 1.0 and abs(wy) < 1.0:
-        _PLAYER_POS_CACHE[cache_key] = (stat.st_mtime_ns, None)
-        return None
+        return _cache_player_pos(cache_key, stat.st_mtime_ns, None)
     mapped = _ue_to_map_coords(wx, wy)
     if not mapped:
-        _PLAYER_POS_CACHE[cache_key] = (stat.st_mtime_ns, None)
-        return None
+        return _cache_player_pos(cache_key, stat.st_mtime_ns, None)
 
     layer, x_norm, y_norm = mapped
     result = {
@@ -756,8 +761,7 @@ def parse_palworld_player_position(
         "player_file": pfile.name,
         "modified_at": datetime.fromtimestamp(stat.st_mtime, tz=timezone.utc).isoformat(),
     }
-    _PLAYER_POS_CACHE[cache_key] = (stat.st_mtime_ns, result)
-    return result
+    return _cache_player_pos(cache_key, stat.st_mtime_ns, result)
 
 
 def _parse_owned_pals(level_gvas: bytes) -> List[Dict[str, Any]]:

@@ -4,6 +4,7 @@ import { coreApi } from "../../core/api";
 import type { AppShellProps } from "../../core/types";
 import { FolderTabShell } from "../../core/components/FolderTabBar";
 import { StandardAgentWorkspace } from "../../core/components/StandardAgentWorkspace";
+import { AlphaQuantHeader } from "./components/AlphaQuantHeader";
 import { api } from "./api";
 import { AcademyMetricDrawer, type AcademyMetricContext } from "./components/AcademyMetricDrawer";
 import { AlphaCommandPalette } from "./components/AlphaCommandPalette";
@@ -140,6 +141,11 @@ export const StocksApp: React.FC<AppShellProps> = ({ activeTab, hash, onNavigate
   const [prebuy, setPrebuy] = useState<PreBuySummaryResponse | null>(null);
   const [alerts, setAlerts] = useState<StockAlertsResponse | null>(null);
   const [prebuyOpen, setPrebuyOpen] = useState(false);
+  const [quantExternalPrompt, setQuantExternalPrompt] = useState<{
+    text: string;
+    autoRun?: boolean;
+    seq: number;
+  } | null>(null);
   const [refreshMode, setRefreshMode] = useState<"prices" | "full" | null>(null);
   const [refreshToast, setRefreshToast] = useState<{ tone: "ok" | "err"; message: string } | null>(null);
   const [compareSeed, setCompareSeed] = useState<string[] | null>(null);
@@ -997,6 +1003,24 @@ export const StocksApp: React.FC<AppShellProps> = ({ activeTab, hash, onNavigate
           {activeTab === "stocks_agent" && (
             <StandardAgentWorkspace
               appId="stocks"
+              voiceMode="compact"
+              metisHandoff
+              defaultSidebarOpen={false}
+              externalPrompt={quantExternalPrompt}
+              headerSlot={
+                <AlphaQuantHeader
+                  ownedMap={ownedMap}
+                  prebuy={prebuy}
+                  onNavigateHash={onNavigateHash}
+                  onTriggerPrompt={(text, autoRun) =>
+                    setQuantExternalPrompt((prev) => ({
+                      text,
+                      autoRun,
+                      seq: (prev?.seq ?? 0) + 1,
+                    }))
+                  }
+                />
+              }
               onNavigateHash={onNavigateHash}
               onDataMutated={() => {
                 void handlePortfolioChanged();

@@ -13,6 +13,7 @@ import uuid
 
 from PIL import Image, ImageOps
 
+from ...core.gpu_probe import probe_nvidia_gpu
 from ...core.llm import is_interactive_local_llm_busy
 from . import db as chef_db
 from .db import (
@@ -30,15 +31,8 @@ FLUX_4BIT_MAX_VRAM_GB = 28.0
 
 
 def _get_total_vram_gb() -> float:
-    try:
-        import torch
-
-        if torch.cuda.is_available():
-            _, total_b = torch.cuda.mem_get_info(0)
-            return float(total_b) / (1024 ** 3)
-    except Exception:
-        pass
-    return 0.0
+    info = probe_nvidia_gpu()
+    return float(info.get("vram_total_gb") or 0.0) if info.get("available") else 0.0
 
 
 def _should_use_flux_4bit() -> bool:
@@ -98,17 +92,11 @@ def is_local_flux_available() -> Dict[str, Any]:
     vram_free_gb = 0.0
     model_id = get_flux_model_id()
 
-    try:
-        import torch
-
-        cuda_ok = bool(torch.cuda.is_available())
-        if cuda_ok:
-            gpu_name = str(torch.cuda.get_device_name(0) or "")
-            free_b, total_b = torch.cuda.mem_get_info(0)
-            vram_free_gb = round(free_b / (1024 ** 3), 2)
-            vram_total_gb = round(total_b / (1024 ** 3), 2)
-    except Exception:
-        cuda_ok = False
+    gpu_info = probe_nvidia_gpu()
+    cuda_ok = bool(gpu_info.get("available"))
+    gpu_name = str(gpu_info.get("gpu_name") or "")
+    vram_total_gb = float(gpu_info.get("vram_total_gb") or 0.0)
+    vram_free_gb = float(gpu_info.get("vram_free_gb") or 0.0)
 
     model_cached = False
     try:
@@ -144,15 +132,8 @@ def _configure_cuda_perf() -> None:
 
 
 def _get_free_vram_gb() -> float:
-    try:
-        import torch
-
-        if torch.cuda.is_available():
-            free_b, _ = torch.cuda.mem_get_info(0)
-            return float(free_b) / (1024 ** 3)
-    except Exception:
-        pass
-    return 0.0
+    info = probe_nvidia_gpu(force=True)
+    return float(info.get("vram_free_gb") or 0.0) if info.get("available") else 0.0
 
 
 def _load_raw_flux_pipeline(*, local_only_if_cached: bool = True) -> Any:

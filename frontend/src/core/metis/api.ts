@@ -85,13 +85,22 @@ export const metisApi = {
       speed_mode?: MetisSpeedMode;
       reply_style?: MetisReplyStyle;
     },
-    onEvent: (ev: MetisStreamEvent) => void
+    onEvent: (ev: MetisStreamEvent) => void,
+    externalSignal?: AbortSignal
   ): Promise<MetisChatResponse> => {
     if (import.meta.env.VITE_DEMO_MODE === "true") {
       const { handleDemoMetisStream } = await import("../../demo/handlers/metis");
       return handleDemoMetisStream(payload, onEvent);
     }
     const controller = new AbortController();
+    const onExternalAbort = () => controller.abort();
+    if (externalSignal) {
+      if (externalSignal.aborted) {
+        controller.abort();
+      } else {
+        externalSignal.addEventListener("abort", onExternalAbort, { once: true });
+      }
+    }
     const timer = setTimeout(() => controller.abort(), 120_000);
     try {
       const resp = await fetch("/api/metis/chat/stream", {
@@ -174,11 +183,17 @@ export const metisApi = {
       return finalPayload;
     } catch (err) {
       if (err instanceof DOMException && err.name === "AbortError") {
+        if (externalSignal?.aborted) {
+          throw new DOMException("Aborted", "AbortError");
+        }
         throw new Error("Request timed out");
       }
       throw err;
     } finally {
       clearTimeout(timer);
+      if (externalSignal) {
+        externalSignal.removeEventListener("abort", onExternalAbort);
+      }
     }
   },
 
@@ -750,6 +765,17 @@ export const metisApi = {
     request<MetisMoodStateResponse>("/api/metis/mood/select", {
       method: "POST",
       body: JSON.stringify({ mood }),
+    }),
+
+  setSleep: (sleeping: boolean, untilHourEt = 7) =>
+    request<{
+      sleeping: boolean;
+      sleep_until: string;
+      ambient_mood: MetisAmbientMood;
+      in_quiet_hours: boolean;
+    }>("/api/metis/sleep", {
+      method: "POST",
+      body: JSON.stringify({ sleeping, until_hour_et: untilHourEt }),
     }),
 
   runMoodHeartbeat: (

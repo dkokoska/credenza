@@ -26,6 +26,7 @@ BACKEND_CORE_FILES: tuple[str, ...] = (
     "alpha_lock.py",
     "atlas_scraper.py",
     "backup_vault.py",
+    "cache_utils.py",
     "clips.py",
     "curated_lists.py",
     "database.py",
@@ -33,14 +34,36 @@ BACKEND_CORE_FILES: tuple[str, ...] = (
     "desk_weather.py",
     "desk_window.py",
     "firecrawl_client.py",
+    "gpu_probe.py",
     "live_router.py",
     "llm.py",
+    "llm_local.py",
     "media_feeds.py",
     "metis_agent.py",
+    "metis_arcade.py",
+    "metis_briefings.py",
+    "metis_constants.py",
+    "metis_cowatch.py",
     "metis_db.py",
+    "metis_debate.py",
     "metis_gmail.py",
+    "metis_listen.py",
+    "metis_memory.py",
+    "metis_mood.py",
+    "metis_nooner.py",
+    "metis_tools.py",
+    "metis_proactive.py",
+    "metis_rituals.py",
     "metis_router.py",
+    "metis_shows.py",
+    "metis_slash_commands.py",
+    "metis_socratic.py",
+    "metis_suite_tools.py",
+    "metis_tasks.py",
     "metis_telegram.py",
+    "metis_tool_pruning.py",
+    "metis_tts.py",
+    "metis_web_search.py",
     "omnisearch.py",
     "registry.py",
     "runtime_scope.py",
@@ -524,6 +547,10 @@ FRONTEND_PUBLIC_FILES: tuple[str, ...] = (
     "briefcase-apple-touch-icon.png",
     "manifest-briefcase.webmanifest",
     "briefcase-public-snapshot.json",
+    "metis/metis-idle.png",
+    "metis/metis-blink.png",
+    "metis/metis-speak.png",
+    "metis/metis-depth.png",
     "sw.js",
 )
 
@@ -722,7 +749,7 @@ def export_standalone_briefcase(out_dir: Path, *, clean: bool = False) -> dict:
     # Trim package.json to Briefcase-only metadata & scripts
     pkg = json.loads((REPO_ROOT / "frontend/package.json").read_text(encoding="utf-8"))
     pkg["name"] = "briefcase-standalone-frontend"
-    pkg["version"] = "1.2.0"
+    pkg["version"] = "1.4.0"
     pkg["scripts"] = {
         "dev": "vite --config vite.briefcase.config.ts",
         "dev:briefcase": "vite --config vite.briefcase.config.ts",
@@ -868,6 +895,18 @@ export const AppsTab: React.FC<AppsTabProps> = () => null;
     (out_dir / "api").mkdir(parents=True, exist_ok=True)
     (out_dir / "api/snapshot.mjs").write_text(BRIEFCASE_SNAPSHOT_API_MJS, encoding="utf-8")
     (out_dir / "README.md").write_text(BRIEFCASE_README_MD, encoding="utf-8")
+
+    # 3b. Scrub optional show references when running alongside tools/sync_public.py
+    _scrub_fn = None
+    try:
+        from .sync_public import _scrub_public_show_references as _scrub_fn
+    except ImportError:
+        try:
+            from sync_public import _scrub_public_show_references as _scrub_fn
+        except ImportError:
+            _scrub_fn = None
+    if _scrub_fn is not None:
+        _scrub_fn(out_dir)
 
     # 4. Run zero-trace hygiene audit
     errors = audit_exported_tree(out_dir)

@@ -50,6 +50,7 @@ import {
   Trophy,
   Upload,
   Volume2,
+  VolumeX,
   X,
   Zap,
 } from "lucide-react";
@@ -131,57 +132,16 @@ function fmtNudgeAgo(iso?: string): string {
   return `${Math.floor(hrs / 24)}d ago`;
 }
 
-const NUDGE_CAT_LABELS: Record<string, string> = {
-  morning_brief: "Morning Brief",
-  nooner: "The Nooner",
-  debate: "Debate Desk",
-  day_wrap: "Day Wrap",
-  holding_guard: "Holding Guard",
-  prebuy: "Pre-Buy Zone",
-  tactical_market: "2-5D Outlook",
-  bargain_radar: "Bargain Radar",
-  sitroom_watch: "Watch Alert",
-  sitroom_flashpoint: "Confirmed Escalation",
-  sports_live: "Live Sports",
-  timer: "Desk Timer",
-  reminder: "Reminder",
-};
-
+import { MetisArcadeTab } from "./metis/MetisArcadeTab";
+import {
+  MEMORY_CATEGORIES,
+  NUDGE_CAT_LABELS,
+  fmtTaskDue,
+  type MetisStageTheme,
+  type MetisTab,
+} from "./metis/workspaceConstants";
 import type { MetisTask } from "../metis/types";
-
-function fmtTaskDue(dueAt: string | null | undefined): string {
-  if (!dueAt) return "";
-  try {
-    const d = new Date(dueAt);
-    if (Number.isNaN(d.getTime())) return String(dueAt);
-    return d.toLocaleString(undefined, {
-      month: "short",
-      day: "numeric",
-      hour: "numeric",
-      minute: "2-digit",
-    });
-  } catch {
-    return String(dueAt);
-  }
-}
-
-export interface MetisStageTheme {
-  isLight?: boolean;
-  cardBg?: string;
-  subCardBg?: string;
-  inputBg?: string;
-  borderCls?: string;
-  dividerCls?: string;
-  textPrimary?: string;
-  textSecondary?: string;
-  textMuted?: string;
-  accentText?: string;
-  accentBtn?: string;
-  accentSoft?: string;
-  userBubble?: string;
-  aiBubble?: string;
-  badgeCls?: string;
-}
+export type { MetisStageTheme, MetisTab };
 
 interface Props {
   controller: MetisController;
@@ -202,37 +162,9 @@ interface Props {
   debatePrefill?: DebatePrefill | null;
 }
 
-export type MetisTab = "chat" | "nooner" | "debate" | "tasks" | "arcade" | "memory" | "comms";
-
 const IS_STANDALONE_ALPHA = import.meta.env.VITE_ALPHA_STANDALONE === "true";
 const IS_STANDALONE_BRIEFCASE = import.meta.env.VITE_BRIEFCASE_STANDALONE === "true";
 const IS_STANDALONE_APP = IS_STANDALONE_ALPHA || IS_STANDALONE_BRIEFCASE;
-
-const MEMORY_CATEGORIES = IS_STANDALONE_BRIEFCASE
-  ? [
-      { value: "analysis_rule", label: "Analysis Rule" },
-      { value: "watch_focus", label: "Watch Focus" },
-      { value: "source_note", label: "Source Note" },
-      { value: "goal", label: "Goal" },
-      { value: "preference", label: "Preference" },
-      { value: "contact", label: "Contact" },
-    ]
-  : IS_STANDALONE_ALPHA
-  ? [
-      { value: "investing_rule", label: "Investing Rule" },
-      { value: "retirement", label: "Retirement" },
-      { value: "goal", label: "Goal" },
-      { value: "preference", label: "Preference" },
-      { value: "contact", label: "Contact" },
-    ]
-  : [
-      { value: "investing_rule", label: "Investing Rule" },
-      { value: "retirement", label: "Retirement" },
-      { value: "goal", label: "Goal" },
-      { value: "gaming", label: "Gaming" },
-      { value: "preference", label: "Preference" },
-      { value: "contact", label: "Contact" },
-    ];
 
 export const MetisWorkspacePanel: React.FC<Props> = ({
   controller,
@@ -260,13 +192,6 @@ export const MetisWorkspacePanel: React.FC<Props> = ({
   const [resolvingId, setResolvingId] = useState<number | null>(null);
   const [statusNotice, setStatusNotice] = useState<{ ok: boolean; text: string } | null>(null);
 
-  // Arcade local state
-  const [arcadeInput, setArcadeInput] = useState("");
-  const [arcadeTopic, setArcadeTopic] = useState("General");
-  const [arcadeBusy, setArcadeBusy] = useState(false);
-  const [arcadeMsg, setArcadeMsg] = useState<string | null>(null);
-  const [sidequestQuery, setSidequestQuery] = useState("");
-
   // Memory & capture local state
   const [editingMemId, setEditingMemId] = useState<number | null>(null);
   const [memCat, setMemCat] = useState(
@@ -278,26 +203,6 @@ export const MetisWorkspacePanel: React.FC<Props> = ({
   const [briefingBusy, setBriefingBusy] = useState<"morning" | "day_wrap" | null>(null);
   const [expandedNudgeIds, setExpandedNudgeIds] = useState<Record<number, boolean>>({});
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
-  const [audioMenuOpen, setAudioMenuOpen] = useState(false);
-  const audioMenuRef = useRef<HTMLDivElement | null>(null);
-
-  useEffect(() => {
-    if (!audioMenuOpen) return;
-    const onPointerDown = (ev: MouseEvent) => {
-      if (audioMenuRef.current && !audioMenuRef.current.contains(ev.target as Node)) {
-        setAudioMenuOpen(false);
-      }
-    };
-    const onKeyDown = (ev: KeyboardEvent) => {
-      if (ev.key === "Escape") setAudioMenuOpen(false);
-    };
-    document.addEventListener("mousedown", onPointerDown);
-    document.addEventListener("keydown", onKeyDown);
-    return () => {
-      document.removeEventListener("mousedown", onPointerDown);
-      document.removeEventListener("keydown", onKeyDown);
-    };
-  }, [audioMenuOpen]);
   const [capturingKey, setCapturingKey] = useState<string | null>(null);
 
   const chatTextareaRef = useRef<HTMLTextAreaElement | null>(null);
@@ -538,6 +443,18 @@ export const MetisWorkspacePanel: React.FC<Props> = ({
       document.removeEventListener("keydown", onKey);
     };
   }, [stageMenuOpen, composerToolsOpen]);
+
+  // Global Escape key to silence Metis speech, abort streaming, or disarm wake command
+  useEffect(() => {
+    const onStopKey = (e: KeyboardEvent) => {
+      if (e.key !== "Escape") return;
+      if (controller.ttsSpeaking || controller.chatLoading || controller.wakeCommandArmed) {
+        controller.stopAllSpeechAndCancel();
+      }
+    };
+    window.addEventListener("keydown", onStopKey);
+    return () => window.removeEventListener("keydown", onStopKey);
+  }, [controller]);
 
   useEffect(() => {
     if (!isStage || !chatTextareaRef.current) return;
@@ -801,29 +718,6 @@ export const MetisWorkspacePanel: React.FC<Props> = ({
       window.setTimeout(() => setCopiedKey((prev) => (prev === key ? null : prev)), 1800);
     } finally {
       setCapturingKey(null);
-    }
-  };
-
-  const handleArcadeCall = async (
-    action: "start" | "respond" | "hint" | "status" | "end",
-    mode?: string
-  ) => {
-    setArcadeBusy(true);
-    setArcadeMsg(null);
-    try {
-      const res = await metisApi.arcadeAction({
-        action,
-        mode,
-        topic: arcadeTopic,
-        user_input: action === "respond" ? arcadeInput : undefined,
-      });
-      if (action === "respond") setArcadeInput("");
-      controller.setActiveGame(res.game);
-      setArcadeMsg(res.message);
-    } catch (err) {
-      setArcadeMsg(err instanceof Error ? err.message : "Arcade request failed");
-    } finally {
-      setArcadeBusy(false);
     }
   };
 
@@ -1171,7 +1065,7 @@ export const MetisWorkspacePanel: React.FC<Props> = ({
   const currentMood: MetisMood =
     metisIsSpeaking
       ? "speaking"
-      : opponentIsSpeaking || controller.liveStatus === "listening" || controller.wakeListening || controller.tabListenActive
+      : opponentIsSpeaking || controller.liveStatus === "listening" || controller.tabListenActive
       ? "listening"
       : controller.chatLoading || Boolean(controller.streamStatus)
       ? "thinking"
@@ -1311,6 +1205,8 @@ export const MetisWorkspacePanel: React.FC<Props> = ({
                 ? "Speaking"
                 : controller.liveStatus === "listening"
                 ? "Live Mic"
+                : controller.wakeCommandArmed
+                ? "Listening…"
                 : controller.liveStatus === "connecting"
                 ? "Connecting..."
                 : controller.chatLoading
@@ -1391,11 +1287,11 @@ export const MetisWorkspacePanel: React.FC<Props> = ({
 
           {isStage && externalAvatarStage ? (
             <>
-              {controller.ttsSpeaking && !liveActive && (
+              {(controller.ttsSpeaking || controller.chatLoading || controller.wakeCommandArmed) && !liveActive && (
                 <button
                   type="button"
-                  onClick={controller.stopTts}
-                  title="Stop Metis speaking"
+                  onClick={() => controller.stopAllSpeechAndCancel()}
+                  title='Stop Metis speaking or cancel reply (Esc or say "Metis, stop")'
                   className="inline-flex items-center gap-1 rounded-lg bg-rose-500/90 hover:bg-rose-400 text-slate-950 font-bold transition px-2.5 py-1 text-xs"
                 >
                   <Square className="w-3 h-3 fill-current" />
@@ -1432,6 +1328,22 @@ export const MetisWorkspacePanel: React.FC<Props> = ({
                 </button>
               )}
 
+              {controller.wakeSupported && (
+                <button
+                  type="button"
+                  onClick={() => controller.setOnDuty(!controller.onDuty)}
+                  title='Hands-free "Metis" wake phrase — replies in Kokoro/Orpheus voice. Say "Metis, stop" to silence.'
+                  className={`inline-flex items-center gap-1 rounded-lg border font-semibold transition px-2 py-1 text-xs ${
+                    controller.onDuty
+                      ? cls.accentSoft
+                      : `${cls.badge} ${cls.textMuted} hover:text-white`
+                  }`}
+                >
+                  <Radio className="w-3.5 h-3.5" />
+                  <span className="hidden sm:inline">On Duty</span>
+                </button>
+              )}
+
               <button
                 type="button"
                 onClick={() => void controller.toggleTabListen()}
@@ -1446,79 +1358,57 @@ export const MetisWorkspacePanel: React.FC<Props> = ({
                 <span className="hidden xl:inline">Co-Watch</span>
               </button>
 
-              <div ref={audioMenuRef} className="relative">
+              <div
+                className={`inline-flex items-center gap-1 rounded-lg border px-1.5 py-1 ${cls.badge}`}
+                title={`Metis voice volume: ${Math.round(controller.voiceVolume * 100)}%`}
+              >
                 <button
                   type="button"
-                  onClick={() => setAudioMenuOpen((v) => !v)}
-                  title="Wake word & screen sharing controls"
-                  aria-expanded={audioMenuOpen}
-                  className={`relative inline-flex items-center gap-1 rounded-lg border font-semibold transition px-2 py-1 text-xs ${
-                    audioMenuOpen ? cls.accentSoft : `${cls.badge} ${cls.textMuted} hover:text-white`
+                  onClick={controller.toggleVoiceMute}
+                  title={controller.voiceVolume <= 0.01 ? "Unmute Metis voice" : "Mute Metis voice"}
+                  className={`transition ${
+                    controller.voiceVolume <= 0.01
+                      ? "text-rose-400 hover:text-rose-300"
+                      : `${cls.textMuted} hover:text-amber-300`
                   }`}
                 >
-                  <Radio className="w-3.5 h-3.5" />
-                  <ChevronDown className="w-3 h-3" />
-                  {(controller.onDuty || controller.screenPeekActive) && (
-                    <span
-                      className={`absolute -top-0.5 -right-0.5 h-2 w-2 rounded-full ring-2 ring-[#070b14] ${
-                        controller.screenPeekActive ? "bg-emerald-400" : "bg-cyan-400"
-                      }`}
-                    />
+                  {controller.voiceVolume <= 0.01 ? (
+                    <VolumeX className="w-3.5 h-3.5" />
+                  ) : (
+                    <Volume2 className="w-3.5 h-3.5" />
                   )}
                 </button>
-                {audioMenuOpen && (
-                  <div className={`absolute right-0 top-full mt-1.5 z-40 w-60 rounded-xl border ${cls.border} bg-[#0b1220]/98 backdrop-blur-md shadow-2xl p-1.5 space-y-1 text-xs`}>
-                    {controller.wakeSupported && (
-                      <button
-                        type="button"
-                        onClick={() => controller.setOnDuty(!controller.onDuty)}
-                        className="w-full flex items-center justify-between gap-2 px-2.5 py-2 rounded-lg text-slate-200 hover:bg-slate-800/80 transition"
-                      >
-                        <span className="inline-flex items-center gap-2">
-                          <Radio className={`w-3.5 h-3.5 ${controller.onDuty ? "text-cyan-400" : "text-slate-400"}`} />
-                          <span>On Duty (&ldquo;Metis&rdquo; wake)</span>
-                        </span>
-                        <span
-                          className={`text-[10px] font-bold px-1.5 py-0.5 rounded ${
-                            controller.onDuty
-                              ? "bg-cyan-500/20 text-cyan-200"
-                              : "bg-slate-800 text-slate-400"
-                          }`}
-                        >
-                          {controller.onDuty ? "ON" : "OFF"}
-                        </span>
-                      </button>
-                    )}
-                    <button
-                      type="button"
-                      onClick={() => {
-                        if (controller.screenPeekActive) controller.stopScreenPeek();
-                        else void controller.startScreenPeek();
-                        setAudioMenuOpen(false);
-                      }}
-                      className="w-full flex items-center justify-between gap-2 px-2.5 py-2 rounded-lg text-slate-200 hover:bg-slate-800/80 transition"
-                    >
-                      <span className="inline-flex items-center gap-2">
-                        {controller.screenPeekActive ? (
-                          <Eye className="w-3.5 h-3.5 text-emerald-400" />
-                        ) : (
-                          <EyeOff className="w-3.5 h-3.5 text-slate-400" />
-                        )}
-                        <span>Screen Peek</span>
-                      </span>
-                      <span
-                        className={`text-[10px] font-bold px-1.5 py-0.5 rounded ${
-                          controller.screenPeekActive
-                            ? "bg-emerald-500/20 text-emerald-200"
-                            : "bg-slate-800 text-slate-400"
-                        }`}
-                      >
-                        {controller.screenPeekActive ? "ON" : "OFF"}
-                      </span>
-                    </button>
-                  </div>
-                )}
+                <input
+                  type="range"
+                  min={0}
+                  max={1}
+                  step={0.05}
+                  value={controller.voiceVolume}
+                  onChange={(e) => controller.setVoiceVolume(parseFloat(e.target.value))}
+                  aria-label="Metis voice volume"
+                  className="w-14 xl:w-16 h-1 accent-amber-400 cursor-pointer"
+                />
               </div>
+
+              <button
+                type="button"
+                onClick={() => {
+                  if (controller.screenPeekActive) controller.stopScreenPeek();
+                  else void controller.startScreenPeek();
+                }}
+                title="Share screen snapshot / live frames so Metis can see your workspace"
+                className={`inline-flex items-center justify-center rounded-lg border font-semibold transition p-1.5 text-xs ${
+                  controller.screenPeekActive
+                    ? "bg-emerald-500/20 border-emerald-500/45 text-emerald-200"
+                    : `${cls.badge} ${cls.textMuted} hover:text-white`
+                }`}
+              >
+                {controller.screenPeekActive ? (
+                  <Eye className="w-3.5 h-3.5" />
+                ) : (
+                  <EyeOff className="w-3.5 h-3.5" />
+                )}
+              </button>
             </>
           ) : (
             <>
@@ -1526,7 +1416,7 @@ export const MetisWorkspacePanel: React.FC<Props> = ({
                 <button
                   type="button"
                   onClick={() => controller.setOnDuty(!controller.onDuty)}
-                  title='Listen locally for "Metis" wake phrase (0 cloud tokens until triggered)'
+                  title='Hands-free "Metis" wake phrase — replies in Kokoro/Orpheus voice. Say "Metis, stop" to silence.'
                   className={`inline-flex items-center gap-1 rounded-lg border font-semibold transition ${
                     isStage ? "px-2 py-1 text-xs" : "px-2.5 py-1 text-xs"
                   } ${
@@ -1540,11 +1430,43 @@ export const MetisWorkspacePanel: React.FC<Props> = ({
                 </button>
               )}
 
-              {controller.ttsSpeaking && !liveActive && (
+              <div
+                className={`inline-flex items-center gap-1 rounded-lg border px-1.5 py-1 ${cls.badge}`}
+                title={`Metis voice volume: ${Math.round(controller.voiceVolume * 100)}%`}
+              >
                 <button
                   type="button"
-                  onClick={controller.stopTts}
-                  title="Stop Metis speaking"
+                  onClick={controller.toggleVoiceMute}
+                  title={controller.voiceVolume <= 0.01 ? "Unmute Metis voice" : "Mute Metis voice"}
+                  className={`transition ${
+                    controller.voiceVolume <= 0.01
+                      ? "text-rose-400 hover:text-rose-300"
+                      : `${cls.textMuted} hover:text-amber-300`
+                  }`}
+                >
+                  {controller.voiceVolume <= 0.01 ? (
+                    <VolumeX className="w-3.5 h-3.5" />
+                  ) : (
+                    <Volume2 className="w-3.5 h-3.5" />
+                  )}
+                </button>
+                <input
+                  type="range"
+                  min={0}
+                  max={1}
+                  step={0.05}
+                  value={controller.voiceVolume}
+                  onChange={(e) => controller.setVoiceVolume(parseFloat(e.target.value))}
+                  aria-label="Metis voice volume"
+                  className="w-14 h-1 accent-amber-400 cursor-pointer"
+                />
+              </div>
+
+              {(controller.ttsSpeaking || controller.chatLoading || controller.wakeCommandArmed) && !liveActive && (
+                <button
+                  type="button"
+                  onClick={() => controller.stopAllSpeechAndCancel()}
+                  title='Stop Metis speaking or cancel reply (Esc or say "Metis, stop")'
                   className="inline-flex items-center gap-1 rounded-lg bg-rose-500/90 hover:bg-rose-400 text-slate-950 font-bold transition px-2.5 py-1 text-xs"
                 >
                   <Square className="w-3 h-3 fill-current" />
@@ -3351,6 +3273,7 @@ export const MetisWorkspacePanel: React.FC<Props> = ({
       {activeTab === "nooner" && (
         <MetisNoonerDeck
           controller={controller}
+          theme={theme}
           latest={noonerLatest}
           onUpdateLatest={setNoonerLatest}
           onBackToChat={() => setActiveTab("chat")}
@@ -3386,172 +3309,12 @@ export const MetisWorkspacePanel: React.FC<Props> = ({
 
       {/* TAB 3: GAMING & ARCADE */}
       {!IS_STANDALONE_APP && activeTab === "arcade" && (
-        <div className="flex-1 min-h-0 overflow-y-auto space-y-3 pr-1">
-          {/* Interactive Arcade */}
-          <div className={`rounded-xl border ${cls.border} ${cls.sub} p-3.5 space-y-3`}>
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="flex items-center gap-2">
-                <Trophy className="w-4 h-4 text-amber-400" />
-                <span className={`font-bold ${cls.textPrimary} ${isStage ? "text-lg" : "text-xs"}`}>
-                  Metis Interactive Arcade
-                </span>
-              </div>
-              <select
-                value={arcadeTopic}
-                onChange={(e) => setArcadeTopic(e.target.value)}
-                className={`px-2.5 py-1.5 rounded-lg border ${isStage ? "text-sm" : "text-xs"} ${cls.input}`}
-              >
-                {["General", "Markets", "Sports", "Gaming", "Science", "History"].map((t) => (
-                  <option key={t} value={t}>
-                    Topic: {t}
-                  </option>
-                ))}
-              </select>
-            </div>
-
-            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
-              {(
-                [
-                  { mode: "trivia_duel", label: "Trivia Duel" },
-                  { mode: "twenty_questions", label: "20 Questions" },
-                  { mode: "tactical_riddle", label: "Riddles" },
-                  { mode: "parlor_hint", label: "Parlor Coach" },
-                ] as const
-              ).map((m) => (
-                <button
-                  key={m.mode}
-                  type="button"
-                  disabled={arcadeBusy}
-                  onClick={() => void handleArcadeCall("start", m.mode)}
-                  className={`px-3 py-2 rounded-lg border ${isStage ? "text-sm" : "text-xs"} font-semibold transition ${
-                    controller.activeGame?.mode === m.mode
-                      ? cls.accentSoft
-                      : `${cls.badge} ${cls.textSecondary} hover:brightness-125`
-                  }`}
-                >
-                  {m.label}
-                </button>
-              ))}
-            </div>
-
-            {controller.activeGame ? (
-              <div className={`rounded-lg border ${cls.border} bg-slate-950/60 p-3 space-y-2.5`}>
-                <div className={`flex items-center justify-between ${isStage ? "text-sm" : "text-xs"}`}>
-                  <span className="font-bold text-amber-300 uppercase">
-                    {controller.activeGame.mode.replace("_", " ")} · Round {controller.activeGame.round_num}
-                  </span>
-                  <span className="font-mono font-bold text-slate-200">
-                    You {controller.activeGame.score_user} – {controller.activeGame.score_metis} Metis
-                  </span>
-                </div>
-                {controller.activeGame.last_feedback && (
-                  <div className={`${isStage ? "text-sm" : "text-xs"} text-emerald-300`}>{controller.activeGame.last_feedback}</div>
-                )}
-                <div className={`${isStage ? "text-lg" : "text-sm"} font-medium ${cls.textPrimary}`}>
-                  {controller.activeGame.prompt_text}
-                </div>
-                <form
-                  onSubmit={(e) => {
-                    e.preventDefault();
-                    if (arcadeInput.trim()) void handleArcadeCall("respond");
-                  }}
-                  className="flex flex-wrap items-center gap-2"
-                >
-                  <input
-                    type="text"
-                    value={arcadeInput}
-                    onChange={(e) => setArcadeInput(e.target.value)}
-                    placeholder="Your answer or guess..."
-                    className={`flex-1 min-w-[160px] px-3 py-2 rounded-lg border ${isStage ? "text-base" : "text-xs"} select-text ${cls.input}`}
-                  />
-                  <button
-                    type="submit"
-                    disabled={arcadeBusy || !arcadeInput.trim()}
-                    className={`px-3.5 py-2 rounded-lg ${isStage ? "text-sm" : "text-xs"} font-bold disabled:opacity-50 ${cls.accentBtn}`}
-                  >
-                    Submit
-                  </button>
-                  <button
-                    type="button"
-                    disabled={arcadeBusy}
-                    onClick={() => void handleArcadeCall("hint")}
-                    className={`inline-flex items-center gap-1 px-2.5 py-2 rounded-lg border ${isStage ? "text-sm" : "text-xs"} ${cls.badge}`}
-                  >
-                    <HelpCircle className="w-3.5 h-3.5" /> Hint
-                  </button>
-                  <button
-                    type="button"
-                    disabled={arcadeBusy}
-                    onClick={() => void handleArcadeCall("end")}
-                    className={`px-2.5 py-2 rounded-lg border border-rose-500/40 bg-rose-500/15 text-rose-200 ${isStage ? "text-sm" : "text-xs"}`}
-                  >
-                    End
-                  </button>
-                </form>
-              </div>
-            ) : (
-              <div className={`${isStage ? "text-sm" : "text-xs"} text-slate-400`}>
-                Pick a game above or say &ldquo;Metis, let&apos;s play Trivia Duel&rdquo;.
-              </div>
-            )}
-
-            {arcadeMsg && <div className={`${isStage ? "text-sm" : "text-xs"} text-cyan-300`}>{arcadeMsg}</div>}
-          </div>
-
-          {/* Hands-Free Sidequest Co-Pilot */}
-          <div className={`rounded-xl border ${cls.border} ${cls.sub} p-3.5 space-y-2.5`}>
-            <div className="flex items-center justify-between gap-2">
-              <div className="flex items-center gap-2">
-                <Compass className="w-4 h-4 text-amber-400" />
-                <span className={`font-bold ${cls.textPrimary} ${isStage ? "text-lg" : "text-xs"}`}>
-                  Sidequest Hands-Free Co-Pilot
-                </span>
-              </div>
-              <button
-                type="button"
-                onClick={() => {
-                  if (controller.screenPeekActive) controller.stopScreenPeek();
-                  else void controller.startScreenPeek();
-                }}
-                className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border ${isStage ? "text-sm" : "text-xs"} font-semibold ${
-                  controller.screenPeekActive
-                    ? "bg-emerald-500/20 border-emerald-500/40 text-emerald-200"
-                    : cls.badge
-                }`}
-              >
-                <Monitor className="w-3.5 h-3.5" />
-                {controller.screenPeekActive ? "Screen Peek ON" : "Share Game Screen"}
-              </button>
-            </div>
-            <p className={`${isStage ? "text-sm" : "text-xs"} text-slate-400`}>
-              While gaming on Monitor 1, say &ldquo;Metis, find nearest copper ore on Sidequest&rdquo; or ask right here to focus pins on Monitor 2.
-            </p>
-            <form
-              onSubmit={(e) => {
-                e.preventDefault();
-                const q = sidequestQuery.trim();
-                if (!q) return;
-                setSidequestQuery("");
-                setActiveTab("chat");
-                void controller.sendChat(
-                  `In my active Sidequest game, help me with "${q}" spoiler-free and highlight matching pins on Monitor 2.`
-                );
-              }}
-              className="flex gap-2"
-            >
-              <input
-                type="text"
-                value={sidequestQuery}
-                onChange={(e) => setSidequestQuery(e.target.value)}
-                placeholder="Search Sidequest resource, quest, or crafting recipe..."
-                className={`flex-1 px-3 py-2 rounded-lg border ${isStage ? "text-base" : "text-xs"} select-text ${cls.input}`}
-              />
-              <button type="submit" className={`px-3.5 py-2 rounded-lg ${isStage ? "text-sm" : "text-xs"} font-bold ${cls.accentBtn}`}>
-                Ask &amp; Focus
-              </button>
-            </form>
-          </div>
-        </div>
+        <MetisArcadeTab
+          controller={controller}
+          isStage={isStage}
+          cls={cls}
+          onSwitchToChat={() => setActiveTab("chat")}
+        />
       )}
 
       {/* TAB 3: MEMORY & NUDGES */}

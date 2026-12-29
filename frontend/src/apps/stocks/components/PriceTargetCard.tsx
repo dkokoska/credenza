@@ -1,7 +1,8 @@
 import React, { useMemo, useState } from "react";
-import { BookmarkPlus, Check, LineChart, SlidersHorizontal, Target } from "lucide-react";
+import { BookmarkPlus, Check, LineChart, RefreshCw, SlidersHorizontal, Sparkles, Target, X } from "lucide-react";
 import type { PriceTargetHistoryPoint, PriceTargetModel } from "../types";
 import { fmtPct, fmtPrice } from "../utils/format";
+import { InfoTooltip } from "./InfoTooltip";
 
 interface Props {
   symbol: string;
@@ -13,6 +14,9 @@ interface Props {
   onTogglePlotOnChart?: () => void;
   onViewOnChart?: () => void;
   onEditPt?: () => void;
+  onSynthesizeEvidence?: (force?: boolean) => Promise<void> | void;
+  onClearSynthesis?: () => Promise<void> | void;
+  synthesizing?: boolean;
   onStageFromModel?: (patch: {
     target_entry?: number | null;
     stop_loss?: number | null;
@@ -56,6 +60,19 @@ function alignmentStyle(alignment?: string): string {
   }
 }
 
+function barLabelStyle(label?: string): string {
+  switch (label) {
+    case "Underpriced Bar":
+      return "bg-emerald-500/15 border-emerald-500/40 text-emerald-300";
+    case "Rich Bar":
+      return "bg-rose-500/15 border-rose-500/40 text-rose-300";
+    case "Optionality Bet":
+      return "bg-amber-500/15 border-amber-500/40 text-amber-300";
+    default:
+      return "bg-cyan-500/15 border-cyan-500/40 text-cyan-300";
+  }
+}
+
 export const PriceTargetCard: React.FC<Props> = ({
   symbol,
   priceTarget,
@@ -66,6 +83,9 @@ export const PriceTargetCard: React.FC<Props> = ({
   onTogglePlotOnChart,
   onViewOnChart,
   onEditPt,
+  onSynthesizeEvidence,
+  onClearSynthesis,
+  synthesizing = false,
   onStageFromModel,
 }) => {
   const [staging, setStaging] = useState(false);
@@ -162,6 +182,8 @@ export const PriceTargetCard: React.FC<Props> = ({
             <h3 className="text-sm font-bold text-slate-100 tracking-tight">
               {priceTarget.is_custom
                 ? `Custom Price Target — ${symbol}`
+                : priceTarget.pure_quant_target != null
+                ? `Economic Fair Value — ${symbol}`
                 : `Cycle-Adjusted Price Target — ${symbol}`}
             </h3>
           </div>
@@ -184,15 +206,25 @@ export const PriceTargetCard: React.FC<Props> = ({
                 className={`px-2 py-0.5 rounded border text-[11px] font-semibold ${regimeStyle(
                   priceTarget.weighting_regime
                 )}`}
-                title="Anchor weighting adapts dynamically to multi-year cycle risk"
               >
-                {priceTarget.weighting_regime}
+                <InfoTooltip term="dcf_accounting_lens" className="border-b-0">
+                  {priceTarget.weighting_regime}
+                </InfoTooltip>
               </span>
+              {priceTarget.moat_score != null && (
+                <span
+                  className="px-2 py-0.5 rounded border text-[11px] font-semibold bg-indigo-500/15 border-indigo-500/35 text-indigo-200 tabular-nums"
+                >
+                  <InfoTooltip term="moat_score" className="border-b-0">
+                    Moat {Math.round(priceTarget.moat_score)}/100
+                  </InfoTooltip>
+                </span>
+              )}
               <span
                 className={`px-2 py-0.5 rounded border text-[11px] font-semibold ${confidenceStyle(
                   priceTarget.confidence
                 )}`}
-                title="Confidence reflects anchor availability, XBRL history depth, consensus coverage, and target dispersion"
+                title="Confidence reflects cached qualitative evidence depth, analyst coverage, and target dispersion"
               >
                 {priceTarget.confidence} Confidence
               </span>
@@ -317,7 +349,9 @@ export const PriceTargetCard: React.FC<Props> = ({
 
         <div className="bg-slate-950/75 border border-slate-800 rounded-lg p-3 space-y-0.5">
           <div className="text-[10px] font-semibold uppercase tracking-wider text-slate-400">
-            Asymmetry &amp; vs. Street
+            <InfoTooltip term="asymmetry_rr" showIcon>
+              Asymmetry &amp; vs. Street
+            </InfoTooltip>
           </div>
           <div className="text-lg font-bold tabular-nums text-slate-100">
             {priceTarget.current_price <= priceTarget.bear_target ? (
@@ -496,49 +530,272 @@ export const PriceTargetCard: React.FC<Props> = ({
         </div>
       )}
 
-      {/* Anchor Breakdown Table */}
-      <div className="overflow-x-auto rounded-lg border border-slate-800/80 bg-slate-950/50">
-        <table className="w-full text-xs">
-          <thead className="bg-slate-950/90 text-[10px] uppercase tracking-wider text-slate-400 border-b border-slate-800/80">
-            <tr>
-              <th className="text-left py-2 px-3 font-semibold">Valuation Anchor</th>
-              <th className="text-right py-2 px-3 font-semibold">Weight</th>
-              <th className="text-right py-2 px-3 font-semibold">Implied</th>
-              <th className="text-right py-2 px-3 font-semibold">vs Cur</th>
-              <th className="text-left py-2 px-3 font-semibold">Assumptions</th>
-            </tr>
-          </thead>
-          <tbody className="divide-y divide-slate-800/60">
-            {priceTarget.anchors.map((a) => {
-              const diffPct =
-                priceTarget.current_price > 0
-                  ? (a.implied_price - priceTarget.current_price) / priceTarget.current_price
-                  : null;
-              return (
-                <tr key={a.id} className="hover:bg-slate-900/50">
-                  <td className="py-2 px-3 font-semibold text-slate-200 whitespace-nowrap">
-                    {a.name}
-                  </td>
-                  <td className="py-2 px-3 text-right tabular-nums text-indigo-300 font-semibold">
-                    {a.weight_pct.toFixed(1)}%
-                  </td>
-                  <td className="py-2 px-3 text-right tabular-nums font-bold text-slate-100">
-                    {fmtPrice(a.implied_price)}
-                  </td>
-                  <td
-                    className={`py-2 px-3 text-right tabular-nums font-semibold ${
-                      diffPct != null && diffPct >= 0 ? "text-emerald-400" : "text-rose-400"
+      {/* Phase 1 Valuation Bridge & 5Y Reverse DCF */}
+      {!priceTarget.is_custom && priceTarget.pure_quant_target != null ? (
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
+          {/* Left: Pure Quant DCF -> Evidence Adjustments -> Fair Value */}
+          <div className="rounded-lg border border-slate-800/80 bg-slate-950/55 p-3.5 space-y-2.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="text-[10.5px] font-semibold uppercase tracking-wider text-slate-300">
+                <InfoTooltip term="fair_value_bridge" showIcon>
+                  Fair Value Bridge
+                </InfoTooltip>
+              </span>
+              <div className="flex items-center gap-1.5">
+                {priceTarget.evidence_delta_usd != null && Math.abs(priceTarget.evidence_delta_usd) >= 0.01 && (
+                  <span
+                    className={`text-[11px] font-semibold tabular-nums ${
+                      priceTarget.evidence_delta_usd >= 0 ? "text-emerald-400" : "text-rose-400"
                     }`}
                   >
-                    {diffPct != null ? fmtPct(diffPct, true) : "—"}
-                  </td>
-                  <td className="py-2 px-3 text-slate-400">{a.summary}</td>
-                </tr>
-              );
-            })}
-          </tbody>
-        </table>
-      </div>
+                    Net {priceTarget.evidence_delta_usd >= 0 ? "+" : ""}{fmtPrice(priceTarget.evidence_delta_usd)} (
+                    {priceTarget.evidence_delta_pct != null
+                      ? `${priceTarget.evidence_delta_pct * 100 >= 0 ? "+" : ""}${(priceTarget.evidence_delta_pct * 100).toFixed(1)}%`
+                      : "0%"}
+                    )
+                  </span>
+                )}
+                {onSynthesizeEvidence && (() => {
+                  const hasSyn = Boolean(
+                    priceTarget.evidence_adjustments?.some((ev) => ev.id === "ai_synthesis")
+                  );
+                  return (
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => void onSynthesizeEvidence(hasSyn)}
+                        disabled={synthesizing}
+                        title={
+                          hasSyn
+                            ? "Re-run on-demand AI Valuation Synthesis across cached 10-Q/Call/Video evidence"
+                            : "Synthesize cached 10-Q, Diff, Earnings Call, and Video evidence into DCF levers (on-demand AI)"
+                        }
+                        className="inline-flex items-center gap-1 px-2 py-0.5 rounded border border-indigo-500/40 bg-indigo-500/15 hover:bg-indigo-500/25 text-indigo-200 text-[10px] font-semibold disabled:opacity-50 transition"
+                      >
+                        {synthesizing ? (
+                          <RefreshCw className="w-2.5 h-2.5 animate-spin" />
+                        ) : (
+                          <Sparkles className="w-2.5 h-2.5" />
+                        )}
+                        {synthesizing ? "Synthesizing..." : hasSyn ? "Re-run AI" : "AI Synthesis"}
+                      </button>
+                      {hasSyn && onClearSynthesis && (
+                        <button
+                          type="button"
+                          onClick={() => void onClearSynthesis()}
+                          disabled={synthesizing}
+                          title="Clear AI Valuation Synthesis and revert to deterministic evidence rules"
+                          className="inline-flex items-center px-1 py-0.5 rounded border border-slate-700 bg-slate-900 hover:bg-slate-800 text-slate-400 hover:text-slate-200 text-[10px] disabled:opacity-50 transition"
+                        >
+                          <X className="w-2.5 h-2.5" />
+                        </button>
+                      )}
+                    </>
+                  );
+                })()}
+              </div>
+            </div>
+
+            <div className="flex items-center justify-between text-xs py-1.5 px-2.5 rounded bg-slate-900/80 border border-slate-800/70">
+              <span className="text-slate-300 font-medium">
+                <InfoTooltip term="pure_quant_dcf" showIcon>
+                  Pure Quant 10Y DCF
+                </InfoTooltip>
+              </span>
+              <span className="font-bold tabular-nums text-slate-100">
+                {fmtPrice(priceTarget.pure_quant_target)}
+              </span>
+            </div>
+
+            {priceTarget.evidence_adjustments && priceTarget.evidence_adjustments.length > 0 ? (
+              <div className="space-y-1.5">
+                {priceTarget.evidence_adjustments.map((ev) => (
+                  <div
+                    key={ev.id}
+                    className="flex items-start justify-between gap-2 text-[11px] px-2.5 py-1.5 rounded border border-slate-800/60 bg-slate-900/40"
+                  >
+                    <div className="min-w-0 space-y-0.5">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span className="px-1.5 py-0.5 rounded bg-slate-800 text-[10px] font-semibold text-slate-200 whitespace-nowrap">
+                          {ev.source}
+                        </span>
+                        <span className="text-[10px] text-slate-500 tabular-nums">
+                          {ev.lever_summary}
+                        </span>
+                      </div>
+                      <div className="text-[10.5px] text-slate-400 leading-snug line-clamp-2">
+                        {ev.detail}
+                      </div>
+                    </div>
+                    <span
+                      className={`shrink-0 font-bold tabular-nums text-xs ${
+                        ev.delta_usd >= 0 ? "text-emerald-400" : "text-rose-400"
+                      }`}
+                    >
+                      {ev.delta_usd >= 0 ? "+" : ""}{fmtPrice(ev.delta_usd)}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            ) : (
+              <div className="text-[11px] text-slate-500 px-2.5 py-2 rounded border border-dashed border-slate-800/80">
+                No cached 10-Q/Call/Video evidence yet — run a Filing or Call Brief to layer qualitative adjustments.
+              </div>
+            )}
+
+            <div className="flex items-center justify-between text-xs py-1.5 px-2.5 rounded bg-indigo-500/10 border border-indigo-500/35">
+              <span className="font-semibold text-indigo-200">Fair Value</span>
+              <span className="font-bold tabular-nums text-indigo-100">
+                {fmtPrice(priceTarget.base_target)}
+              </span>
+            </div>
+          </div>
+
+          {/* Right: 5Y Reverse DCF ("Market-Implied Bar") + Cross-Checks */}
+          <div className="rounded-lg border border-slate-800/80 bg-slate-950/55 p-3.5 flex flex-col justify-between gap-3">
+            <div className="space-y-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[10.5px] font-semibold uppercase tracking-wider text-slate-300">
+                  <InfoTooltip term="reverse_dcf" showIcon>
+                    5Y Reverse DCF · Market-Implied Bar
+                  </InfoTooltip>
+                </span>
+                {priceTarget.reverse_dcf?.market_bar_label && (
+                  <span
+                    className={`px-2 py-0.5 rounded border text-[10px] font-semibold ${barLabelStyle(
+                      priceTarget.reverse_dcf.market_bar_label
+                    )}`}
+                  >
+                    {priceTarget.reverse_dcf.market_bar_label}
+                  </span>
+                )}
+              </div>
+
+              {priceTarget.reverse_dcf ? (
+                <>
+                  <div className="grid grid-cols-2 gap-2.5">
+                    <div className="rounded-lg border border-slate-800 bg-slate-900/65 p-2.5 space-y-0.5">
+                      <div className="text-[10px] uppercase tracking-wider text-slate-400">
+                        <InfoTooltip term="implied_5y_growth" showIcon>
+                          Implied 5Y Growth
+                        </InfoTooltip>
+                      </div>
+                      <div className="text-lg font-bold tabular-nums text-slate-100">
+                        {priceTarget.reverse_dcf.implied_5y_growth_pct != null
+                          ? `${priceTarget.reverse_dcf.implied_5y_growth_pct >= 0 ? "+" : ""}${priceTarget.reverse_dcf.implied_5y_growth_pct.toFixed(1)}%/yr`
+                          : "—"}
+                      </div>
+                      <div className="text-[10px] text-slate-400 tabular-nums">
+                        vs {priceTarget.reverse_dcf.consensus_5y_growth_pct != null
+                          ? `${priceTarget.reverse_dcf.consensus_5y_growth_pct >= 0 ? "+" : ""}${priceTarget.reverse_dcf.consensus_5y_growth_pct.toFixed(1)}%/yr`
+                          : "—"}{" "}
+                        cons.
+                      </div>
+                    </div>
+
+                    <div className="rounded-lg border border-slate-800 bg-slate-900/65 p-2.5 space-y-0.5">
+                      <div className="text-[10px] uppercase tracking-wider text-slate-400">
+                        <InfoTooltip term="implied_y5_exit" showIcon>
+                          Implied Y5 Exit
+                        </InfoTooltip>
+                      </div>
+                      <div className="text-lg font-bold tabular-nums text-slate-100">
+                        {priceTarget.reverse_dcf.implied_exit_multiple != null
+                          ? `${priceTarget.reverse_dcf.implied_exit_multiple.toFixed(1)}${priceTarget.reverse_dcf.exit_unit || "x"}`
+                          : "—"}
+                      </div>
+                      <div className="text-[10px] text-slate-400 tabular-nums">
+                        at cons. growth (econ {priceTarget.reverse_dcf.assumed_exit_multiple != null
+                          ? `${priceTarget.reverse_dcf.assumed_exit_multiple.toFixed(1)}${priceTarget.reverse_dcf.exit_unit || "x"}`
+                          : "—"})
+                      </div>
+                    </div>
+                  </div>
+                  <p className="text-[11px] text-slate-400 leading-snug">
+                    {priceTarget.reverse_dcf.summary}
+                  </p>
+                </>
+              ) : (
+                <div className="text-[11px] text-slate-500 py-2">
+                  Reverse DCF unavailable for current inputs.
+                </div>
+              )}
+            </div>
+
+            {/* Reference Cross-Checks (0% weight) */}
+            <div className="border-t border-slate-800/80 pt-2.5 flex flex-wrap items-center justify-between gap-2 text-[11px]">
+              <span className="text-[10px] uppercase tracking-wider text-slate-500 font-semibold">
+                <InfoTooltip term="cross_checks" showIcon>
+                  Cross-Checks (0% wt)
+                </InfoTooltip>
+              </span>
+              <div className="flex flex-wrap items-center gap-3 tabular-nums text-slate-300">
+                <span>
+                  Peer Implied:{" "}
+                  <strong className="text-slate-100">
+                    {priceTarget.cross_checks?.peer_implied_pt != null
+                      ? fmtPrice(priceTarget.cross_checks.peer_implied_pt)
+                      : "—"}
+                  </strong>
+                  {priceTarget.cross_checks?.peer_median_pe != null && (
+                    <span className="text-slate-500"> ({priceTarget.cross_checks.peer_median_pe.toFixed(1)}x)</span>
+                  )}
+                </span>
+                <span>
+                  Street Mean:{" "}
+                  <strong className="text-amber-300">
+                    {effectiveWs != null ? fmtPrice(effectiveWs) : "—"}
+                  </strong>
+                </span>
+              </div>
+            </div>
+          </div>
+        </div>
+      ) : (
+        /* Legacy Anchor Breakdown Table (Custom PT / legacy payload fallback) */
+        <div className="overflow-x-auto rounded-lg border border-slate-800/80 bg-slate-950/50">
+          <table className="w-full text-xs">
+            <thead className="bg-slate-950/90 text-[10px] uppercase tracking-wider text-slate-400 border-b border-slate-800/80">
+              <tr>
+                <th className="text-left py-2 px-3 font-semibold">Valuation Anchor</th>
+                <th className="text-right py-2 px-3 font-semibold">Weight</th>
+                <th className="text-right py-2 px-3 font-semibold">Implied</th>
+                <th className="text-right py-2 px-3 font-semibold">vs Cur</th>
+                <th className="text-left py-2 px-3 font-semibold">Assumptions</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-800/60">
+              {priceTarget.anchors.map((a) => {
+                const diffPct =
+                  priceTarget.current_price > 0
+                    ? (a.implied_price - priceTarget.current_price) / priceTarget.current_price
+                    : null;
+                return (
+                  <tr key={a.id} className="hover:bg-slate-900/50">
+                    <td className="py-2 px-3 font-semibold text-slate-200 whitespace-nowrap">
+                      {a.name}
+                    </td>
+                    <td className="py-2 px-3 text-right tabular-nums text-indigo-300 font-semibold">
+                      {a.weight_pct.toFixed(1)}%
+                    </td>
+                    <td className="py-2 px-3 text-right tabular-nums font-bold text-slate-100">
+                      {fmtPrice(a.implied_price)}
+                    </td>
+                    <td
+                      className={`py-2 px-3 text-right tabular-nums font-semibold ${
+                        diffPct != null && diffPct >= 0 ? "text-emerald-400" : "text-rose-400"
+                      }`}
+                    >
+                      {diffPct != null ? fmtPct(diffPct, true) : "—"}
+                    </td>
+                    <td className="py-2 px-3 text-slate-400">{a.summary}</td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+      )}
 
       {/* Footer Note */}
       <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-400">

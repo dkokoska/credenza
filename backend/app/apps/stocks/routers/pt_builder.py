@@ -86,3 +86,43 @@ def delete_custom_pt(symbol: str):
         raise HTTPException(status_code=404, detail=str(exc))
     finally:
         conn.close()
+
+
+@router.post("/{symbol}/synthesize-evidence")
+def post_synthesize_evidence(
+    symbol: str,
+    force_refresh: bool = Query(default=False),
+):
+    from ..pt_builder_ai import synthesize_valuation_evidence
+
+    conn = get_connection()
+    try:
+        return synthesize_valuation_evidence(conn, symbol, force_refresh=force_refresh)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    finally:
+        conn.close()
+
+
+@router.delete("/{symbol}/synthesize-evidence")
+def delete_synthesize_evidence(symbol: str):
+    from ..pt_builder_ai import clear_valuation_synthesis
+
+    conn = get_connection()
+    try:
+        return clear_valuation_synthesis(conn, symbol)
+    finally:
+        conn.close()
+
+
+@router.post("/{symbol}/draft-sotp")
+def post_draft_sotp(symbol: str):
+    from ..pt_builder_ai import draft_sotp_segments
+
+    conn = get_connection()
+    try:
+        return draft_sotp_segments(conn, symbol)
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+    finally:
+        conn.close()

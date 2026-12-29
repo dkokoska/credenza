@@ -24,7 +24,9 @@ BACKEND_CORE_FILES: tuple[str, ...] = (
     "agent_router.py",
     "agent_runtime.py",
     "agent_toolkits.py",
+    "alexandria_client.py",
     "alpha_lock.py",
+    "cache_utils.py",
     "curated_lists.py",
     "curated_lists_router.py",
     "database.py",
@@ -32,14 +34,36 @@ BACKEND_CORE_FILES: tuple[str, ...] = (
     "desk_weather.py",
     "desk_window.py",
     "firecrawl_client.py",
+    "gpu_probe.py",
     "live_router.py",
     "llm.py",
+    "llm_local.py",
     "media_feeds.py",
     "metis_agent.py",
+    "metis_arcade.py",
+    "metis_briefings.py",
+    "metis_constants.py",
+    "metis_cowatch.py",
     "metis_db.py",
+    "metis_debate.py",
     "metis_gmail.py",
+    "metis_listen.py",
+    "metis_memory.py",
+    "metis_mood.py",
+    "metis_nooner.py",
+    "metis_tools.py",
+    "metis_proactive.py",
+    "metis_rituals.py",
     "metis_router.py",
+    "metis_shows.py",
+    "metis_slash_commands.py",
+    "metis_socratic.py",
+    "metis_suite_tools.py",
+    "metis_tasks.py",
     "metis_telegram.py",
+    "metis_tool_pruning.py",
+    "metis_tts.py",
+    "metis_web_search.py",
     "registry.py",
     "runtime_scope.py",
     "scheduler.py",
@@ -574,6 +598,10 @@ FRONTEND_PUBLIC_FILES: tuple[str, ...] = (
     "alpha-icon-512.png",
     "alpha-apple-touch-icon.png",
     "manifest-alpha.webmanifest",
+    "metis/metis-idle.png",
+    "metis/metis-blink.png",
+    "metis/metis-speak.png",
+    "metis/metis-depth.png",
     "sw.js",
 )
 
@@ -681,7 +709,7 @@ def export_standalone_alpha(out_dir: Path, *, clean: bool = False) -> dict:
     # Trim package.json to Alpha-only metadata & scripts
     pkg = json.loads((REPO_ROOT / "frontend/package.json").read_text(encoding="utf-8"))
     pkg["name"] = "alpha-standalone-frontend"
-    pkg["version"] = "1.3.0"
+    pkg["version"] = "1.5.0"
     pkg["scripts"] = {
         "dev": "vite --config vite.alpha.config.ts",
         "dev:alpha": "vite --config vite.alpha.config.ts",
@@ -862,6 +890,18 @@ export function formatSnapshotAge(_iso?: string | null): string {
     (out_dir / ".github/workflows/docker.yml").write_text(ALPHA_DOCKER_YML, encoding="utf-8")
     (out_dir / "vercel.json").write_text(ALPHA_VERCEL_JSON, encoding="utf-8")
     (out_dir / "README.md").write_text(ALPHA_README_MD, encoding="utf-8")
+
+    # 3b. Scrub optional show references when running alongside tools/sync_public.py
+    _scrub_fn = None
+    try:
+        from .sync_public import _scrub_public_show_references as _scrub_fn
+    except ImportError:
+        try:
+            from sync_public import _scrub_public_show_references as _scrub_fn
+        except ImportError:
+            _scrub_fn = None
+    if _scrub_fn is not None:
+        _scrub_fn(out_dir)
 
     # 4. Run zero-trace hygiene audit
     errors = audit_exported_tree(out_dir)

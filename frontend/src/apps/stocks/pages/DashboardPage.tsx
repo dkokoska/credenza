@@ -4,6 +4,7 @@ import { api } from "../api";
 import type { AcademyMetricContext } from "../components/AcademyMetricDrawer";
 import { AiRatingBadge } from "../components/AiRatingBadge";
 import { daysUntil } from "../components/CatalystsPanel";
+import { InfoTooltip } from "../components/InfoTooltip";
 import { PreBuyPillButton } from "../components/PreBuyPillButton";
 import type {
   HydrationStatus,
@@ -1915,7 +1916,11 @@ export const DashboardPage: React.FC<Props> = ({
             </div>
 
             <div className="space-y-1">
-              <span className="text-[11px] text-slate-400 block">PEG FWD</span>
+              <span className="text-[11px] text-slate-400 block">
+                <InfoTooltip term="peg_fwd" showIcon>
+                  PEG FWD
+                </InfoTooltip>
+              </span>
               <div className="flex gap-1.5">
                 <input
                   type="number"
@@ -1937,7 +1942,11 @@ export const DashboardPage: React.FC<Props> = ({
             </div>
 
             <div className="space-y-1">
-              <span className="text-[11px] text-slate-400 block">P/E FWD</span>
+              <span className="text-[11px] text-slate-400 block">
+                <InfoTooltip term="pe_fwd" showIcon>
+                  P/E FWD
+                </InfoTooltip>
+              </span>
               <div className="flex gap-1.5">
                 <input
                   type="number"
@@ -1993,7 +2002,11 @@ export const DashboardPage: React.FC<Props> = ({
             </div>
 
             <div className="space-y-1">
-              <span className="text-[11px] text-slate-400 block">RSI (14)</span>
+              <span className="text-[11px] text-slate-400 block">
+                <InfoTooltip term="rsi_14" showIcon>
+                  RSI (14)
+                </InfoTooltip>
+              </span>
               <div className="flex gap-1.5">
                 <input
                   type="number"

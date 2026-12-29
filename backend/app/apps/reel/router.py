@@ -15,6 +15,7 @@ from .db import (
     delete_channel,
     delete_folder,
     delete_saved_query,
+    get_credenza_folder_map,
     get_public_status,
     get_reel_connection,
     get_setting,
@@ -30,6 +31,7 @@ from .db import (
     query_feed_videos,
     remove_from_queue,
     reorder_queue,
+    set_credenza_channel_folder,
     set_settings_bulk,
     update_channel,
     update_folder,
@@ -294,9 +296,34 @@ def read_channels(include_credenza: bool = Query(default=False)):
     try:
         items = list_channels(conn)
         if include_credenza:
-            existing = {c["channel_id"] for c in items}
+            existing_map = {c["channel_id"]: c for c in items}
+            cf_map = get_credenza_folder_map(conn)
+            virtual_only: List[Dict[str, Any]] = []
             for cch in load_credenza_suite_channels():
-                if cch["channel_id"] not in existing:
+                cid = cch["channel_id"]
+                if cid in existing_map:
+                    existing_map[cid]["credenza_apps"] = cch.get("credenza_apps")
+                else:
+                    ov = cf_map.get(cid)
+                    if ov:
+                        cch["folder_id"] = ov["folder_id"]
+                        cch["folder_name"] = ov["folder_name"]
+                        cch["folder_color"] = ov["folder_color"]
+                    else:
+                        cch["folder_id"] = None
+                        cch["folder_name"] = None
+                        cch["folder_color"] = None
+                    virtual_only.append(cch)
+            if virtual_only:
+                vcids = [c["channel_id"] for c in virtual_only]
+                placeholders = ",".join("?" for _ in vcids)
+                cnt_rows = conn.execute(
+                    f"SELECT channel_id, COUNT(*) AS cnt FROM reel_videos WHERE channel_id IN ({placeholders}) GROUP BY channel_id",
+                    vcids,
+                ).fetchall()
+                cnt_map = {r["channel_id"]: int(r["cnt"]) for r in cnt_rows}
+                for cch in virtual_only:
+                    cch["video_count"] = cnt_map.get(cch["channel_id"], 0)
                     items.append(cch)
         return items
     finally:
@@ -345,9 +372,35 @@ def patch_channel(channel_id: str, payload: ReelChannelUpdate):
             clear_folder=payload.clear_folder,
             enabled=payload.enabled,
         )
-        if not updated:
+        if updated:
+            return updated
+        cred_match = next(
+            (c for c in load_credenza_suite_channels() if c["channel_id"] == channel_id),
+            None,
+        )
+        if not cred_match:
             raise HTTPException(status_code=404, detail="Channel not found.")
-        return updated
+        set_credenza_channel_folder(
+            conn,
+            channel_id,
+            payload.folder_id,
+            clear_folder=payload.clear_folder,
+        )
+        ov = get_credenza_folder_map(conn).get(channel_id)
+        if ov:
+            cred_match["folder_id"] = ov["folder_id"]
+            cred_match["folder_name"] = ov["folder_name"]
+            cred_match["folder_color"] = ov["folder_color"]
+        else:
+            cred_match["folder_id"] = None
+            cred_match["folder_name"] = None
+            cred_match["folder_color"] = None
+        cnt = conn.execute(
+            "SELECT COUNT(*) FROM reel_videos WHERE channel_id = ?",
+            (channel_id,),
+        ).fetchone()[0]
+        cred_match["video_count"] = int(cnt)
+        return cred_match
     finally:
         conn.close()
 
@@ -401,7 +454,16 @@ def post_auto_categorize_channels(payload: Optional[ReelAutoCategorizeRequest] =
     conn = get_reel_connection()
     try:
         only_unfiled = bool(payload.only_unfiled) if payload is not None else True
-        return propose_channel_categories(conn, only_unfiled=only_unfiled)
+        eff_credenza = (
+            payload.include_credenza
+            if (payload is not None and payload.include_credenza is not None)
+            else (get_setting(conn, "include_credenza_channels", "0") == "1")
+        )
+        return propose_channel_categories(
+            conn,
+            only_unfiled=only_unfiled,
+            include_credenza=eff_credenza,
+        )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     finally:

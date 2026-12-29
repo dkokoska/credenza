@@ -2,6 +2,7 @@ import React, { useState } from "react";
 import { Check, Sparkles } from "lucide-react";
 import type { TechnicalOverview } from "../types";
 import { fmtPrice } from "../utils/format";
+import { InfoTooltip } from "./InfoTooltip";
 
 interface StagePatch {
   target_entry?: number | null;
@@ -118,16 +119,17 @@ export const TechnicalLevelsGrid: React.FC<Props> = ({ overview, onStageLevel })
 
           {extPct != null && (
             <span
-              title="Price stretch relative to the 50-day SMA"
               className={`px-2 py-0.5 rounded border text-[10px] font-semibold tabular-nums ${
                 extPct >= 0.18
                   ? "bg-amber-500/15 border-amber-500/40 text-amber-300"
                   : "bg-slate-900 border-slate-700 text-slate-300"
               }`}
             >
-              50D Stretch: {extPct >= 0 ? "+" : ""}
-              {(extPct * 100).toFixed(1)}%
-              {extAtr != null ? ` (${extAtr >= 0 ? "+" : ""}${extAtr.toFixed(1)} ATR)` : ""}
+              <InfoTooltip term="sma_stretch" className="border-b-0">
+                50D Stretch: {extPct >= 0 ? "+" : ""}
+                {(extPct * 100).toFixed(1)}%
+                {extAtr != null ? ` (${extAtr >= 0 ? "+" : ""}${extAtr.toFixed(1)} ATR)` : ""}
+              </InfoTooltip>
             </span>
           )}
         </div>

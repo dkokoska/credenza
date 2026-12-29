@@ -1,6 +1,6 @@
 from datetime import datetime, timezone
 import sqlite3
-from typing import Any, Dict, List, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 from .agent_runtime import AppAgentSpec, SamplePromptSpec, add_action_card, register_app_agent
 from .plugins import discover_app_plugins
@@ -117,6 +117,33 @@ STOCKS_TOOLS: List[Dict[str, Any]] = [
         },
     },
     {
+        "name": "lookup_alexandria_market_intel",
+        "description": (
+            "Query Firecrawl Alexandria market intelligence (SQLite-cached, 150 cr/day soft cap) & free ECB FX: "
+            "ECB FX reference rates/conversions via Frankfurter ('fx_ecb', 0 cr, 6h cache), "
+            "CME FedWatch FOMC rate probabilities ('fedwatch', 5 cr, 6h cache), Quiver Congress STOCK Act trades "
+            "('quiver_congress', 5 cr), 13F institutional holders ('quiver_institutions', 5 cr), analyst targets "
+            "('quiver_targets', 5 cr), CNBC batch quotes ('cnbc_quotes', 5 cr), or Benzinga click-only catalyst/rating "
+            "feeds ('benzinga_wiims' 45 cr, 'benzinga_ratings' 30 cr — only use Benzinga when explicitly requested)."
+        ),
+        "parameters": {
+            "type": "OBJECT",
+            "properties": {
+                "kind": {
+                    "type": "STRING",
+                    "description": "One of: fx_ecb, fedwatch, quiver_congress, quiver_institutions, quiver_targets, benzinga_wiims, benzinga_ratings, cnbc_quotes.",
+                },
+                "symbol": {"type": "STRING", "description": "Single ticker symbol e.g. 'NVDA' (or 'EUR/USD' for fx_ecb)."},
+                "symbols": {"type": "ARRAY", "items": {"type": "STRING"}, "description": "Up to 20 ticker symbols for cnbc_quotes."},
+                "from_ccy": {"type": "STRING", "description": "Optional 3-letter source currency for fx_ecb conversion (e.g. 'USD')."},
+                "to_ccy": {"type": "STRING", "description": "Optional 3-letter target currency for fx_ecb conversion (e.g. 'EUR')."},
+                "amount": {"type": "NUMBER", "description": "Optional amount to convert for fx_ecb (default 1)."},
+                "force": {"type": "BOOLEAN", "description": "Bypass cache and refresh live (default false)."},
+            },
+            "required": ["kind"],
+        },
+    },
+    {
         "name": "get_tactical_outlook_and_bargains",
         "description": (
             "Compute the 2-5 business day Tactical Market Outlook (-100 to +100 across VIX/VIX3M, internal breadth, SPY RSI-2, HYG/IEF & RSP credit/equal-weight, CLV flow, carry/rates) "
@@ -152,6 +179,48 @@ STOCKS_TOOLS: List[Dict[str, Any]] = [
         },
     },
     {
+        "name": "audit_playbook_and_swap",
+        "description": (
+            "Audit the live portfolio against Alpha Playbook rules (holding cap, position/sector cap breaches, "
+            "sub-floor dust positions, cash buffer, No-Fly exclusions) and optionally simulate a one-in/one-out swap."
+        ),
+        "parameters": {
+            "type": "OBJECT",
+            "properties": {
+                "buy_symbol": {"type": "STRING", "description": "Optional ticker to simulate buying."},
+                "sell_symbol": {"type": "STRING", "description": "Optional holding to sell to fund the swap (full exit)."},
+                "buy_amount_usd": {"type": "NUMBER", "description": "Optional dollar size for the simulated buy (defaults to Pre-Buy planned amount or $10,000)."},
+            },
+        },
+    },
+    {
+        "name": "get_macro_horizon_and_fx",
+        "description": (
+            "Fetch the 4-quadrant Macro Horizon synthesis (quadrant, growth/inflation axes, drift, action posture, "
+            "divergences, Kalshi/Polymarket odds, CFTC institutional positioning), CME Group FedWatch FOMC rate odds, "
+            "and free Frankfurter ECB FX reference rates."
+        ),
+        "parameters": {
+            "type": "OBJECT",
+            "properties": {
+                "force_refresh": {"type": "BOOLEAN", "description": "Bypass the 4h Macro Horizon cache (default false)."},
+            },
+        },
+    },
+    {
+        "name": "inspect_target_lock_pt",
+        "description": (
+            "Inspect Target Lock price-target models, published custom PTs, DCF/multiples/Wall Street breakdowns, "
+            "bear/base/bull range, and calibration audit across Alpha."
+        ),
+        "parameters": {
+            "type": "OBJECT",
+            "properties": {
+                "symbol": {"type": "STRING", "description": "Optional ticker symbol (omit to list all published custom PTs & calibration audit)."},
+            },
+        },
+    },
+    {
         "name": "save_stock_research_note",
         "description": "Save a concise research memo/thesis note onto a stock record in stocks.db.",
         "parameters": {
@@ -167,52 +236,52 @@ STOCKS_TOOLS: List[Dict[str, Any]] = [
 
 STOCKS_PROMPTS: List[SamplePromptSpec] = [
     SamplePromptSpec(
-        id="garp_breakouts",
-        tag="Screening",
-        level="Beginner",
-        title="Find Top GARP & Score Leaders",
-        what_you_learn="Screens your SQLite universe by composite score, valuation, growth, and RSI setup.",
-        prompt="Screen my watchlist for the top 8 highest-scoring non-benchmark stocks, compare their forward P/E, PEG, RSI-14, and price-target upside, and highlight the cleanest risk/reward entries.",
+        id="playbook_audit",
+        tag="Playbook",
+        level="Core",
+        title="Playbook, Cash & Concentration Audit",
+        what_you_learn="Audits holding cap (x/19), position/sector breaches, dust lots, cash buffer, and No-Fly rules.",
+        prompt="Run audit_playbook_and_swap and get_portfolio_and_prebuy. Give me a crisp Playbook audit covering holding count vs cap, cash buffer, any position/sector breaches or dust lots, and the single highest-impact trim or rebalance move.",
     ),
     SamplePromptSpec(
-        id="portfolio_audit",
-        tag="Portfolio Risk",
-        level="Beginner",
-        title="Audit My Portfolio Concentration & Cash",
-        what_you_learn="Cross-checks live holdings, sector weights, cash buffer, and Pre-Buy candidates.",
-        prompt="Load my Portfolio and Pre-Buy Pad. Audit sector concentration, biggest winners/losers, cash allocation, and suggest which Pre-Buy candidate best diversifies what I already own.",
+        id="macro_fedwatch_fx",
+        tag="Macro × FX",
+        level="Core",
+        title="Macro Quadrant, FedWatch & ECB FX",
+        what_you_learn="Synthesizes 4-quadrant regime, CFTC positioning, Kalshi/Polymarket odds, CME FedWatch, and free ECB FX.",
+        prompt="Call get_macro_horizon_and_fx and compare it against my current portfolio sectors. Summarize the macro quadrant, drift, next FOMC FedWatch odds, USD/ECB FX pulse, and any sector tilts I should tighten or press.",
     ),
     SamplePromptSpec(
-        id="stage_setup",
-        tag="Execution",
-        level="Intermediate",
-        title="Evaluate Two Tickers & Stage the Winner",
-        what_you_learn="Compares fundamentals/technicals/catalysts side-by-side and writes a Pre-Buy plan directly to the DB.",
-        prompt="Inspect AAPL and MSFT in detail, compare their composite score, forward valuation, durability, and technical trend, and stage the stronger setup in my Pre-Buy Pad with a realistic target entry and stop loss.",
+        id="bargain_tactical",
+        tag="Tactical Radar",
+        level="Core",
+        title="2–5D Tactical & Bargain Capitulation Hunt",
+        what_you_learn="Ranks quality dislocations vs falling knives with tactical regime posture and tranche sizing.",
+        prompt="Run get_tactical_outlook_and_bargains. Report the 2–5D tactical score, top stabilized quality bargains vs falling knives, and recommended tranche sizing for the strongest setup.",
     ),
     SamplePromptSpec(
-        id="insider_clusters",
-        tag="Insider Flow",
-        level="Intermediate",
-        title="Check Insider Buying & Macro Pulse",
-        what_you_learn="Combines SEC Form 4 insider activity with macro market sentiment indicators.",
-        prompt="Pull the latest macro market sentiment signals and recent Form 4 insider transactions, then cross-check if any notable insider purchases overlap with high-scoring stocks in my universe.",
+        id="target_lock_audit",
+        tag="Target Lock",
+        level="Core",
+        title="Target Lock PT & Margin-of-Safety Scan",
+        what_you_learn="Cross-checks published custom Target Lock PTs, calibration audit, and watchlist upside spreads.",
+        prompt="Call inspect_target_lock_pt (no symbol) and screen_watchlist_stocks. Rank my highest margin-of-safety ideas comparing published Target Lock PTs, baseline models, and current RSI setups.",
     ),
     SamplePromptSpec(
-        id="oversold_quality",
-        tag="Technical Pullbacks",
-        level="Advanced",
-        title="Hunt Oversold High-Durability Pullbacks",
-        what_you_learn="Finds quality businesses trading near oversold RSI levels with intact 200-day trends.",
-        prompt="Screen my watchlist for stocks with composite score >= 60 and inspect the ones with lower RSI-14 or pullback setups near key SMAs. Rank the top 3 turnaround candidates with bull/base/bear targets.",
+        id="smart_money_flow",
+        tag="Alt Data",
+        level="Core",
+        title="Insiders, Congress & 13F Smart Money",
+        what_you_learn="Combines free SEC Form 4 activity with cached Quiver Congress/13F alt data on conviction tickers.",
+        prompt="Pull get_insider_and_market_pulse for SEC Form 4 buying and screen the top 5 high-scoring watchlist names. For the top 1–2 conviction overlaps, run Quiver Congress/13F lookup via lookup_alexandria_market_intel (avoid Benzinga unless needed).",
     ),
     SamplePromptSpec(
-        id="thesis_note",
-        tag="Research Memo",
-        level="Beginner",
-        title="Write & Save a Concise Stock Thesis",
-        what_you_learn="Builds a structured bull/bear summary from DB metrics and saves it to the stock's note field.",
-        prompt="Inspect NVDA (or my top portfolio holding), check its valuation, growth, durability, and catalyst dates, write a 4-bullet investment thesis with key risks, and save it to the ticker's research notes.",
+        id="swap_lab",
+        tag="Swap Lab",
+        level="Core",
+        title="One-In / One-Out Playbook Swap Lab",
+        what_you_learn="Pairs the top Antechamber Buy-Zone candidate against the weakest holding and simulates the swap.",
+        prompt="Load my Portfolio and Antechamber via get_portfolio_and_prebuy, identify my best ready Buy-Zone candidate and my weakest or dust holding, then simulate a one-in/one-out swap with audit_playbook_and_swap showing post-swap weights, cash delta, and Playbook compliance.",
     ),
 ]
 
@@ -444,6 +513,189 @@ def _exec_stocks_tool_impl(
         conn.execute("UPDATE stocks SET notes = ? WHERE UPPER(symbol) = ?", (notes[:4000], sym))
         conn.commit()
         return {"symbol": sym, "saved": True}, f"Saved research note for {sym}"
+
+    if fn == "audit_playbook_and_swap":
+        from ..apps.stocks.models import PortfolioSwapSimulateRequest, SwapFundingLegInput
+        from ..apps.stocks.playbook import get_investor_profile, match_no_fly_exclusions
+        from ..apps.stocks import portfolio as _portfolio_mod
+        from ..apps.stocks.portfolio import simulate_portfolio_swap
+
+        profile = get_investor_profile(conn)
+        port = _portfolio_mod.get_portfolio_summary(conn)
+        holdings = list(port.get("holdings") or [])
+        total_val = float(port.get("total_value") or 0.0)
+        cash = float(port.get("cash") or 0.0)
+        cash_pct = round((cash / total_val) * 100.0, 2) if total_val > 0 else 0.0
+
+        audit: Dict[str, Any] = {
+            "holdings_count": len(holdings),
+            "max_holdings": int(port.get("max_holdings") or profile.get("max_holdings") or 19),
+            "total_value": round(total_val, 2),
+            "cash": round(cash, 2),
+            "cash_pct": cash_pct,
+            "target_cash_floor_pct": float(profile.get("cash_floor_pct") or 0.0),
+            "position_cap_breaches": port.get("position_cap_breaches") or [],
+            "sector_cap_breaches": port.get("sector_cap_breaches") or [],
+            "sub_floor_positions": port.get("sub_floor_positions") or [],
+            "no_fly_breaches": port.get("no_fly_breaches") or [],
+            "playbook_rules": list(profile.get("playbook_rules") or [])[:12],
+        }
+
+        buy_sym = str(args.get("buy_symbol") or "").strip().upper()
+        sell_sym = str(args.get("sell_symbol") or "").strip().upper()
+        buy_amt_raw = args.get("buy_amount_usd")
+        swap_sim: Optional[Dict[str, Any]] = None
+        no_fly_hit: List[str] = []
+
+        if buy_sym:
+            srow = conn.execute(
+                "SELECT symbol, name, sector, industry FROM stocks WHERE UPPER(symbol) = ?",
+                (buy_sym,),
+            ).fetchone()
+            if srow:
+                no_fly_hit = match_no_fly_exclusions(
+                    profile.get("no_fly_exclusions") or [],
+                    symbol=str(srow["symbol"] or buy_sym),
+                    name=str(srow["name"] or ""),
+                    sector=str(srow["sector"] or ""),
+                    industry=str(srow["industry"] or ""),
+                )
+            pb_row = conn.execute(
+                "SELECT planned_amount FROM prebuy_items WHERE UPPER(symbol) = ?",
+                (buy_sym,),
+            ).fetchone()
+            eff_amt = float(buy_amt_raw) if buy_amt_raw else (
+                float(pb_row["planned_amount"]) if (pb_row and pb_row["planned_amount"]) else 10000.0
+            )
+            legs = [SwapFundingLegInput(symbol=sell_sym, mode="full_exit")] if sell_sym else []
+            try:
+                raw_sim = simulate_portfolio_swap(
+                    conn,
+                    PortfolioSwapSimulateRequest(buy_symbol=buy_sym, buy_amount_usd=eff_amt, funding_legs=legs),
+                )
+                swap_sim = raw_sim.model_dump() if hasattr(raw_sim, "model_dump") else dict(raw_sim)
+            except ValueError as exc:
+                swap_sim = {"error": str(exc)}
+
+            add_action_card(
+                cards,
+                {
+                    "id": f"swap-{buy_sym}-{sell_sym or 'cash'}",
+                    "title": f"Swap Audit: {buy_sym}" + (f" ← {sell_sym}" if sell_sym else ""),
+                    "subtitle": f"${eff_amt:,.0f} · {len(holdings)}/{audit['max_holdings']} holdings",
+                    "badge": "Playbook",
+                    "action_hash": f"#/stock/{buy_sym}",
+                },
+            )
+            summary = f"Audited Playbook & swap ({buy_sym}" + (f" from {sell_sym}" if sell_sym else "") + ")"
+        else:
+            add_action_card(
+                cards,
+                {
+                    "id": "playbook-audit",
+                    "title": "Playbook Audit",
+                    "subtitle": f"{len(holdings)}/{audit['max_holdings']} holdings · Cash {cash_pct:.1f}%",
+                    "badge": "Playbook",
+                    "action_hash": "#/portfolio",
+                },
+            )
+            summary = f"Audited Playbook: {len(holdings)}/{audit['max_holdings']} holdings, Cash {cash_pct:.1f}%"
+
+        return {"audit": audit, "no_fly_matches": no_fly_hit, "swap_simulation": swap_sim}, summary
+
+    if fn == "get_macro_horizon_and_fx":
+        from ..apps.stocks.macro_engine import get_macro_horizon
+
+        raw_macro = get_macro_horizon(conn, force_refresh=bool(args.get("force_refresh", False)))
+        macro = raw_macro.model_dump() if hasattr(raw_macro, "model_dump") else dict(raw_macro)
+        quad = str(macro.get("quadrant") or "Unknown")
+        score = macro.get("composite_score")
+        compact = {
+            "market_date_et": macro.get("market_date_et"),
+            "quadrant": quad,
+            "composite_score": score,
+            "regime_label": macro.get("regime_label"),
+            "tone": macro.get("tone"),
+            "growth_axis": macro.get("growth_axis"),
+            "inflation_axis": macro.get("inflation_axis"),
+            "drift_target": macro.get("drift_target"),
+            "drift_label": macro.get("drift_label"),
+            "action_posture": macro.get("action_posture"),
+            "pillars": [
+                {
+                    "name": p.get("name") or p.get("key"),
+                    "score": p.get("score"),
+                    "tone": p.get("tone"),
+                    "summary": p.get("summary") or p.get("detail"),
+                }
+                for p in (macro.get("pillars") or [])[:8]
+                if isinstance(p, dict)
+            ],
+            "divergences": list(macro.get("divergences") or [])[:6],
+            "prediction_markets": list(macro.get("prediction_markets") or [])[:6],
+            "cftc_positioning": list(macro.get("cftc_positioning") or [])[:6],
+            "fedwatch": macro.get("fedwatch"),
+            "fx_ecb": macro.get("fx_ecb"),
+        }
+        add_action_card(
+            cards,
+            {
+                "id": "macro-horizon-card",
+                "title": f"Macro: {quad} ({score})",
+                "subtitle": str(macro.get("regime_label") or "4-quadrant regime synthesis"),
+                "badge": "Macro",
+                "action_hash": "#/macro",
+            },
+        )
+        return compact, f"Macro Horizon: {quad} (score {score})"
+
+    if fn == "inspect_target_lock_pt":
+        from ..apps.stocks.pt_builder import (
+            get_pt_calibration_audit,
+            list_custom_pts,
+            load_pt_builder_context,
+        )
+
+        sym = str(args.get("symbol") or "").strip().upper()
+        if sym:
+            raw_ctx = load_pt_builder_context(conn, sym, live_refresh=False)
+            ctx = raw_ctx.model_dump() if hasattr(raw_ctx, "model_dump") else dict(raw_ctx)
+            add_action_card(
+                cards,
+                {
+                    "id": f"pt-lock-{sym}",
+                    "title": f"Target Lock: {sym}",
+                    "subtitle": "Open interactive PT Builder & valuation breakdown",
+                    "badge": "Target Lock",
+                    "action_hash": f"#/pt-builder/{sym}",
+                },
+            )
+            return {"symbol": sym, "target_lock": ctx}, f"Loaded Target Lock PT context for {sym}"
+
+        raw_custom = list_custom_pts(conn)
+        custom_list = [x.model_dump() if hasattr(x, "model_dump") else dict(x) for x in raw_custom]
+        raw_audit = get_pt_calibration_audit(conn, limit=12)
+        audit_list = [x.model_dump() if hasattr(x, "model_dump") else dict(x) for x in raw_audit]
+        add_action_card(
+            cards,
+            {
+                "id": "pt-lock-list",
+                "title": f"Target Lock ({len(custom_list)} Custom PTs)",
+                "subtitle": f"{len(audit_list)} recent calibration entries",
+                "badge": "Target Lock",
+                "action_hash": "#/pt-builder",
+            },
+        )
+        return {
+            "custom_pts": custom_list[:30],
+            "custom_count": len(custom_list),
+            "calibration_audit": audit_list,
+        }, f"Listed {len(custom_list)} published custom PT(s)"
+
+    if fn == "lookup_alexandria_market_intel":
+        from ..apps.stocks.alexandria_intel import execute_alexandria_tool
+
+        return execute_alexandria_tool(args)
 
     raise ValueError(f"Unknown Alpha tool '{fn}'.")
 
@@ -835,11 +1087,14 @@ def _exec_sitroom_tool(
                 "portfolio_holdings": [],
                 "portfolio_cash": 0.0,
             }, "Loaded geopolitical market proxies (standalone mode)"
-        port = get_portfolio_summary(conn)
+        from ..apps.stocks.db import alpha_conn_for
+
+        with alpha_conn_for(conn) as aconn:
+            port = get_portfolio_summary(aconn)
         return {
             "market_impact": mkt,
             "portfolio_holdings": port.get("holdings") or [],
-            "portfolio_cash": port.get("cash_balance", 0.0),
+            "portfolio_cash": port.get("cash", 0.0),
         }, "Loaded geopolitical proxies & portfolio holdings"
 
     if fn == "get_watch_rules_and_metrics":
@@ -875,7 +1130,7 @@ def _exec_sitroom_tool(
                 "title": "Briefcase Video Briefings",
                 "subtitle": f"{len(items)} AI briefing summary(s) available",
                 "badge": "Videos",
-                "action_hash": "#/sitroom/videos",
+                "action_hash": "#/sitroom/video",
             },
         )
         return {"count": len(items), "summaries": items}, f"Loaded {len(items)} video briefing summary(s)"
@@ -918,14 +1173,18 @@ def register_builtin_app_agents() -> None:
     register_app_agent(
         AppAgentSpec(
             app_id="stocks",
-            title="Alpha Quant & Portfolio Agent",
-            subtitle="Tool-grounded across Watchlist Scoring, Technicals, SEC Form 4 Insiders, Macro Signals & Pre-Buy Pad",
+            title="Alpha Quant Workbench",
+            subtitle="Playbook & Swaps · Target Lock PTs · Tactical Radar · Macro Horizon, CME FedWatch, ECB FX & Alexandria",
             accent="cyan",
             system_instruction=(
                 "You are Alpha's disciplined Quantitative Equity & Portfolio Copilot.\n"
-                "Never invent prices, P/E ratios, composite scores, or holdings — always query your tools first.\n"
+                "Never invent prices, P/E ratios, composite scores, PTs, or holdings — always query your tools first.\n"
+                "Use `audit_playbook_and_swap` for Playbook rule audits and one-in/one-out swap simulations; "
+                "`get_macro_horizon_and_fx` for 4-quadrant regime, CFTC positioning, prediction odds, CME FedWatch, and free ECB FX; "
+                "`inspect_target_lock_pt` for custom/baseline Target Lock price targets and calibration audits; "
+                "`get_tactical_outlook_and_bargains` for 2–5D tactical positioning and capitulation radar; "
+                "and `lookup_alexandria_market_intel` for Quiver Congress/13F/targets (5 cr) or free `fx_ecb` (only call Benzinga 30–45 cr feeds when explicitly asked). "
                 "Give crisp, risk-aware analysis covering valuation, durability, technical setups (RSI/SMAs), and position sizing. "
-                "When discussing near-term timing, market open direction, or extended-hours moves, check `get_insider_and_market_pulse` for live 23x5 US futures (`opening_tape`) and `get_portfolio_and_prebuy` for extended-hours P&L and pre-market buy-zone triggers. "
                 "When the user asks to stage a buy setup or save research notes, call `stage_stock_in_prebuy` or `save_stock_research_note`."
             ),
             tools=STOCKS_TOOLS,

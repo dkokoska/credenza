@@ -526,10 +526,10 @@ def test_metis_proactive_pulse_and_quiet_hours(metis_client, monkeypatch):
         )
         conn.commit()
 
-        # Quiet Hours (02:00 ET / 06:00 UTC) suppresses both prebuy and morning_brief until morning
+        # Quiet Hours (04:00 ET / 08:00 UTC in EDT) suppresses both prebuy and morning_brief until morning
         quiet_pulse = metis_agent.run_metis_proactive_pulse(
             conn,
-            now_utc=datetime(2026, 6, 15, 6, 0, tzinfo=timezone.utc),
+            now_utc=datetime(2026, 6, 15, 8, 0, tzinfo=timezone.utc),
         )
         assert quiet_pulse["nudges"] == []
 
@@ -1344,7 +1344,7 @@ def test_metis_tool_pruning_compact_outputs_thinking_timings_and_sse_stream(meti
     assert "play_interactive_game" not in alpha_names
 
     deep_tools = metis_agent.select_metis_tools("How are you doing today?", speed_mode="deep")
-    assert len(deep_tools) == len(metis_agent.METIS_TOOLS) == 28
+    assert len(deep_tools) == len(metis_agent.METIS_TOOLS) == 29
 
     # 2. Compact tool payload pruning stays well under 6,000 char budget
     huge_payload = {
@@ -1410,8 +1410,8 @@ def test_metis_tool_pruning_compact_outputs_thinking_timings_and_sse_stream(meti
 
         res_deep = metis_agent.run_metis_turn(conn, "What is a Sharpe ratio?", speed_mode="deep")
         assert res_deep["timings"]["speed_mode"] == "deep"
-        assert res_deep["timings"]["tools_offered"] == 28
-        assert seen_calls[-1] == {"tool_count": 28, "thinking_level": None}
+        assert res_deep["timings"]["tools_offered"] == 29
+        assert seen_calls[-1] == {"tool_count": 29, "thinking_level": None}
 
         # 4. POST /api/metis/chat/stream emits status, delta, and done SSE events + persists thread
         def fake_stream_turn(api_key, *, contents, **kw):
@@ -1744,10 +1744,10 @@ def test_metis_flow_hardening_active_app_pulse_live_voice_audio_and_telegram(met
         )
         assert {n["category"] for n in manual_pulse["nudges"]} == {"morning_brief"}
 
-        # Live sports alerts are suppressed during Quiet Hours (06:00 UTC = 02:00 ET)
+        # Live sports alerts are suppressed during Quiet Hours (08:00 UTC = 04:00 ET in EDT)
         quiet_sports_pulse = metis_agent.run_metis_proactive_pulse(
             conn,
-            now_utc=datetime(2026, 6, 15, 6, 0, tzinfo=timezone.utc),
+            now_utc=datetime(2026, 6, 15, 8, 0, tzinfo=timezone.utc),
         )
         assert "sports_live" not in {n["category"] for n in quiet_sports_pulse["nudges"]}
 

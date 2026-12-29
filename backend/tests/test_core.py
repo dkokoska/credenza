@@ -2616,13 +2616,10 @@ def test_durability_and_cycle_signals_endpoint(temp_db, monkeypatch):
     pt = body.get("price_target")
     assert pt is not None
     assert pt["bear_target"] < pt["base_target"] < pt["bull_target"]
-    assert pt["weighting_regime"] == "Mid-Cycle Heavy"
-    assert pt["confidence"] == "High"
-    anchors = pt["anchors"]
-    assert len(anchors) == 3
-    assert sum(a["weight_pct"] for a in anchors) == pytest.approx(100.0, abs=0.2)
-    mid_anchor = next(a for a in anchors if a["id"] == "mid_cycle")
-    assert mid_anchor["weight_pct"] == pytest.approx(45.0, abs=0.2)
+    assert pt["accounting_lens"] == "operating_owner_dcf"
+    assert pt["pure_quant_target"] is not None
+    assert pt["reverse_dcf"] is not None
+    assert pt["confidence"] in ("High", "Medium", "Low")
 
 
 def test_price_target_dynamic_weighting_and_fallbacks(temp_db):
@@ -2659,17 +2656,18 @@ def test_price_target_dynamic_weighting_and_fallbacks(temp_db):
             cycle_risk_level="Low",
         )
         assert pt_low is not None
-        assert pt_low["weighting_regime"] == "Growth-Led"
-        assert pt_low["confidence"] == "High"
+        assert pt_low["accounting_lens"] == "operating_owner_dcf"
+        assert pt_low["pure_quant_target"] is not None
+        assert pt_low["evidence_adjustments"]
+        assert pt_low["reverse_dcf"] is not None
+        assert pt_low["confidence"] in ("High", "Medium")
         assert pt_low["bear_target"] < pt_low["base_target"] < pt_low["bull_target"]
         assert pt_low["wall_street_target"] == pytest.approx(175.0)
         assert pt_low["vs_wall_street_pct"] is not None
-        weights_low = {a["id"]: a["weight_pct"] for a in pt_low["anchors"]}
-        assert weights_low["fade_dcf"] == pytest.approx(45.0, abs=0.2)
-        assert weights_low["consensus_1y"] == pytest.approx(35.0, abs=0.2)
-        assert weights_low["mid_cycle"] == pytest.approx(20.0, abs=0.2)
+        assert pt_low["anchors"][0]["id"] == "pure_quant_dcf"
+        assert pt_low["anchors"][0]["weight_pct"] == pytest.approx(100.0, abs=0.2)
 
-        # 2. Missing SEC Mid-Cycle anchor -> cleanly renormalizes remaining 2 anchors to 100% with Medium confidence
+        # 2. Works cleanly with minimal inputs (no SEC Mid-Cycle or Street target)
         pt_partial = _compute_price_target(
             conn=conn,
             sym="PARTIAL",
@@ -2691,8 +2689,7 @@ def test_price_target_dynamic_weighting_and_fallbacks(temp_db):
             cycle_risk_level="Moderate",
         )
         assert pt_partial is not None
-        assert len(pt_partial["anchors"]) == 2
-        assert sum(a["weight_pct"] for a in pt_partial["anchors"]) == pytest.approx(100.0, abs=0.2)
+        assert pt_partial["pure_quant_target"] is not None
         assert pt_partial["confidence"] == "Medium"
         assert pt_partial["bear_target"] < pt_partial["base_target"] < pt_partial["bull_target"]
 

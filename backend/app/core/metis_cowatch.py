@@ -74,8 +74,10 @@ def _match_stocks(
     chunk_text: str,
     alpha_unlocked: bool,
 ) -> List[Dict[str, Any]]:
-    if is_briefcase_standalone() or not _table_exists(conn, "stocks"):
+    if is_briefcase_standalone():
         return []
+    from ..apps.stocks.db import alpha_conn_for
+
     matched: List[Dict[str, Any]] = []
     seen_syms: set[str] = set()
     raw_tokens = {t.lstrip("$").upper() for t in _TOKEN_RE.findall(chunk_text)}
@@ -83,23 +85,26 @@ def _match_stocks(
     chunk_lower = chunk_text.lower()
 
     held_syms: set[str] = set()
-    if alpha_unlocked and _table_exists(conn, "portfolio_holdings"):
-        try:
-            for r in conn.execute("SELECT symbol FROM portfolio_holdings WHERE shares > 0").fetchall():
-                if r[0]:
-                    held_syms.add(str(r[0]).upper())
-        except Exception:
-            pass
-
     try:
-        rows = conn.execute(
-            """
-            SELECT symbol, name, price, change_pct, pe_fwd, composite_score, COALESCE(in_watchlist, 0) AS in_watchlist
-            FROM stocks
-            WHERE COALESCE(is_benchmark, 0) = 0
-            LIMIT 400
-            """
-        ).fetchall()
+        with alpha_conn_for(conn) as aconn:
+            if not _table_exists(aconn, "stocks"):
+                return []
+            if alpha_unlocked and _table_exists(aconn, "portfolio_holdings"):
+                try:
+                    for r in aconn.execute("SELECT symbol FROM portfolio_holdings WHERE shares > 0").fetchall():
+                        if r[0]:
+                            held_syms.add(str(r[0]).upper())
+                except Exception:
+                    pass
+
+            rows = aconn.execute(
+                """
+                SELECT symbol, name, price, change_pct, pe_fwd, composite_score, COALESCE(in_watchlist, 0) AS in_watchlist
+                FROM stocks
+                WHERE COALESCE(is_benchmark, 0) = 0
+                LIMIT 400
+                """
+            ).fetchall()
     except Exception:
         return []
 
@@ -215,7 +220,8 @@ def _deterministic_footnotes(
             continue
         price = f"${float(s['price']):.2f}" if s.get("price") is not None else "n/a"
         chg_num = s.get("change_pct")
-        chg = f" ({'+' if float(chg_num) >= 0 else ''}{float(chg_num):.1f}%)" if chg_num is not None else ""
+        chg_pts = (float(chg_num) * 100.0 if abs(float(chg_num)) <= 0.50 else float(chg_num)) if chg_num is not None else None
+        chg = f" ({'+' if chg_pts >= 0 else ''}{chg_pts:.1f}%)" if chg_pts is not None else ""
         pe = f" · Fwd P/E {float(s['pe_fwd']):.1f}x" if s.get("pe_fwd") is not None else ""
         score = f" · Score {round(float(s['composite_score']))}" if s.get("composite_score") is not None else ""
         badge = "Holding" if s.get("is_holding") else "Watchlist"

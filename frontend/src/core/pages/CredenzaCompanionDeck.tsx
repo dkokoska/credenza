@@ -257,6 +257,8 @@ export const CredenzaCompanionDeck: React.FC<Props> = ({ hash, onNavigateHash })
     };
   }, []);
 
+  const companionClosingRef = useRef(false);
+
   // Broadcast live Desk Companion presence so the main Sidebar stays shaded while open
   useEffect(() => {
     if (typeof BroadcastChannel === "undefined") return;
@@ -264,6 +266,7 @@ export const CredenzaCompanionDeck: React.FC<Props> = ({ hash, onNavigateHash })
     try {
       ch = new BroadcastChannel("credenza-companion");
       const announceOpen = () => {
+        if (companionClosingRef.current) return;
         try {
           ch?.postMessage({ type: "companion_presence", open: true });
         } catch {
@@ -598,6 +601,33 @@ export const CredenzaCompanionDeck: React.FC<Props> = ({ hash, onNavigateHash })
     syncDeskPadBackend({ action: "clear" });
   }, [syncDeskPadBackend]);
 
+  const closeCompanionWindow = useCallback(async () => {
+    companionClosingRef.current = true;
+    if (typeof BroadcastChannel !== "undefined") {
+      try {
+        const ch = new BroadcastChannel("credenza-companion");
+        ch.postMessage({ type: "companion_presence", open: false });
+        ch.close();
+      } catch {
+        // ignore
+      }
+    }
+    const docAny = typeof document !== "undefined"
+      ? (document as unknown as {
+          webkitFullscreenElement?: Element | null;
+          webkitExitFullscreen?: () => Promise<void> | void;
+        })
+      : null;
+    if (typeof document !== "undefined") {
+      if (document.fullscreenElement) {
+        await document.exitFullscreen().catch(() => {});
+      } else if (docAny?.webkitFullscreenElement && docAny.webkitExitFullscreen) {
+        await Promise.resolve(docAny.webkitExitFullscreen()).catch(() => {});
+      }
+    }
+    window.close();
+  }, []);
+
   // Listen to main Credenza window app changes over BroadcastChannel
   useEffect(() => {
     if (typeof BroadcastChannel === "undefined") return;
@@ -605,6 +635,10 @@ export const CredenzaCompanionDeck: React.FC<Props> = ({ hash, onNavigateHash })
     ch.onmessage = (ev: MessageEvent) => {
       const msg = ev.data as Record<string, unknown> | null;
       if (!msg) return;
+      if (msg.type === "close_companion") {
+        void closeCompanionWindow();
+        return;
+      }
       if (msg.type === "desk_timer" && msg.timer && typeof msg.timer === "object") {
         applyRemoteTimer(msg.timer as MetisDeskTimerState);
         return;
@@ -669,7 +703,7 @@ export const CredenzaCompanionDeck: React.FC<Props> = ({ hash, onNavigateHash })
       }
     };
     return () => ch.close();
-  }, [applyRemoteTimer, applyRemoteDeskPad]);
+  }, [applyRemoteTimer, applyRemoteDeskPad, closeCompanionWindow]);
 
   useEffect(() => {
     try {
@@ -686,23 +720,6 @@ export const CredenzaCompanionDeck: React.FC<Props> = ({ hash, onNavigateHash })
       // Ignore storage failures
     }
   }, [showMarketsTicker]);
-
-  const closeCompanionWindow = async () => {
-    const docAny = typeof document !== "undefined"
-      ? (document as unknown as {
-          webkitFullscreenElement?: Element | null;
-          webkitExitFullscreen?: () => Promise<void> | void;
-        })
-      : null;
-    if (typeof document !== "undefined") {
-      if (document.fullscreenElement) {
-        await document.exitFullscreen().catch(() => {});
-      } else if (docAny?.webkitFullscreenElement && docAny.webkitExitFullscreen) {
-        await Promise.resolve(docAny.webkitExitFullscreen()).catch(() => {});
-      }
-    }
-    window.close();
-  };
 
   // ==================== CLOCK STATE ====================
   const [use24h, setUse24h] = useState<boolean>(() => {
@@ -1164,6 +1181,7 @@ export const CredenzaCompanionDeck: React.FC<Props> = ({ hash, onNavigateHash })
 
   const metisController = useMetisController({
     surface: "companion",
+    audioSurface: "companion",
     activeContext: metisActiveContext,
     onNavigateMain: handleNavigateMainFromCompanion,
     onDeskCommand: handleMetisDeskCommand,
@@ -1208,7 +1226,7 @@ export const CredenzaCompanionDeck: React.FC<Props> = ({ hash, onNavigateHash })
   return (
     <div
       ref={rootRef}
-      className={`h-screen w-screen overflow-hidden flex flex-col select-none transition-colors ${theme.shellBg}`}
+      className={`h-dvh w-screen overflow-hidden flex flex-col select-none transition-colors ${theme.shellBg}`}
     >
       {!alphaLocked && showMarketsTicker && (
         <DeskMarketsTicker

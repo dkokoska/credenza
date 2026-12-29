@@ -1688,6 +1688,44 @@ def fetch_extended_quotes(
                 except Exception:
                     pass
 
+        still_missing = [s for s in missing if s not in fetched or not fetched[s].get("regular_price")]
+        if still_missing:
+            import os as _os
+
+            if _os.environ.get("CREDENZA_TESTING") != "1":
+                try:
+                    from .alexandria_intel import fetch_cnbc_quote_fallback
+
+                    fb_quotes = fetch_cnbc_quote_fallback(still_missing)
+                    for sym, q in fb_quotes.items():
+                        price = _safe_num(q.get("price"))
+                        if price is None or price <= 0:
+                            continue
+                        prev_close = _safe_num(q.get("prev_close"))
+                        chg = _safe_num(q.get("change"))
+                        chg_pct = _safe_num(q.get("change_pct"))
+                        fetched[sym] = {
+                            "symbol": sym,
+                            "market_state": "REGULAR" if q.get("real_time") else "CLOSED",
+                            "regular_market_date": None,
+                            "regular_price": round(price, 4),
+                            "regular_prev_close": round(prev_close, 4) if prev_close is not None else None,
+                            "regular_change": round(chg, 4) if chg is not None else None,
+                            "regular_change_pct": round(chg_pct, 6) if chg_pct is not None else None,
+                            "regular_open": None,
+                            "regular_day_high": _safe_num(q.get("high")),
+                            "regular_day_low": _safe_num(q.get("low")),
+                            "regular_volume": q.get("volume"),
+                            "ext_session": None,
+                            "ext_price": None,
+                            "ext_change": None,
+                            "ext_change_pct": None,
+                            "source": "cnbc_alexandria",
+                            "updated_at": datetime.now(timezone.utc).isoformat(),
+                        }
+                except Exception:
+                    pass
+
         store_ts = time.monotonic()
         with _EXT_QUOTE_LOCK:
             expired = [

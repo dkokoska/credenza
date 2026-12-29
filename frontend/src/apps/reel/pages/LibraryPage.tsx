@@ -3,6 +3,7 @@ import { ArrowLeft, Heart, History, ListVideo, Play, RefreshCw, Sparkles, Trash2
 import { FolderTabShell } from "../../../core/components/FolderTabBar";
 import { reelApi } from "../api";
 import { VideoCard } from "../components/VideoCard";
+import { SendToAppMenu, type ReelSendResult } from "../components/SendToAppMenu";
 import {
   formatDuration,
   type ReelAiBriefResponse,
@@ -21,6 +22,8 @@ interface Props {
   onQueueVideo: (video: ReelVideoItem) => void;
   onSendToTv: (video: ReelVideoItem) => void;
   onOpenSetup: () => void;
+  onSentToApp?: (result: ReelSendResult) => void;
+  onSendToAppError?: (err: string) => void;
 }
 
 type LibTab = "playlists" | "liked" | "history" | "briefs";
@@ -34,6 +37,8 @@ export const LibraryPage: React.FC<Props> = ({
   onQueueVideo,
   onSendToTv,
   onOpenSetup,
+  onSentToApp,
+  onSendToAppError,
 }) => {
   const [subTab, setSubTab] = useState<LibTab>("playlists");
   const [playlists, setPlaylists] = useState<ReelPlaylistItem[]>([]);
@@ -252,6 +257,8 @@ export const LibraryPage: React.FC<Props> = ({
               }
               onQueue={onQueueVideo}
               onSendToTv={onSendToTv}
+              onSentToApp={onSentToApp}
+              onSendToAppError={onSendToAppError}
             />
           ))}
         </div>
@@ -272,6 +279,8 @@ export const LibraryPage: React.FC<Props> = ({
               }
               onQueue={onQueueVideo}
               onSendToTv={onSendToTv}
+              onSentToApp={onSentToApp}
+              onSendToAppError={onSendToAppError}
             />
           ))}
         </div>
@@ -292,6 +301,20 @@ export const LibraryPage: React.FC<Props> = ({
                     </div>
                   </div>
                   <div className="flex items-center gap-1.5">
+                    <SendToAppMenu
+                      variant="button"
+                      align="right"
+                      video={{
+                        videoId: b.video_id,
+                        title: b.title,
+                        channelTitle: b.channel_title,
+                        thumbnailUrl: b.thumbnail_url,
+                        briefSummary: b.summary,
+                        briefTakeaways: b.takeaways,
+                      }}
+                      onSent={onSentToApp}
+                      onError={onSendToAppError}
+                    />
                     <button
                       type="button"
                       onClick={() => onOpenDetails(b.video_id, { title: b.title, channelTitle: b.channel_title })}

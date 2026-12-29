@@ -584,6 +584,205 @@ export interface MacroActionPosture {
   education_summary: string;
 }
 
+export interface AlexandriaBudgetStatus {
+  configured: boolean;
+  usage_date_et: string;
+  daily_used: number;
+  daily_cap: number;
+  daily_remaining: number;
+  call_count: number;
+  team_remaining_credits?: number | null;
+  team_plan_credits?: number | null;
+}
+
+export interface CmeFedWatchData {
+  data_as_of: string;
+  data_as_of_iso: string;
+  source_url: string;
+  note: string;
+  meetings: Array<{
+    index: number;
+    label: string;
+    meeting_date: string;
+    selected: boolean;
+  }>;
+  selected_meeting: {
+    meeting_date: string;
+    contract: string;
+    current_target_range_bps: string;
+    mid_price?: number | null;
+    prior_volume?: number | null;
+    prior_open_interest?: number | null;
+    comparison_dates?: Record<string, string>;
+    probabilities_pct: {
+      ease: number;
+      no_change: number;
+      hike: number;
+    };
+    target_rates: Array<{
+      range_bps: string;
+      current: boolean;
+      now_pct?: number | null;
+      one_day_pct?: number | null;
+      one_week_pct?: number | null;
+      one_month_pct?: number | null;
+    }>;
+  };
+  fetched_at?: string;
+  cached?: boolean;
+  credits_cost?: number;
+}
+
+export interface CmeFedWatchResponse {
+  ok: boolean;
+  error?: string | null;
+  cap_reached?: boolean;
+  fedwatch: CmeFedWatchData | null;
+  cached?: boolean;
+  stale?: boolean;
+  credits_cost?: number;
+  budget: AlexandriaBudgetStatus;
+}
+
+export interface EcbFxPairItem {
+  pair: string;
+  base: string;
+  quote: string;
+  currency: string;
+  inverted: boolean;
+  decimals: number;
+  yfinance_symbol: string;
+  name: string;
+  rate: number;
+  prev_rate?: number | null;
+  chg_1d_pct?: number | null;
+  chg_1w_pct?: number | null;
+  chg_1m_pct?: number | null;
+  sparkline: number[];
+  usd_1m_direction: "stronger" | "weakened" | "flat";
+}
+
+export interface EcbFxUsdPulse {
+  usd_stronger_count: number;
+  usd_weaker_count: number;
+  total_pairs: number;
+  summary: string;
+}
+
+export interface EcbFxData {
+  as_of_date: string;
+  window_start?: string;
+  window_days?: number;
+  base: string;
+  pairs: EcbFxPairItem[];
+  usd_rates: Record<string, number>;
+  usd_pulse: EcbFxUsdPulse;
+  source: string;
+  source_url: string;
+  fetched_at: string;
+  cached?: boolean;
+}
+
+export interface EcbFxResponse {
+  ok: boolean;
+  cached?: boolean;
+  stale?: boolean;
+  error?: string | null;
+  fx: EcbFxData | null;
+}
+
+export interface TickerAltDataResponse {
+  symbol: string;
+  congress: {
+    matched: number;
+    window: string;
+    source_url: string;
+    trades: Array<{
+      trade_id: string;
+      ticker: string;
+      politician: string;
+      party: string;
+      chamber: string;
+      transaction: string;
+      amount_range: string;
+      traded_date: string;
+      filed_date: string;
+      excess_return_pct?: number | null;
+      trade_url: string;
+    }>;
+    fetched_at?: string;
+    cached?: boolean;
+    stale?: boolean;
+  } | null;
+  institutions: {
+    holders: Array<{
+      fund: string;
+      shares?: number | null;
+      change_shares?: number | null;
+      pct_change?: number | null;
+      value_usd?: number | null;
+      report_period: string;
+      filed_at: string;
+      new_position: boolean;
+      url: string;
+    }>;
+    fetched_at?: string;
+    cached?: boolean;
+    stale?: boolean;
+  } | null;
+  targets: {
+    analyst_count: number;
+    median_target?: number | null;
+    low_target?: number | null;
+    high_target?: number | null;
+    analysts: Array<{
+      analyst_name: string;
+      firm: string;
+      new_grade: string;
+      previous_grade: string;
+      price_target?: number | null;
+      prior_price_target?: number | null;
+      published_date: string;
+    }>;
+    fetched_at?: string;
+    cached?: boolean;
+    stale?: boolean;
+  } | null;
+  benzinga_wiims: {
+    items: Array<{
+      id: string;
+      title: string;
+      teaser: string;
+      author: string;
+      created: string;
+      url: string;
+    }>;
+    fetched_at?: string;
+    cached?: boolean;
+    stale?: boolean;
+  } | null;
+  benzinga_ratings: {
+    items: Array<{
+      id: string;
+      date: string;
+      analyst: string;
+      firm: string;
+      action_company: string;
+      rating_prior: string;
+      rating_current: string;
+      pt_prior?: number | null;
+      pt_current?: number | null;
+      url: string;
+    }>;
+    fetched_at?: string;
+    cached?: boolean;
+    stale?: boolean;
+  } | null;
+  errors: Record<string, string>;
+  credits_spent_now: number;
+  budget: AlexandriaBudgetStatus;
+}
+
 export interface MacroHorizonResponse {
   generated_at: string;
   market_date_et: string;
@@ -603,6 +802,8 @@ export interface MacroHorizonResponse {
   prediction_markets: MacroPredictionMarketItem[];
   cftc_positioning: MacroCftcPositionItem[];
   oecd_cli: Record<string, { period: string; value: number; delta_3m: number; sparkline?: number[] }>;
+  fedwatch?: CmeFedWatchData | null;
+  fx_ecb?: EcbFxData | null;
   internal_pulse: Record<string, number | null>;
   action_posture: MacroActionPosture;
   playbooks: MacroActionPosture[];
@@ -2176,6 +2377,37 @@ export interface PriceTargetHistoryPoint {
   signal_alignment?: string | null;
 }
 
+export interface PriceTargetEvidenceItem {
+  id: string;
+  source: string;
+  sentiment: "positive" | "negative" | string;
+  delta_usd: number;
+  lever_summary: string;
+  detail: string;
+  age_days?: number | null;
+  decay?: number;
+}
+
+export interface PriceTargetReverseDcf {
+  implied_5y_growth_pct?: number | null;
+  implied_exit_multiple?: number | null;
+  assumed_exit_multiple?: number | null;
+  consensus_5y_growth_pct?: number | null;
+  metric_label?: string;
+  exit_unit?: string;
+  market_bar_label: "Underpriced Bar" | "Fair Bar" | "Rich Bar" | "Optionality Bet" | string;
+  summary: string;
+}
+
+export interface PriceTargetCrossChecks {
+  peer_implied_pt?: number | null;
+  peer_median_pe?: number | null;
+  peer_group_scope?: string;
+  wall_street_target?: number | null;
+  wall_street_low?: number | null;
+  wall_street_high?: number | null;
+}
+
 export interface PriceTargetModel {
   current_price: number;
   bear_target: number;
@@ -2210,6 +2442,17 @@ export interface PriceTargetModel {
   custom_updated_at?: string | null;
   custom_note?: string | null;
   override_group?: string | null;
+  accounting_lens?: string | null;
+  moat_score?: number | null;
+  pure_quant_target?: number | null;
+  evidence_delta_usd?: number | null;
+  evidence_delta_pct?: number | null;
+  evidence_adjustments?: PriceTargetEvidenceItem[];
+  reverse_dcf?: PriceTargetReverseDcf | null;
+  cross_checks?: PriceTargetCrossChecks | null;
+  valuation_regime_flag?: string | null;
+  peak_cycle_haircut_applied?: boolean | null;
+  cyclical_adjustment_note?: string | null;
 }
 
 export interface StockDurabilityResponse {
@@ -2749,7 +2992,58 @@ export interface PtMethodInput {
   target_multiple?: number | null;
 }
 
+export type PtValuationMode = "dcf_evidence" | "sotp" | "multiples";
+
+export interface PtDcfInputs {
+  accounting_lens: string;
+  metric_label: string;
+  metric0: number;
+  g0_pct: number;
+  g_term_pct: number;
+  decay: number;
+  hurdle_pct: number;
+  oe_conv: number;
+  exit_reinv_keep: number;
+  bv0?: number | null;
+  roe0_pct?: number | null;
+  payout_ratio?: number | null;
+  cur_opm_pct?: number | null;
+  target_opm_pct?: number | null;
+  disabled_evidence_ids: string[];
+  evidence_items: PriceTargetEvidenceItem[];
+}
+
+export interface PtSotpSegment {
+  id: string;
+  name: string;
+  metric_type: "revenue" | "ebit" | "ebitda" | "fcf";
+  value_b: number;
+  multiple: number;
+  enabled: boolean;
+  note?: string;
+}
+
+export interface PtSynthesisResponse {
+  symbol: string;
+  synthesis?: Record<string, unknown>;
+  cached?: boolean;
+  cleared?: boolean;
+  price_target?: PriceTargetModel | null;
+}
+
+export interface PtSotpDraftResponse {
+  symbol: string;
+  source: string;
+  shares_out_m: number;
+  segments: PtSotpSegment[];
+  rationale: string;
+}
+
 export interface PtBuilderInputs {
+  valuation_mode?: PtValuationMode;
+  dcf_inputs?: PtDcfInputs | null;
+  sotp_segments?: PtSotpSegment[];
+  shares_out_m?: number | null;
   override_group?: string | null;
   cyclical_haircut_pct: number;
   mos_discount_pct: number;
@@ -2855,6 +3149,12 @@ export interface PtBuilderOutput {
   asymmetry_rr?: number | null;
   suggested_entry_low?: number | null;
   suggested_entry_high?: number | null;
+  valuation_mode?: string;
+  dcf_pure_quant_pt?: number | null;
+  dcf_evidence_delta_usd?: number | null;
+  sotp_total_ev_b?: number | null;
+  sotp_equity_b?: number | null;
+  reverse_dcf?: PriceTargetReverseDcf | null;
   hurdle_max_buy_price?: number | null;
   hurdle_min_upside_pct?: number;
   hurdle_min_rr?: number;

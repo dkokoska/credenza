@@ -18,6 +18,7 @@ import type {
   TacticalSignalsResponse,
 } from "../types";
 import { fmtNum, fmtPct, fmtPrice } from "../utils/format";
+import { InfoTooltip } from "./InfoTooltip";
 
 function horizonToneStyles(tone: string): {
   shell: string;
@@ -69,7 +70,9 @@ export const TacticalHorizonCard: React.FC<{
       <section className="bg-[#0d1424] border border-slate-800 rounded-xl p-4 space-y-2">
         <div className="flex items-center gap-2 text-xs font-bold uppercase tracking-wider text-slate-200">
           <Compass className="w-4 h-4 text-cyan-400" />
-          2–5 Day Tactical Market Outlook
+          <InfoTooltip term="tactical_outlook" showIcon>
+            2–5 Day Tactical Market Outlook
+          </InfoTooltip>
         </div>
         <p className="text-xs text-slate-500">Computing short-horizon volatility, breadth, and credit flow...</p>
       </section>
@@ -87,7 +90,9 @@ export const TacticalHorizonCard: React.FC<{
           <div className="flex flex-wrap items-center gap-2">
             <Compass className="w-4 h-4 text-cyan-400 shrink-0" />
             <h2 className="text-xs font-bold uppercase tracking-wider text-slate-100">
-              2–5D Tactical Outlook
+              <InfoTooltip term="tactical_outlook" showIcon>
+                2–5D Tactical Outlook
+              </InfoTooltip>
             </h2>
             <span className={`px-2 py-0.5 rounded-full border text-[10.5px] font-bold ${st.badge}`}>
               {outlook.regime}

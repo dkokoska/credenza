@@ -1,4 +1,5 @@
 from datetime import datetime, timedelta, timezone
+import os
 import threading
 from typing import Any, Dict, List, Optional, Tuple
 from zoneinfo import ZoneInfo
@@ -819,6 +820,28 @@ def get_markets_overview(force_refresh: bool = False) -> Dict[str, Any]:
     europe = [_build_asset_item(sym, disp, name, "europe", frames.get(sym)) for sym, disp, name in EUROPEAN_INDICES]
     asia = [_build_asset_item(sym, disp, name, "asia", frames.get(sym)) for sym, disp, name in ASIAN_INDICES]
     fx_rates = [_build_asset_item(sym, disp, name, "fx_rates", frames.get(sym)) for sym, disp, name in FX_RATES]
+    # Free ECB FX backfill via Frankfurter when yfinance misses EURUSD=X / JPY=X / GBPUSD=X
+    if os.environ.get("CREDENZA_TESTING") != "1":
+        ecb_syms = {"EURUSD=X", "JPY=X", "GBPUSD=X"}
+        if any(item.get("price") is None and item.get("symbol") in ecb_syms for item in fx_rates):
+            try:
+                from .frankfurter_fx import get_ecb_fx_snapshot
+
+                ecb_res = get_ecb_fx_snapshot(force=False)
+                ecb_pairs = (ecb_res.get("fx") or {}).get("pairs") or []
+                by_yf = {str(p.get("yfinance_symbol") or ""): p for p in ecb_pairs if isinstance(p, dict)}
+                for item in fx_rates:
+                    if item.get("price") is None and item.get("symbol") in by_yf:
+                        ep = by_yf[item["symbol"]]
+                        item["price"] = ep.get("rate")
+                        if ep.get("prev_rate") is not None:
+                            item["change"] = round(float(ep["rate"]) - float(ep["prev_rate"]), 5)
+                        if ep.get("chg_1d_pct") is not None:
+                            item["change_pct"] = ep.get("chg_1d_pct")
+                        if ep.get("sparkline"):
+                            item["sparkline"] = list(ep["sparkline"])
+            except Exception:
+                pass
     crypto = [_build_asset_item(sym, disp, name, "crypto", frames.get(sym)) for sym, disp, name in CRYPTO]
     commodities = [_build_asset_item(sym, disp, name, "commodities", frames.get(sym)) for sym, disp, name in COMMODITIES]
     sectors = [_build_asset_item(sym, sym, SECTOR_NAMES[sym], "sectors", frames.get(sym)) for sym in SECTOR_ETFS]

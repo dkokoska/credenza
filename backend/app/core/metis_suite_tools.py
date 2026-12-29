@@ -144,9 +144,19 @@ def exec_discover_website(args: Dict[str, Any]) -> Tuple[Dict[str, Any], str]:
 
 
 def exec_read_rsshub_feed(args: Dict[str, Any]) -> Tuple[Dict[str, Any], str]:
+    import re as _re
+
     feed_path = str(args.get("feed_path") or "").strip().lstrip("/")
     if not feed_path:
         return {"error": "feed_path is required (e.g. 'hackernews/best' or 'bbc/world')."}, "Missing feed_path"
+    if (
+        ".." in feed_path
+        or "?" in feed_path
+        or "#" in feed_path
+        or "\\" in feed_path
+        or not _re.fullmatch(r"[A-Za-z0-9/_.-]+", feed_path)
+    ):
+        return {"error": "Invalid feed_path characters."}, "Invalid feed_path"
     limit = max(1, min(20, int(args.get("limit") or 10)))
     try:
         resp = requests.get(
@@ -154,6 +164,7 @@ def exec_read_rsshub_feed(args: Dict[str, Any]) -> Tuple[Dict[str, Any], str]:
             params={"app_name": "metis"},
             timeout=20.0,
         )
+        resp.encoding = "utf-8"
         if resp.status_code >= 400:
             return {"error": f"RSSHub feed returned HTTP {resp.status_code}: {resp.text[:180]}"}, "Feed error"
         items = _parse_feed_xml(resp.text, limit=limit)

@@ -21,6 +21,7 @@ import {
 } from "recharts";
 import type { StockDurabilityResponse } from "../types";
 import { fmtCompact, fmtNum, fmtPct, fmtPrice } from "../utils/format";
+import { InfoTooltip } from "./InfoTooltip";
 
 interface Props {
   durability: StockDurabilityResponse | null;
@@ -107,7 +108,11 @@ export const DurabilityCycleCard: React.FC<Props> = ({
 
         <div className="flex flex-wrap items-center gap-2">
           <div className="px-2.5 py-1 rounded-lg bg-slate-950 border border-slate-800 text-xs tabular-nums">
-            <span className="text-slate-400 mr-1.5">Durability:</span>
+            <span className="text-slate-400 mr-1.5">
+              <InfoTooltip term="durability_score" showIcon>
+                Durability:
+              </InfoTooltip>
+            </span>
             <strong
               className={
                 durability.durability_score >= 70
@@ -125,7 +130,9 @@ export const DurabilityCycleCard: React.FC<Props> = ({
               durability.cycle_risk_level
             )}`}
           >
-            Cycle Risk: {durability.cycle_risk_level}
+            <InfoTooltip term="cycle_risk" className="border-b-0">
+              Cycle Risk: {durability.cycle_risk_level}
+            </InfoTooltip>
           </span>
           {onRefresh && (
             <button
@@ -179,7 +186,9 @@ export const DurabilityCycleCard: React.FC<Props> = ({
         <div className="bg-slate-950/70 border border-slate-800/90 rounded-xl p-3.5 space-y-2.5">
           <div className="flex items-center justify-between">
             <span className="text-[11px] font-semibold uppercase tracking-wider text-cyan-400">
-              2-Year Consensus &amp; Revisions
+              <InfoTooltip term="revision_velocity" showIcon>
+                2-Year Consensus &amp; Revisions
+              </InfoTooltip>
             </span>
             <span className={`text-[11px] font-bold ${revTrendStyle(consensus.revision_trend)}`}>
               {consensus.revision_trend}
@@ -254,7 +263,9 @@ export const DurabilityCycleCard: React.FC<Props> = ({
         <div className="bg-slate-950/70 border border-slate-800/90 rounded-xl p-3.5 space-y-2.5">
           <div className="flex items-center justify-between">
             <span className="text-[11px] font-semibold uppercase tracking-wider text-cyan-400">
-              Cycle-Normalized P/E ({cycle.years_analyzed || 0}Y)
+              <InfoTooltip term="cycle_norm_pe" showIcon>
+                Cycle-Normalized P/E ({cycle.years_analyzed || 0}Y)
+              </InfoTooltip>
             </span>
             <span className="text-[10px] text-slate-500 uppercase">
               {cycle.source === "sec_xbrl"
@@ -267,14 +278,22 @@ export const DurabilityCycleCard: React.FC<Props> = ({
 
           <div className="grid grid-cols-2 gap-2 tabular-nums">
             <div className="p-2 rounded bg-slate-900/80 border border-slate-800/80">
-              <div className="text-[10px] text-slate-400">Forward P/E (1Y)</div>
+              <div className="text-[10px] text-slate-400">
+                <InfoTooltip term="pe_fwd" showIcon>
+                  Forward P/E (1Y)
+                </InfoTooltip>
+              </div>
               <div className="text-base font-bold text-slate-100 mt-0.5">
                 {fmtNum(cycle.forward_pe, 1, "x")}
               </div>
               <div className="text-[10px] text-slate-500">Current Est. Earnings</div>
             </div>
             <div className="p-2 rounded bg-slate-900/80 border border-slate-800/80">
-              <div className="text-[10px] text-slate-400">Mid-Cycle P/E</div>
+              <div className="text-[10px] text-slate-400">
+                <InfoTooltip term="cycle_norm_pe" showIcon>
+                  Mid-Cycle P/E
+                </InfoTooltip>
+              </div>
               <div
                 className={`text-base font-bold mt-0.5 ${
                   (cycle.cycle_pe_premium_pct ?? 0) >= 0.3 ? "text-amber-300" : "text-slate-100"
@@ -512,7 +531,9 @@ export const DurabilityCycleCard: React.FC<Props> = ({
               Aggregate Capex: <strong>{fmtCompact(eco.aggregate_capex, true)}</strong>
             </span>
             <span>
-              Avg YoY Capex Growth:{" "}
+              <InfoTooltip term="capex_cycle" showIcon>
+                Avg YoY Capex Growth:
+              </InfoTooltip>{" "}
               <strong
                 className={
                   (eco.aggregate_capex_yoy ?? 0) < 0

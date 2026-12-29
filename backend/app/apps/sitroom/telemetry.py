@@ -36,7 +36,9 @@ IODA_TTL_SECONDS = 1800
 FEDREG_TTL_SECONDS = 3600
 DEGRADED_TTL_SECONDS = 180
 
-_MEM_CACHE: Dict[str, Tuple[datetime, Any, bool]] = {}
+from ...core.cache_utils import BoundedTTLCache
+
+_MEM_CACHE: BoundedTTLCache[str, Tuple[datetime, Any, bool]] = BoundedTTLCache(maxsize=256)
 
 _ISO2_TO_THEATER: Dict[str, str] = {
     # iran_me

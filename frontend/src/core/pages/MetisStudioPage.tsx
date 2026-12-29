@@ -15,6 +15,7 @@ import {
   Scale,
   ShieldCheck,
   Sparkles,
+  Square,
   StickyNote,
   Sun,
   Trash2,
@@ -22,10 +23,10 @@ import {
 } from "lucide-react";
 import { MetisWorkspacePanel, type MetisTab } from "../components/MetisWorkspacePanel";
 import { MetisCoWatchRail } from "../components/MetisCoWatchRail";
-import { MetisMoodBar } from "../components/MetisMoodBar";
+import { MetisMoodBar, MetisMoodDropdown } from "../components/MetisMoodBar";
 import { MetisAstrolabeOrb, MetisPortraitStage, type MetisMood } from "../components/MetisPresence";
 import { DebateOpponentStage } from "../desk/DebateOpponentStage";
-import { DESK_THEMES } from "../desk/deskThemes";
+import { useActiveDeskTheme } from "../desk/useActiveDeskTheme";
 import { metisApi } from "../metis/api";
 import { parseDebatePrefillFromHash } from "../metis/debateHash";
 import { useMetisCoWatch } from "../metis/useMetisCoWatch";
@@ -79,7 +80,7 @@ function fmtDuration(sec?: number): string {
 }
 
 export const MetisStudioPage: React.FC<Props> = ({ hash, onNavigateHash }) => {
-  const theme = DESK_THEMES.midnight;
+  const theme = useActiveDeskTheme();
   const [studioTab, setStudioTab] = useState<MetisTab>("chat");
   const [requestedTab, setRequestedTab] = useState<{ tab: MetisTab; seq: number } | null>(null);
   const [requestedShow, setRequestedShow] = useState<{ showId: MetisBroadcastShowId; seq: number } | null>(null);
@@ -104,6 +105,20 @@ export const MetisStudioPage: React.FC<Props> = ({ hash, onNavigateHash }) => {
 
   const [avatarMode, setAvatarMode] = useState<"3d" | "portrait" | "orb" | "hybrid">("3d");
   const [vrmVersion, setVrmVersion] = useState(0);
+  const [isCompactViewport, setIsCompactViewport] = useState<boolean>(() =>
+    typeof window !== "undefined" ? window.matchMedia("(max-width: 1023px)").matches : false
+  );
+  const [mobileAvatarExpanded, setMobileAvatarExpanded] = useState(false);
+  const [mobileShowRail, setMobileShowRail] = useState(false);
+
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const mq = window.matchMedia("(max-width: 1023px)");
+    const onChange = () => setIsCompactViewport(mq.matches);
+    onChange();
+    mq.addEventListener?.("change", onChange);
+    return () => mq.removeEventListener?.("change", onChange);
+  }, []);
 
   const activeContext = useMemo(
     () => ({ active_app: "metis", view_mode: "studio", tab: studioTab }),
@@ -112,6 +127,7 @@ export const MetisStudioPage: React.FC<Props> = ({ hash, onNavigateHash }) => {
 
   const controller = useMetisController({
     surface: "main",
+    audioSurface: "studio",
     activeContext,
     onNavigateMain: onNavigateHash,
   });
@@ -229,7 +245,7 @@ export const MetisStudioPage: React.FC<Props> = ({ hash, onNavigateHash }) => {
     ? "speaking"
     : opponentIsSpeaking ||
       controller.liveStatus === "listening" ||
-      controller.wakeListening ||
+      controller.wakeCommandArmed ||
       controller.tabListenActive
     ? "listening"
     : controller.chatLoading || Boolean(controller.streamStatus)
@@ -238,17 +254,20 @@ export const MetisStudioPage: React.FC<Props> = ({ hash, onNavigateHash }) => {
     ? "sleeping"
     : "idle";
 
+  const isOnDuty = controller.wakeListening || (controller.onDuty && controller.wakeSupported);
   const statusLabel = metisIsSpeaking
     ? "Speaking"
     : opponentIsSpeaking
     ? "Listening"
     : controller.liveStatus === "listening"
     ? "Live Mic"
+    : controller.wakeCommandArmed
+    ? "Listening…"
     : controller.tabListenActive
     ? "Listening"
     : controller.chatLoading || Boolean(controller.streamStatus)
     ? "Thinking…"
-    : controller.wakeListening
+    : isOnDuty
     ? "On Duty"
     : controller.inQuietHours
     ? "Quiet"
@@ -335,15 +354,169 @@ export const MetisStudioPage: React.FC<Props> = ({ hash, onNavigateHash }) => {
     unreadNudges.length + pendingMemoriesCount + controller.pendingActions.length;
 
   return (
-    <div className="h-[calc(100vh-3rem)] md:h-screen w-full overflow-y-auto lg:overflow-hidden bg-[#060a14] grid grid-cols-1 lg:grid-cols-12 gap-3 p-3">
-      {/* LEFT COLUMN: Full-Height Metis 3D Stage + Mode Switcher */}
-      <section className="lg:col-span-3 rounded-2xl border border-slate-800/90 bg-[#060a14] p-0 flex flex-col min-h-[340px] lg:min-h-0 overflow-visible">
-        <div className="shrink-0 flex items-center justify-between gap-2 px-3 py-2 border-b border-slate-800/80 bg-[#09101d]/80">
+    <div className={`h-[calc(100dvh-3rem)] md:h-dvh w-full overflow-hidden ${theme.shellBg} flex flex-col lg:grid lg:grid-cols-12 gap-2 lg:gap-3 p-2 lg:p-3`}>
+      {/* COMPACT MOBILE HEADER (skips heavy 3D WebGL on phone) */}
+      {isCompactViewport && (
+        <section className={`lg:hidden shrink-0 rounded-2xl border ${theme.borderCls} ${theme.cardBg} overflow-hidden`}>
+          <div className="flex items-center justify-between gap-2 px-2.5 py-2">
+            <button
+              type="button"
+              onClick={() => setMobileAvatarExpanded((v) => !v)}
+              className="flex items-center gap-2 min-w-0 flex-1 text-left touch-manipulation"
+              title="Toggle Metis portrait preview"
+            >
+              <div className="w-9 h-9 rounded-full overflow-hidden border border-amber-400/40 bg-[#060a14] shrink-0">
+                <MetisPortraitStage
+                  mood={currentMood}
+                  ambientMood={moodEngine.mood}
+                  backdropMode
+                  getAudioEnergy={controller.getAudioEnergy}
+                  className="h-full w-full"
+                />
+              </div>
+              <div className="min-w-0 flex-1">
+                <div className="flex items-center gap-1.5">
+                  <span className="text-xs font-bold text-amber-200 truncate">Metis Studio</span>
+                  <span className="text-[10px] px-1.5 py-0.2 rounded-full border border-slate-700 bg-slate-900/70 text-slate-300 shrink-0">
+                    {statusLabel}
+                  </span>
+                </div>
+                <p className="text-[10.5px] text-slate-400 italic truncate">
+                  {moodEngine.latestDrop?.headline || `${moodEngine.mood.replace("_", " ")} mode · tap portrait`}
+                </p>
+              </div>
+            </button>
+            <div className="flex items-center gap-1.5 shrink-0">
+              {(controller.ttsSpeaking || controller.chatLoading || controller.liveStatus !== "idle" || controller.wakeCommandArmed) && (
+                <button
+                  type="button"
+                  onClick={() => controller.stopAllSpeechAndCancel()}
+                  aria-label="Stop Metis"
+                  className="min-h-[38px] px-2.5 rounded-xl bg-rose-500/90 hover:bg-rose-400 text-slate-950 text-[11px] font-bold inline-flex items-center gap-1 touch-manipulation"
+                >
+                  <Square className="w-3 h-3 fill-current" />
+                  Stop
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => window.dispatchEvent(new CustomEvent("credenza:open-metis-status"))}
+                className="min-h-[38px] px-2.5 rounded-xl border border-amber-400/50 bg-amber-500/15 text-amber-200 text-[11px] font-bold inline-flex items-center gap-1 touch-manipulation"
+              >
+                <Sparkles className="w-3.5 h-3.5" />
+                Status
+              </button>
+            </div>
+          </div>
+
+          {mobileAvatarExpanded && (
+            <div className={`border-t ${theme.dividerCls} bg-[#060a14]`}>
+              <div className="h-44 w-full overflow-hidden">
+                <MetisPortraitStage
+                  mood={currentMood}
+                  ambientMood={moodEngine.mood}
+                  backdropMode
+                  statusLabel={controller.streamStatus || undefined}
+                  getAudioEnergy={controller.getAudioEnergy}
+                  className="h-full w-full"
+                />
+              </div>
+              <MetisMoodBar
+                hideMoodSelector
+                compact
+                theme={theme}
+                engine={moodEngine}
+                onNavigateHash={onNavigateHash}
+                onOpenDebateHash={(dh) => {
+                  const parsed = parseDebatePrefillFromHash(dh);
+                  const seq = Date.now();
+                  if (parsed) setDebatePrefill({ seq, ...parsed });
+                  setRequestedTab({ tab: "debate", seq });
+                  setMobileShowRail(false);
+                  setRightRailOverride(false);
+                }}
+              />
+            </div>
+          )}
+
+          {/* Mobile Single-View Mode Switcher */}
+          <div className={`grid grid-cols-6 gap-1 p-1.5 border-t ${theme.dividerCls} ${theme.subCardBg}`}>
+            {(
+              [
+                { id: "chat" as const, label: "Chat", icon: MessageSquare, accent: "text-cyan-300" },
+                { id: "debate" as const, label: "Debate", icon: Scale, accent: "text-rose-300" },
+                { id: "nooner" as const, label: "Shows", icon: Sun, accent: "text-amber-300" },
+                { id: "memory" as const, label: "Mem", icon: Bell, accent: "text-amber-200", badge: pendingMemoriesCount },
+                { id: "comms" as const, label: "Comms", icon: Mail, accent: "text-sky-300" },
+              ]
+            ).map((item) => {
+              const Icon = item.icon;
+              const active = !mobileShowRail && studioTab === item.id;
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => {
+                    setMobileShowRail(false);
+                    openTab(item.id);
+                  }}
+                  className={`relative min-h-[40px] flex flex-col items-center justify-center gap-0.5 rounded-lg border text-[10px] font-bold touch-manipulation transition ${
+                    active
+                      ? "border-amber-400/50 bg-amber-500/15 text-amber-100"
+                      : "border-transparent bg-slate-900/40 text-slate-400"
+                  }`}
+                >
+                  <Icon className={`w-3.5 h-3.5 ${active ? item.accent : ""}`} />
+                  <span>{item.label}</span>
+                  {item.badge && item.badge > 0 ? (
+                    <span className="absolute top-0.5 right-0.5 rounded-full bg-amber-500/25 border border-amber-400/50 text-amber-200 px-1 text-[8px] leading-tight tabular-nums font-bold">
+                      {item.badge}
+                    </span>
+                  ) : null}
+                </button>
+              );
+            })}
+            <button
+              type="button"
+              onClick={() => setMobileShowRail(true)}
+              className={`relative min-h-[40px] flex flex-col items-center justify-center gap-0.5 rounded-lg border text-[10px] font-bold touch-manipulation transition ${
+                mobileShowRail
+                  ? "border-cyan-400/50 bg-cyan-500/15 text-cyan-100"
+                  : "border-transparent bg-slate-900/40 text-slate-400"
+              }`}
+            >
+              <ListTodo className={`w-3.5 h-3.5 ${mobileShowRail ? "text-cyan-300" : ""}`} />
+              <span>Radar</span>
+              {pulseAlertCount > 0 ? (
+                <span className="absolute top-0.5 right-0.5 rounded-full bg-cyan-500/25 border border-cyan-400/50 text-cyan-200 px-1 text-[8px] leading-tight tabular-nums font-bold">
+                  {pulseAlertCount}
+                </span>
+              ) : null}
+            </button>
+          </div>
+        </section>
+      )}
+
+      {/* LEFT COLUMN (Desktop Only): Full-Height Metis 3D Stage + Mode Switcher */}
+      {!isCompactViewport && (
+      <section className={`lg:col-span-3 rounded-2xl border ${theme.borderCls} ${theme.cardBg} p-0 flex flex-col min-h-0 overflow-visible`}>
+        <div className={`shrink-0 flex items-center justify-between gap-2 px-3 py-2 border-b ${theme.dividerCls} ${theme.subCardBg}`}>
           <div className="inline-flex items-center gap-1.5 text-xs font-bold tracking-wide text-amber-200">
             <Sparkles className="w-3.5 h-3.5 text-amber-400" />
             Metis Studio
           </div>
           <div className="flex items-center gap-1.5">
+            {(controller.ttsSpeaking || controller.chatLoading || controller.liveStatus !== "idle" || controller.wakeCommandArmed) && (
+              <button
+                type="button"
+                onClick={() => controller.stopAllSpeechAndCancel()}
+                title='Stop Metis (Esc or say "Metis, stop")'
+                className="inline-flex items-center gap-1 rounded-full bg-rose-500/90 hover:bg-rose-400 text-slate-950 px-2 py-0.5 text-[10px] font-bold transition"
+              >
+                <Square className="w-2.5 h-2.5 fill-current" />
+                Stop
+              </button>
+            )}
             <button
               type="button"
               onClick={() => {
@@ -351,11 +524,12 @@ export const MetisStudioPage: React.FC<Props> = ({ hash, onNavigateHash }) => {
                 window.open(url, "metis-totem", "width=420,height=740,menubar=no,toolbar=no,location=no,status=no");
               }}
               title="Pop out minimalist Desk Totem window"
-              className="inline-flex items-center gap-1 rounded-full border border-slate-700/80 bg-slate-900/70 px-2 py-0.5 text-[10px] font-semibold text-slate-300 hover:border-amber-400/50 hover:text-amber-200 transition"
+              className="hidden lg:inline-flex items-center gap-1 rounded-full border border-slate-700/80 bg-slate-900/70 px-2 py-0.5 text-[10px] font-semibold text-slate-300 hover:border-amber-400/50 hover:text-amber-200 transition"
             >
               <PictureInPicture2 className="w-3 h-3" />
               <span className="hidden xl:inline">Totem</span>
             </button>
+            <MetisMoodDropdown engine={moodEngine} theme={theme} align="right" />
             <span
               className={`rounded-full border px-2 py-0.5 text-[10.5px] font-semibold whitespace-nowrap ${
                 currentMood === "speaking"
@@ -364,7 +538,9 @@ export const MetisStudioPage: React.FC<Props> = ({ hash, onNavigateHash }) => {
                   ? "bg-cyan-500/15 border-cyan-500/40 text-cyan-300"
                   : currentMood === "thinking"
                   ? "bg-violet-500/20 border-violet-500/40 text-violet-200"
-                  : "border-slate-700/80 bg-slate-900/70 text-slate-400"
+                  : isOnDuty
+                  ? "bg-cyan-500/10 border-cyan-500/30 text-cyan-300/90"
+                  : `${theme.badgeCls} ${theme.textMuted}`
               }`}
             >
               {statusLabel}
@@ -428,7 +604,8 @@ export const MetisStudioPage: React.FC<Props> = ({ hash, onNavigateHash }) => {
         </div>
 
         <MetisMoodBar
-          dropdownMood
+          hideMoodSelector
+          theme={theme}
           engine={moodEngine}
           onNavigateHash={onNavigateHash}
           onOpenDebateHash={(dh) => {
@@ -443,7 +620,7 @@ export const MetisStudioPage: React.FC<Props> = ({ hash, onNavigateHash }) => {
         />
 
         {/* Bottom Studio Mode Switcher */}
-        <div className="shrink-0 grid grid-cols-5 gap-1 p-2 border-t border-slate-800/80 bg-[#09101d]/85">
+        <div className={`shrink-0 grid grid-cols-5 gap-1 p-2 border-t ${theme.dividerCls} ${theme.subCardBg}`}>
           {(
             [
               { id: "chat" as const, label: "Chat", icon: MessageSquare, accent: "text-cyan-300" },
@@ -478,10 +655,11 @@ export const MetisStudioPage: React.FC<Props> = ({ hash, onNavigateHash }) => {
           })}
         </div>
       </section>
+      )}
 
       {/* CENTER COLUMN: Wide Metis Workspace Panel */}
       <section
-        className={`lg:col-span-6 relative ${theme.cardBg} border ${theme.borderCls} rounded-2xl p-0 flex flex-col min-h-[520px] lg:min-h-0 overflow-hidden`}
+        className={`${isCompactViewport && mobileShowRail ? "hidden" : "flex"} flex-1 lg:flex-none lg:col-span-6 relative ${theme.cardBg} border ${theme.borderCls} rounded-2xl p-0 flex-col min-h-0 overflow-hidden`}
       >
         <MetisWorkspacePanel
           controller={controller}
@@ -499,7 +677,7 @@ export const MetisStudioPage: React.FC<Props> = ({ hash, onNavigateHash }) => {
       </section>
 
       {/* RIGHT COLUMN: Context-Adaptive Rail */}
-      <section className="lg:col-span-3 rounded-2xl border border-slate-800/90 bg-[#09101d]/90 flex flex-col min-h-[320px] lg:min-h-0 overflow-hidden">
+      <section className={`${isCompactViewport && !mobileShowRail ? "hidden" : "flex"} flex-1 lg:flex-none lg:col-span-3 rounded-2xl border ${theme.borderCls} ${theme.cardBg} flex-col min-h-0 overflow-hidden`}>
         {showDebateRightRail ? (
           <DebateOpponentStage
             theme={theme}
@@ -671,6 +849,7 @@ export const MetisStudioPage: React.FC<Props> = ({ hash, onNavigateHash }) => {
               <MetisCoWatchRail
                 controller={controller}
                 cowatch={cowatch}
+                theme={theme}
                 onNavigateHash={onNavigateHash}
                 onOpenDebateHash={(dh) => {
                   const parsed = parseDebatePrefillFromHash(dh);
@@ -791,7 +970,9 @@ export const MetisStudioPage: React.FC<Props> = ({ hash, onNavigateHash }) => {
                           <button
                             type="button"
                             onClick={() => {
-                              if (n.action_hash) onNavigateHash(n.action_hash);
+                              if (n.action_hash && !n.action_hash.startsWith("task:")) {
+                                onNavigateHash(n.action_hash);
+                              }
                               void controller.dismissNudge(n.id);
                             }}
                             className="text-left text-xs font-semibold text-slate-100 hover:text-cyan-200 leading-snug"

@@ -198,6 +198,12 @@ def init_reel_db(db_path: Optional[Path] = None, force: bool = False) -> None:
                     query TEXT NOT NULL UNIQUE,
                     created_at TEXT NOT NULL
                 );
+
+                CREATE TABLE IF NOT EXISTS reel_credenza_folders (
+                    channel_id TEXT PRIMARY KEY,
+                    folder_id INTEGER NOT NULL REFERENCES reel_folders(id) ON DELETE CASCADE,
+                    updated_at TEXT NOT NULL
+                );
                 """
             )
             conn.commit()
@@ -390,6 +396,48 @@ def get_public_status(conn: sqlite3.Connection) -> Dict[str, Any]:
 # ── Folder CRUD ───────────────────────────────────────────────────────────────
 
 
+def get_credenza_folder_map(conn: sqlite3.Connection) -> Dict[str, Dict[str, Any]]:
+    rows = conn.execute(
+        """
+        SELECT cf.channel_id, cf.folder_id, f.name AS folder_name, f.color AS folder_color
+        FROM reel_credenza_folders cf
+        JOIN reel_folders f ON f.id = cf.folder_id
+        """
+    ).fetchall()
+    return {
+        r["channel_id"]: {
+            "folder_id": int(r["folder_id"]),
+            "folder_name": r["folder_name"],
+            "folder_color": r["folder_color"],
+        }
+        for r in rows
+    }
+
+
+def set_credenza_channel_folder(
+    conn: sqlite3.Connection,
+    channel_id: str,
+    folder_id: Optional[int],
+    clear_folder: bool = False,
+    commit: bool = True,
+) -> None:
+    if clear_folder or folder_id is None:
+        conn.execute("DELETE FROM reel_credenza_folders WHERE channel_id = ?", (channel_id,))
+    else:
+        conn.execute(
+            """
+            INSERT INTO reel_credenza_folders (channel_id, folder_id, updated_at)
+            VALUES (?, ?, ?)
+            ON CONFLICT(channel_id) DO UPDATE SET
+                folder_id = excluded.folder_id,
+                updated_at = excluded.updated_at
+            """,
+            (channel_id, int(folder_id), utc_now_iso()),
+        )
+    if commit:
+        conn.commit()
+
+
 def list_folders(conn: sqlite3.Connection) -> List[Dict[str, Any]]:
     rows = conn.execute(
         """
@@ -412,7 +460,48 @@ def list_folders(conn: sqlite3.Connection) -> List[Dict[str, Any]]:
         ORDER BY f.sort_order ASC, LOWER(f.name) ASC
         """
     ).fetchall()
-    return [dict(r) for r in rows]
+    out = [dict(r) for r in rows]
+
+    if get_setting(conn, "include_credenza_channels", "0") == "1":
+        credenza_cids = {c["channel_id"] for c in load_credenza_suite_channels()}
+        if credenza_cids:
+            placeholders = ",".join("?" for _ in credenza_cids)
+            c_list = list(credenza_cids)
+            ch_counts = conn.execute(
+                f"""
+                SELECT cf.folder_id, COUNT(*) AS cnt
+                FROM reel_credenza_folders cf
+                LEFT JOIN reel_channels rc ON rc.channel_id = cf.channel_id
+                WHERE rc.channel_id IS NULL AND cf.channel_id IN ({placeholders})
+                GROUP BY cf.folder_id
+                """,
+                c_list,
+            ).fetchall()
+            ch_map = {int(r["folder_id"]): int(r["cnt"]) for r in ch_counts}
+
+            vid_counts = conn.execute(
+                f"""
+                SELECT cf.folder_id, COUNT(*) AS cnt
+                FROM reel_videos v
+                JOIN reel_credenza_folders cf ON cf.channel_id = v.channel_id
+                LEFT JOIN reel_channels rc ON rc.channel_id = v.channel_id
+                LEFT JOIN reel_video_state vs ON vs.video_id = v.video_id
+                WHERE rc.channel_id IS NULL
+                  AND v.channel_id IN ({placeholders})
+                  AND COALESCE(v.is_short, 0) = 0
+                  AND COALESCE(vs.watched, 0) = 0
+                GROUP BY cf.folder_id
+                """,
+                c_list,
+            ).fetchall()
+            vid_map = {int(r["folder_id"]): int(r["cnt"]) for r in vid_counts}
+
+            for item in out:
+                fid = int(item["id"])
+                item["channel_count"] = int(item["channel_count"] or 0) + ch_map.get(fid, 0)
+                item["unwatched_count"] = int(item["unwatched_count"] or 0) + vid_map.get(fid, 0)
+
+    return out
 
 
 def create_folder(conn: sqlite3.Connection, name: str, color: str = "rose") -> Dict[str, Any]:
@@ -474,6 +563,7 @@ def update_folder(
 
 
 def delete_folder(conn: sqlite3.Connection, folder_id: int) -> bool:
+    conn.execute("DELETE FROM reel_credenza_folders WHERE folder_id = ?", (folder_id,))
     cur = conn.execute("DELETE FROM reel_folders WHERE id = ?", (folder_id,))
     conn.commit()
     return cur.rowcount > 0
@@ -516,6 +606,18 @@ def upsert_channel(
     preserve_folder: bool = True,
 ) -> Dict[str, Any]:
     now = utc_now_iso()
+    existing_row = conn.execute(
+        "SELECT 1 FROM reel_channels WHERE channel_id = ?",
+        (channel_id,),
+    ).fetchone()
+    eff_folder_id = folder_id
+    if existing_row is None and eff_folder_id is None:
+        cf_row = conn.execute(
+            "SELECT folder_id FROM reel_credenza_folders WHERE channel_id = ?",
+            (channel_id,),
+        ).fetchone()
+        if cf_row is not None:
+            eff_folder_id = int(cf_row["folder_id"])
     if preserve_folder:
         conn.execute(
             """
@@ -531,7 +633,7 @@ def upsert_channel(
                 oauth_subscription_id = COALESCE(excluded.oauth_subscription_id, reel_channels.oauth_subscription_id),
                 source = CASE WHEN reel_channels.source = 'oauth' THEN 'oauth' ELSE excluded.source END
             """,
-            (channel_id, title, handle, thumbnail_url, description, folder_id, source, oauth_subscription_id, now),
+            (channel_id, title, handle, thumbnail_url, description, eff_folder_id, source, oauth_subscription_id, now),
         )
     else:
         conn.execute(
@@ -548,8 +650,9 @@ def upsert_channel(
                 folder_id = excluded.folder_id,
                 oauth_subscription_id = COALESCE(excluded.oauth_subscription_id, reel_channels.oauth_subscription_id)
             """,
-            (channel_id, title, handle, thumbnail_url, description, folder_id, source, oauth_subscription_id, now),
+            (channel_id, title, handle, thumbnail_url, description, eff_folder_id, source, oauth_subscription_id, now),
         )
+    conn.execute("DELETE FROM reel_credenza_folders WHERE channel_id = ?", (channel_id,))
     conn.commit()
     row = conn.execute(
         """
@@ -814,6 +917,7 @@ def query_feed_videos(
     unwatched_only: bool = False,
     hide_shorts: bool = True,
     include_credenza: bool = False,
+    exclude_subscribed: bool = False,
     search_q: str = "",
     duration_bucket: str = "all",
     recency_days: Optional[int] = None,
@@ -840,15 +944,34 @@ def query_feed_videos(
         placeholders = ",".join("?" for _ in credenza_cids)
         where.append(f"v.channel_id IN ({placeholders})")
         params.extend(credenza_cids)
+        if exclude_subscribed:
+            where.append("c.channel_id IS NULL AND cf.folder_id IS NULL")
     elif folder_id == "unfiled":
-        where.append("c.channel_id IS NOT NULL AND c.folder_id IS NULL")
+        if include_credenza and credenza_cids:
+            placeholders = ",".join("?" for _ in credenza_cids)
+            where.append(
+                f"((c.channel_id IS NOT NULL AND c.enabled = 1 AND c.folder_id IS NULL) "
+                f"OR (c.channel_id IS NULL AND cf.folder_id IS NULL AND v.channel_id IN ({placeholders})))"
+            )
+            params.extend(credenza_cids)
+        else:
+            where.append("c.channel_id IS NOT NULL AND c.enabled = 1 AND c.folder_id IS NULL")
     elif folder_id and folder_id.isdigit():
-        where.append("c.folder_id = ?")
-        params.append(int(folder_id))
+        fid_int = int(folder_id)
+        if include_credenza and credenza_cids:
+            placeholders = ",".join("?" for _ in credenza_cids)
+            where.append(
+                f"((c.enabled = 1 AND c.folder_id = ?) "
+                f"OR (c.channel_id IS NULL AND cf.folder_id = ? AND v.channel_id IN ({placeholders})))"
+            )
+            params.extend([fid_int, fid_int, *credenza_cids])
+        else:
+            where.append("c.enabled = 1 AND c.folder_id = ?")
+            params.append(fid_int)
     else:
         if include_credenza and credenza_cids:
             placeholders = ",".join("?" for _ in credenza_cids)
-            where.append(f"(c.enabled = 1 OR v.channel_id IN ({placeholders}))")
+            where.append(f"(c.enabled = 1 OR (c.channel_id IS NULL AND v.channel_id IN ({placeholders})))")
             params.extend(credenza_cids)
         else:
             where.append("c.enabled = 1")
@@ -888,6 +1011,7 @@ def query_feed_videos(
             SELECT COUNT(*)
             FROM reel_videos v
             LEFT JOIN reel_channels c ON c.channel_id = v.channel_id
+            LEFT JOIN reel_credenza_folders cf ON cf.channel_id = v.channel_id AND c.channel_id IS NULL
             LEFT JOIN reel_video_state s ON s.video_id = v.video_id
             {where_sql}
             """,
@@ -900,7 +1024,8 @@ def query_feed_videos(
         SELECT v.video_id, v.channel_id, v.channel_title, v.title, v.description,
                v.thumbnail_url, v.published_at, v.duration_sec, v.is_short, v.live_status,
                v.view_count, v.like_count, v.enriched_at,
-               c.folder_id, f.name AS folder_name, f.color AS folder_color,
+               COALESCE(c.folder_id, cf.folder_id) AS folder_id,
+               f.name AS folder_name, f.color AS folder_color,
                COALESCE(s.position_sec, 0) AS position_sec,
                COALESCE(s.watched, 0) AS watched,
                s.watched_at, s.last_played_at,
@@ -909,7 +1034,8 @@ def query_feed_videos(
                CASE WHEN b.video_id IS NOT NULL THEN 1 ELSE 0 END AS has_brief
         FROM reel_videos v
         LEFT JOIN reel_channels c ON c.channel_id = v.channel_id
-        LEFT JOIN reel_folders f ON f.id = c.folder_id
+        LEFT JOIN reel_credenza_folders cf ON cf.channel_id = v.channel_id AND c.channel_id IS NULL
+        LEFT JOIN reel_folders f ON f.id = COALESCE(c.folder_id, cf.folder_id)
         LEFT JOIN reel_video_state s ON s.video_id = v.video_id
         LEFT JOIN reel_queue q ON q.video_id = v.video_id
         LEFT JOIN reel_ai_briefs b ON b.video_id = v.video_id
@@ -928,10 +1054,11 @@ def query_feed_videos(
         d["in_queue"] = bool(d["in_queue"])
         d["has_brief"] = bool(d["has_brief"])
         d["position_sec"] = float(d["position_sec"] or 0.0)
-        if not d.get("folder_name") and d["channel_id"] in credenza_map:
-            d["folder_name"] = "Credenza"
-            d["folder_color"] = "cyan"
+        if d["channel_id"] in credenza_map:
             d["credenza_apps"] = credenza_map[d["channel_id"]]["credenza_apps"]
+            if not d.get("folder_name"):
+                d["folder_name"] = "Credenza"
+                d["folder_color"] = "cyan"
         items.append(d)
     return items, total
 
@@ -1171,6 +1298,7 @@ def get_topic_hubs(
             folder_id=str(f["id"]),
             unwatched_only=unwatched_only,
             hide_shorts=hide_shorts,
+            include_credenza=include_credenza,
             limit=per,
         )
         if vids:
@@ -1211,6 +1339,7 @@ def get_topic_hubs(
             unwatched_only=unwatched_only,
             hide_shorts=hide_shorts,
             include_credenza=True,
+            exclude_subscribed=True,
             limit=per,
         )
         if cred_vids:

@@ -164,10 +164,13 @@ def test_industry_peer_preference_and_cash_flow_anchor(pt_db):
     )
     assert pt is not None
     assert pt["peer_group_scope"] == "Industry"
+    assert pt["accounting_lens"] == "operating_owner_dcf"
+    assert pt["pure_quant_target"] is not None
+    assert pt["reverse_dcf"] is not None
     anchor_ids = {a["id"] for a in pt["anchors"]}
-    assert anchor_ids == {"consensus_1y", "mid_cycle", "fade_dcf", "cash_flow"}
-    cf_anchor = next(a for a in pt["anchors"] if a["id"] == "cash_flow")
-    assert "yield credit" in cf_anchor["summary"]
+    assert "pure_quant_dcf" in anchor_ids
+    assert "peer_cross_check" in anchor_ids
+    assert pt["cross_checks"]["peer_implied_pt"] is not None
 
 
 def test_next_year_revision_velocity_and_ws_dispersion(pt_db):
@@ -222,9 +225,10 @@ def test_next_year_revision_velocity_and_ws_dispersion(pt_db):
         stock_metrics={"price_to_cf": 16.0},
     )
     assert pt_tight is not None and pt_wide is not None
-    c1_tight = next(a for a in pt_tight["anchors"] if a["id"] == "consensus_1y")
-    assert "+1Y rev" in c1_tight["summary"]
-    assert pt_tight["confidence"] == "High"
+    rev_ev = next(e for e in pt_tight["evidence_adjustments"] if e["id"] == "consensus_rev")
+    assert "+10.0%" in rev_ev["detail"]
+    assert rev_ev["delta_usd"] > 0
+    assert pt_tight["confidence"] == "Medium" or pt_tight["confidence"] == "High"
     assert pt_wide["confidence"] == "Medium"
     assert pt_wide["volatility_band_scale"] > pt_tight["volatility_band_scale"]
 
@@ -266,9 +270,9 @@ def test_volatility_band_scaling_and_technical_bear_note(pt_db):
         stock_metrics={"week52_low": 60.0, "week52_high": 160.0, "sma_200": 95.0, "price_to_cf": 15.0},
     )
     assert pt_low_vol is not None and pt_high_vol is not None
-    low_width = pt_low_vol["bull_target"] - pt_low_vol["bear_target"]
-    high_width = pt_high_vol["bull_target"] - pt_high_vol["bear_target"]
-    assert high_width > low_width * 1.4
+    low_rel = (pt_low_vol["bull_target"] - pt_low_vol["bear_target"]) / pt_low_vol["base_target"]
+    high_rel = (pt_high_vol["bull_target"] - pt_high_vol["bear_target"]) / pt_high_vol["base_target"]
+    assert high_rel > low_rel * 1.4
     # Low vol bear should trigger technical note near 52W low or 200-DMA if close, let's verify explicit 200-DMA proximity
     pt_sma_check = pt_mod._compute_price_target(
         conn=pt_db,
@@ -540,15 +544,11 @@ def test_cyclical_and_financial_algo_pt_guardrails(pt_db):
         },
     )
     assert pt_fang is not None
-    assert pt_fang["base_target"] < 250.0
-    c1_fang = next(a for a in pt_fang["anchors"] if a["id"] == "consensus_1y")
-    cf_fang = next(a for a in pt_fang["anchors"] if a["id"] == "cash_flow")
-    # 21.24 * 12.15 <= 258
-    assert c1_fang["implied_price"] <= 21.24 * 12.2 + 0.5
-    # 39.33 * 8.58 <= 338
-    assert cf_fang["implied_price"] <= (175.81 / 4.47) * 8.6 + 1.0
+    assert pt_fang["accounting_lens"] == "operating_owner_dcf"
+    assert pt_fang["base_target"] < 290.0
+    assert pt_fang["cross_checks"]["peer_implied_pt"] is not None
 
-    # PFG-like Asset Management / Financial should exclude distorted cash_flow anchor and stay near peer P/E
+    # PFG-like Asset Management / Financial uses excess-return or restrained DCF and stays sensible
     pt_pfg = pt_mod._compute_price_target(
         conn=pt_db,
         sym="PFGTST",
@@ -574,8 +574,6 @@ def test_cyclical_and_financial_algo_pt_guardrails(pt_db):
     )
     assert pt_pfg is not None
     assert "cash_flow" not in {a["id"] for a in pt_pfg["anchors"]}
-    c1_pfg = next(a for a in pt_pfg["anchors"] if a["id"] == "consensus_1y")
-    assert c1_pfg["implied_price"] <= 10.03 * 14.5 + 0.5
     assert pt_pfg["base_target"] < 160.0
 
 
@@ -627,4 +625,513 @@ def test_adr_foreign_currency_eps_and_norm_pe_rejected(pt_db):
     assert "mid_cycle" not in sony_ids
     assert "cash_flow" not in sony_ids
     assert pt_sony["base_target"] < 60.0
+
+
+def test_ceg_structural_growth_utility_and_durability_capex_logic(pt_db, monkeypatch):
+    from app.apps.stocks import durability as dur_mod
+
+    monkeypatch.setattr(dur_mod, "_get_cik_for_symbol", lambda *_args, **_kwargs: None)
+
+    # 1. Equity-comparable normalized_pe avoids double-counting net debt against NOPAT
+    class _DummyTicker:
+        financials = None
+        cashflow = None
+        quarterly_balance_sheet = None
+
+    # Test _extract_cycle_valuation leverage handling directly via a minimal fake financials frame
+    dates = pd.to_datetime(["2023-12-31", "2024-12-31", "2025-12-31"])
+    inc_df = pd.DataFrame(
+        {
+            dates[0]: [10e9, 1.5e9, 0.2e9, 1.0e9],
+            dates[1]: [12e9, 2.0e9, 0.25e9, 1.2e9],
+            dates[2]: [15e9, 3.0e9, 0.35e9, 1.8e9],
+        },
+        index=["Total Revenue", "Operating Income", "Tax Provision", "Pretax Income"],
+    )
+    t = _DummyTicker()
+    t.financials = inc_df
+    cv_levered = dur_mod._extract_cycle_valuation(
+        "CEGTST",
+        t,
+        market_cap=80e9,
+        forward_pe=18.0,
+        force_refresh=True,
+        total_debt=40e9,
+        total_cash=5e9,
+    )
+    # Without EV/NOPAT double-count, normalized_pe uses equity market_cap / equity_norm_ni
+    # norm_ni = 15e9 * (2/12) * (1 - 0.20) = 2.0e9; int_drag = min(0.9e9, 35e9*0.05*0.8=1.4e9) = 0.9e9
+    # equity_norm_ni = 1.1e9 -> normalized_pe ~= 80e9 / 1.1e9 ~= 72.7 (vs old EV/NOPAT ~57.5 or worse at low margin)
+    assert cv_levered["normalized_pe"] is not None
+    assert cv_levered["normalized_pe"] < 120.0
+
+    # 2. Growth CapEx & structural margin expansion get gentler durability penalties
+    cons = {"next_year_eps_growth": 0.45, "revision_trend": "Upgrading", "eps_deceleration_pp": 0.10}
+    cv_exp = {
+        "op_margin_vs_median_bps": 1400,
+        "cycle_pe_premium_pct": 0.45,
+        "normalized_pe": 26.0,
+        "forward_pe": 17.6,
+        "gross_margin_off_peak_bps": 0,
+    }
+    bs_growth_cx = {"fcf_to_net_income": 0.30, "capex_to_revenue": 0.22, "latest_rev_yoy": 0.30}
+    score_growth, _, _, flags_growth = dur_mod._compute_durability_assessment(cons, cv_exp, bs_growth_cx, None)
+    assert any(f["id"] == "growth_capex_drag" for f in flags_growth)
+
+    bs_weak_conv = {"fcf_to_net_income": 0.30, "capex_to_revenue": 0.03, "latest_rev_yoy": 0.02}
+    cons_weak = {"next_year_eps_growth": 0.02, "revision_trend": "Cutting", "eps_deceleration_pp": -0.30}
+    score_weak, _, _, flags_weak = dur_mod._compute_durability_assessment(cons_weak, cv_exp, bs_weak_conv, None)
+    assert any(f["id"] == "weak_fcf_conv" for f in flags_weak)
+    assert score_growth >= score_weak + 25
+
+    # 3. Structural high-growth utility/IPP isn't crushed by 0.64x haircut or stale pre-AI margins
+    pt_ceg = pt_mod._compute_price_target(
+        conn=pt_db,
+        sym="CEGTST",
+        current_price=282.12,
+        beta=1.15,
+        forward_pe=17.59,
+        eps_growth_fwd=0.745,
+        sector="Utilities",
+        industry="Utilities - Independent Power Producers",
+        wall_street_target=None,
+        consensus={"next_year_eps": 13.40, "cur_year_eps": 12.44, "revision_trend": "Stable"},
+        cycle_val={"years_analyzed": 5, "normalized_pe": 65.0, "median_op_margin": 0.12},
+        bs={"fcf_to_net_income": 0.4},
+        eco=None,
+        cycle_risk_level="High",
+        stock_metrics={"price_to_cf": 14.33, "revenue_fwd": 0.454, "lt_debt_to_cap": 0.41},
+        peer_multiples_override={
+            "peer_median_pe": 14.83,
+            "peer_median_pcf": 9.04,
+            "peer_group_scope": "Industry/Sector",
+            "peer_count": 29,
+        },
+        durability_score=36,
+    )
+    assert pt_ceg is not None
+    assert pt_ceg["base_target"] > 282.12 * 0.60
+
+
+def test_hypergrowth_ev_sales_auto_oem_rebound_sndk_and_optionality(pt_db):
+    # 1. Pre-profit hypergrowth (ANT-like): EV/Sales anchor fires instead of $8 stub EPS
+    pt_ant = pt_mod._compute_price_target(
+        conn=pt_db,
+        sym="ANTTST",
+        current_price=144.53,
+        beta=None,
+        forward_pe=-370.0,
+        eps_growth_fwd=None,
+        sector="Technology",
+        industry="Software - Application",
+        wall_street_target=None,
+        consensus={"next_year_eps": 0.50, "cur_year_eps": -9.49, "revision_trend": "Stable"},
+        cycle_val={},
+        bs={},
+        eco=None,
+        cycle_risk_level="Moderate",
+        stock_metrics={
+            "revenue_fwd": 11.27,
+            "total_revenue": 35.28e9,
+            "market_cap": 1646.9e9,
+            "price_to_cf": 278.0,
+        },
+    )
+    assert pt_ant is not None
+    assert pt_ant["accounting_lens"] == "hypergrowth_rev_dcf"
+    assert pt_ant["valuation_regime_flag"] == "hypergrowth_rev_dcf"
+    assert 80.0 < pt_ant["base_target"] < 260.0
+
+    # 2. Auto OEM with captive finance (GM-like): peak haircut triggers, cash_flow excluded, capped OEM multiple
+    pt_gm = pt_mod._compute_price_target(
+        conn=pt_db,
+        sym="GMTST",
+        current_price=91.15,
+        beta=1.41,
+        forward_pe=5.63,
+        eps_growth_fwd=1.763,
+        sector="Consumer Cyclical",
+        industry="Auto Manufacturers",
+        wall_street_target=None,
+        consensus={"next_year_eps": 14.72, "cur_year_eps": 4.57, "revision_trend": "Stable"},
+        cycle_val={},
+        bs={},
+        eco=None,
+        cycle_risk_level="Moderate",
+        stock_metrics={
+            "price_to_cf": 3.0,
+            "debt_to_fcf": 4.58,
+            "lt_debt_to_cap": 0.67,
+            "revenue_fwd": 0.029,
+            "ev_to_ebitda": 9.33,
+        },
+        peer_multiples_override={
+            "peer_median_pe": 15.4,
+            "peer_median_pcf": 14.85,
+            "peer_group_scope": "Industry/Sector",
+            "peer_count": 58,
+        },
+        durability_score=56,
+    )
+    assert pt_gm is not None
+    assert pt_gm["peak_cycle_haircut_applied"] is True
+    assert "cash_flow" not in {a["id"] for a in pt_gm["anchors"]}
+    assert pt_gm["base_target"] < 130.0
+
+    # 3. Low-multiple cyclical media rebound (FOX-like): no secular 24x P/E / 35% DCF spike
+    pt_fox = pt_mod._compute_price_target(
+        conn=pt_db,
+        sym="FOXTST",
+        current_price=64.40,
+        beta=0.60,
+        forward_pe=13.08,
+        eps_growth_fwd=0.667,
+        sector="Communication Services",
+        industry="Entertainment",
+        wall_street_target=None,
+        consensus={"next_year_eps": 4.765, "cur_year_eps": 4.64, "revision_trend": "Stable"},
+        cycle_val={},
+        bs={},
+        eco=None,
+        cycle_risk_level="Low",
+        stock_metrics={
+            "price_to_cf": 9.68,
+            "debt_to_fcf": 6.34,
+            "revenue_fwd": 0.223,
+            "ev_to_ebitda": 6.55,
+        },
+        peer_multiples_override={
+            "peer_median_pe": 16.29,
+            "peer_median_pcf": 14.55,
+            "peer_group_scope": "Industry",
+            "peer_count": 6,
+        },
+        durability_score=76,
+    )
+    assert pt_fox is not None
+    assert pt_fox["base_target"] < 95.0
+
+    # 4. Extreme super-cycle memory peak (SNDK-like): tightened peak haircut + capped P/CF
+    pt_sndk = pt_mod._compute_price_target(
+        conn=pt_db,
+        sym="SNDKTST",
+        current_price=90.90,
+        beta=1.35,
+        forward_pe=2.43,
+        eps_growth_fwd=69.1,
+        sector="Technology",
+        industry="Computer Hardware",
+        wall_street_target=None,
+        consensus={"next_year_eps": 35.48, "cur_year_eps": 15.68, "revision_trend": "Stable"},
+        cycle_val={},
+        bs={},
+        eco=None,
+        cycle_risk_level="Elevated",
+        stock_metrics={"price_to_cf": 5.59, "debt_to_fcf": 0.02},
+        peer_multiples_override={
+            "peer_median_pe": 11.21,
+            "peer_median_pcf": 23.17,
+            "peer_group_scope": "Industry",
+            "peer_count": 6,
+        },
+        durability_score=50,
+    )
+    assert pt_sndk is not None
+    assert pt_sndk["peak_cycle_haircut_applied"] is True
+    assert pt_sndk["base_target"] < 160.0
+
+    # 5. Optionality premium (TSLA-like): flags optionality_premium with explanatory note
+    pt_tsla = pt_mod._compute_price_target(
+        conn=pt_db,
+        sym="TSLATST",
+        current_price=393.90,
+        beta=1.71,
+        forward_pe=167.47,
+        eps_growth_fwd=-0.037,
+        sector="Consumer Cyclical",
+        industry="Auto Manufacturers",
+        wall_street_target=None,
+        consensus={"next_year_eps": 2.16, "cur_year_eps": 0.91, "revision_trend": "Stable"},
+        cycle_val={},
+        bs={},
+        eco=None,
+        cycle_risk_level="Moderate",
+        stock_metrics={"price_to_cf": 89.74, "ev_to_ebitda": 132.2},
+        durability_score=60,
+    )
+    assert pt_tsla is not None
+    assert pt_tsla["valuation_regime_flag"] == "optionality_premium"
+    assert "optionality" in pt_tsla["methodology_summary"].lower()
+
+
+def test_backfill_excludes_self_from_peer_median(pt_db):
+    # Insert 4 auto OEM peers where excluding GMX lifts peer median from ~9.8x to ~13.8x -> triggers peak haircut
+    rows = [
+        ("GMX", "GMX", "Consumer Cyclical", "Auto Manufacturers", 91.15, 5.63, 3.0, 0.67, 4.58),
+        ("FRDX", "FRDX", "Consumer Cyclical", "Auto Manufacturers", 12.50, 6.21, 3.1, 0.70, 5.00),
+        ("TMX", "TMX", "Consumer Cyclical", "Auto Manufacturers", 217.0, 13.31, 10.0, 0.30, 2.00),
+        ("RACEX", "RACEX", "Consumer Cyclical", "Auto Manufacturers", 405.0, 31.74, 26.8, 0.25, 1.50),
+        ("RETX1", "RETX1", "Consumer Cyclical", "Specialty Retail", 100.0, 18.0, 14.0, 0.20, 1.00),
+        ("RETX2", "RETX2", "Consumer Cyclical", "Specialty Retail", 100.0, 17.0, 15.0, 0.20, 1.00),
+        ("RETX3", "RETX3", "Consumer Cyclical", "Specialty Retail", 100.0, 19.0, 16.0, 0.20, 1.00),
+    ]
+    pt_db.executemany(
+        """
+        INSERT INTO stocks (
+            symbol, name, sector, industry, is_benchmark, in_watchlist,
+            price, pe_fwd, price_to_cf, lt_debt_to_cap, debt_to_fcf, eps_growth_fwd, beta_24m
+        ) VALUES (?, ?, ?, ?, 0, 1, ?, ?, ?, ?, ?, 0.10, 1.3)
+        """,
+        rows,
+    )
+    pt_db.commit()
+
+    updated = pt_mod.backfill_baseline_price_targets(pt_db, force_non_custom=True, include_upgraded=True)
+    assert updated >= 1
+
+    gmx = pt_db.execute("SELECT model_base_target FROM stocks WHERE symbol = 'GMX'").fetchone()
+    assert gmx is not None and gmx["model_base_target"] is not None
+    # With self excluded, peer_pe=13.81 triggers peak_eps_haircut (0.72x) -> ~$108.67 (vs ~$153 without haircut)
+    assert gmx["model_base_target"] < 120.0
+
+
+def test_economic_dcf_lenses_evidence_bridge_and_reverse_dcf(pt_db):
+    from app.apps.stocks import economic_dcf as edcf
+
+    now = datetime.now(timezone.utc)
+    recent_iso = (now - timedelta(days=20)).isoformat()
+    stale_iso = (now - timedelta(days=300)).isoformat()
+
+    # 1. REIT AFFO lens (CPT-like: crazy GAAP P/E 194x, healthy 13.8x P/CF, 4.4% yield)
+    cpt = edcf.compute_economic_valuation(
+        conn=pt_db,
+        sym="CPTTST",
+        current_price=98.0,
+        sector="Real Estate",
+        industry="REIT - Residential",
+        market_cap=10e9,
+        forward_pe=194.0,
+        price_to_cf=13.8,
+        eps_growth_fwd=7.71,
+        revenue_fwd=-0.02,
+        beta=0.77,
+        yield_fwd=0.044,
+        payout_ratio=0.80,
+        lt_debt_to_cap=0.40,
+        debt_to_fcf=6.0,
+        eps_estimate=0.5,
+        shares_out=100e6,
+        profile={"operating_margin": 0.17, "price_to_book": 2.2},
+    )
+    assert cpt is not None
+    assert cpt["accounting_lens"] == "reit_affo"
+    assert 60.0 < cpt["final_fair_value"] < 140.0
+
+    # 2. Financials Excess-Return lens (JPM-like)
+    jpm = edcf.compute_economic_valuation(
+        conn=pt_db,
+        sym="JPMTST",
+        current_price=306.0,
+        sector="Financial Services",
+        industry="Banks - Diversified",
+        market_cap=850e9,
+        forward_pe=11.5,
+        price_to_cf=None,
+        eps_growth_fwd=0.10,
+        revenue_fwd=0.10,
+        beta=1.03,
+        yield_fwd=0.022,
+        payout_ratio=0.30,
+        lt_debt_to_cap=0.35,
+        debt_to_fcf=None,
+        eps_estimate=26.6,
+        shares_out=2.77e9,
+        profile={"roe": 0.18, "price_to_book": 2.2},
+    )
+    assert jpm is not None
+    assert jpm["accounting_lens"] == "financials_excess_return"
+    assert 200.0 < jpm["final_fair_value"] < 400.0
+
+    # 3. Evidence Bridge reconciliation, ±40% cap, and staleness decay (>240d dropped)
+    pt_db.execute(
+        "INSERT OR REPLACE INTO ai_cache (cache_key, payload_json, model_used, created_at) VALUES (?, ?, 'test', ?)",
+        (
+            "filing_brief_latest:EVTST",
+            json.dumps({
+                "tone": "Bullish",
+                "headline": "Record cloud backlog accelerating margin expansion.",
+                "segment_highlights": ["Cloud revenue +35% with expanding AI backlog"],
+                "generated_at": recent_iso,
+            }),
+            recent_iso,
+        ),
+    )
+    pt_db.execute(
+        "INSERT OR REPLACE INTO ai_cache (cache_key, payload_json, model_used, created_at) VALUES (?, ?, 'test', ?)",
+        (
+            "filing_diff_latest:EVTST",
+            json.dumps({
+                "risk_drift": "Improving",
+                "headline": "Pricing power improving and supply chain risks easing.",
+                "demand_and_backlog_shifts": ["Strong demand and expanding backlog"],
+                "generated_at": recent_iso,
+            }),
+            recent_iso,
+        ),
+    )
+    pt_db.execute(
+        "INSERT OR REPLACE INTO ai_cache (cache_key, payload_json, model_used, created_at) VALUES (?, ?, 'test', ?)",
+        (
+            "call_brief:EVTST",
+            json.dumps({
+                "management_tone": "Cautious",
+                "headline": "Stale cautious tone should expire after 240 days.",
+                "generated_at": stale_iso,
+            }),
+            stale_iso,
+        ),
+    )
+    pt_db.commit()
+
+    ev = edcf.compute_economic_valuation(
+        conn=pt_db,
+        sym="EVTST",
+        current_price=150.0,
+        sector="Technology",
+        industry="Software - Infrastructure",
+        market_cap=200e9,
+        forward_pe=20.0,
+        price_to_cf=18.0,
+        eps_growth_fwd=0.16,
+        revenue_fwd=0.16,
+        beta=1.05,
+        yield_fwd=0.005,
+        payout_ratio=0.15,
+        lt_debt_to_cap=0.20,
+        debt_to_fcf=1.0,
+        eps_estimate=7.5,
+        shares_out=1.33e9,
+        profile={"roe": 0.30, "roa": 0.14, "operating_margin": 0.32, "gross_margin": 0.68},
+    )
+    assert ev is not None
+    ev_ids = {r["id"] for r in ev["evidence_adjustments"]}
+    assert "filing_brief" in ev_ids
+    assert "filing_diff" in ev_ids
+    assert "call_brief" not in ev_ids  # >240d expired
+    sum_deltas = round(sum(r["delta_usd"] for r in ev["evidence_adjustments"]), 2)
+    assert sum_deltas == pytest.approx(ev["evidence_delta_usd"], abs=0.02)
+    assert ev["final_fair_value"] == pytest.approx(ev["pure_quant_target"] + ev["evidence_delta_usd"], abs=0.02)
+    assert abs(ev["evidence_delta_pct"]) <= 0.401
+
+    # 4. 5Y Reverse DCF accuracy check (plugging implied_5y_growth_pct back reproduces spot within ~1%)
+    rdcf = ev["reverse_dcf"]
+    assert rdcf is not None and rdcf["implied_5y_growth_pct"] is not None
+    assert rdcf["implied_exit_multiple"] is not None
+    g_imp = rdcf["implied_5y_growth_pct"] / 100.0
+    m = ev["metric0"]
+    pv = 0.0
+    r_d = ev["effective_discount_rate"]
+    oe_c = 0.76 + (ev["moat_score"] / 100.0) * 0.14
+    for t in range(1, 6):
+        m *= 1.0 + g_imp
+        pv += (m * oe_c) / ((1.0 + r_d) ** t)
+    pv += (m * rdcf["assumed_exit_multiple"]) / ((1.0 + r_d) ** 5)
+    assert abs(pv - 150.0) / 150.0 < 0.05
+
+    # 5. Optionality Bet market bar label for TSLA-like stock
+    tsla_ev = edcf.compute_economic_valuation(
+        conn=pt_db,
+        sym="TSLAOPT",
+        current_price=393.9,
+        sector="Consumer Cyclical",
+        industry="Auto Manufacturers",
+        market_cap=1433e9,
+        forward_pe=167.5,
+        price_to_cf=89.7,
+        eps_growth_fwd=-0.037,
+        revenue_fwd=0.078,
+        beta=1.71,
+        yield_fwd=0.0,
+        payout_ratio=0.0,
+        lt_debt_to_cap=0.13,
+        debt_to_fcf=3.16,
+        eps_estimate=2.16,
+        shares_out=3.64e9,
+        profile={"roe": 0.038, "roa": 0.015, "operating_margin": 0.034, "gross_margin": 0.193},
+    )
+    assert tsla_ev is not None
+    assert tsla_ev["reverse_dcf"]["market_bar_label"] == "Optionality Bet"
+
+
+def test_durability_loads_company_profile_for_moat_and_financials_lens(pt_db, monkeypatch):
+    from app.apps.stocks import durability as dur_mod
+
+    now_iso = datetime.now(timezone.utc).isoformat()
+    pt_db.executemany(
+        """
+        INSERT OR REPLACE INTO stocks (
+            symbol, yahoo_symbol, name, sector, industry, is_benchmark, in_watchlist,
+            price, market_cap, pe_fwd, eps_growth_fwd, revenue_fwd, beta_24m,
+            lt_debt_to_cap, debt_to_fcf, eps_estimate
+        ) VALUES (?, ?, ?, ?, ?, 0, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        """,
+        [
+            ("MOATCO", "MOATCO", "Wide Moat Tech", "Technology", "Software - Infrastructure", 200.0, 900e9, 20.0, 0.16, 0.18, 1.1, 0.15, 1.0, 10.0),
+            ("INSCO", "INSCO", "Insurer Test Corp", "Financial Services", "Insurance - Life", 90.0, 60e9, 8.0, 0.10, 0.06, 0.85, 0.35, None, 11.2),
+        ],
+    )
+    pt_db.executemany(
+        """
+        INSERT OR REPLACE INTO stock_company_profiles (symbol, profile_json, updated_at)
+        VALUES (?, ?, ?)
+        """,
+        [
+            (
+                "MOATCO",
+                json.dumps({
+                    "roe": 0.42,
+                    "roa": 0.16,
+                    "operating_margin": 0.35,
+                    "gross_margin": 0.68,
+                    "price_to_book": 8.0,
+                    "total_revenue": 250e9,
+                }),
+                now_iso,
+            ),
+            (
+                "INSCO",
+                json.dumps({
+                    "roe": 0.18,
+                    "roa": 0.01,
+                    "operating_margin": 0.10,
+                    "gross_margin": 0.30,
+                    "price_to_book": 2.1,
+                    "total_revenue": 60e9,
+                }),
+                now_iso,
+            ),
+        ],
+    )
+    pt_db.commit()
+
+    class _DummyTicker:
+        info = {}
+
+    monkeypatch.setattr(dur_mod.yf, "Ticker", lambda _sym: _DummyTicker())
+    monkeypatch.setattr(dur_mod, "_extract_consensus_trajectory", lambda _t: {"revision_trend": "Stable", "cur_year_eps": 9.0, "next_year_eps": 10.5, "next_year_eps_growth": 0.16, "cur_year_rev_growth": 0.14})
+    monkeypatch.setattr(dur_mod, "_extract_balance_sheet_signals", lambda _t: {"rev_yoy_trajectory": []})
+    monkeypatch.setattr(dur_mod, "_extract_cycle_valuation", lambda *_a, **_kw: {"years_analyzed": 0})
+    monkeypatch.setattr(dur_mod, "_get_ecosystem_capex", lambda *_a, **_kw: None)
+    monkeypatch.setattr(dur_mod, "_peek_cached_wall_street_details", lambda _s: {})
+
+    moat_res = dur_mod.get_stock_durability(pt_db, "MOATCO", force_refresh=True)
+    moat_pt = moat_res.get("price_target")
+    assert moat_pt is not None
+    assert moat_pt["moat_score"] > 70.0
+
+    fin_res = dur_mod.get_stock_durability(pt_db, "INSCO", force_refresh=True)
+    fin_pt = fin_res.get("price_target")
+    assert fin_pt is not None
+    assert fin_pt["weighting_regime"] == "Financials Excess Return"
+
 

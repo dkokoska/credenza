@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { Activity, RefreshCw } from "lucide-react";
 import { api } from "../api";
 import type { FinraShortFlowResponse } from "../types";
+import { InfoTooltip } from "./InfoTooltip";
 
 interface Props {
   symbol: string;
@@ -109,7 +110,9 @@ export const FinraShortFlowCard: React.FC<Props> = ({ symbol, isBenchmark = fals
         <div className="flex flex-wrap items-center gap-2 min-w-0">
           <Activity className="w-4 h-4 text-cyan-400 shrink-0" />
           <h3 className="text-xs font-semibold uppercase tracking-wider text-slate-200">
-            FINRA Off-Exchange Short Flow
+            <InfoTooltip term="finra_short_flow" showIcon>
+              FINRA Off-Exchange Short Flow
+            </InfoTooltip>
           </h3>
           {data?.available && (
             <span className={`px-2 py-0.5 rounded-full border text-[10px] font-bold ${regimeBadgeCls(data.tone)}`}>
@@ -196,7 +199,11 @@ export const FinraShortFlowCard: React.FC<Props> = ({ symbol, isBenchmark = fals
             </div>
 
             <div className="rounded-lg bg-slate-950/70 border border-slate-800/90 px-3 py-2">
-              <div className="text-[10px] uppercase tracking-wider text-slate-500">Float Short Int.</div>
+              <div className="text-[10px] uppercase tracking-wider text-slate-500">
+                <InfoTooltip term="float_short_interest" showIcon>
+                  Float Short Int.
+                </InfoTooltip>
+              </div>
               <div className="text-base font-extrabold tabular-nums text-slate-100">
                 {data.yahoo_short_interest_pct != null ? `${data.yahoo_short_interest_pct.toFixed(2)}%` : "—"}
               </div>

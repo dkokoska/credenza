@@ -12,7 +12,7 @@ import {
 import { metisApi } from "../metis/api";
 import type { MetisController } from "../metis/useMetisController";
 import type { MetisMoodEngine } from "../metis/useMetisMoodEngine";
-import { MetisMoodBar } from "../components/MetisMoodBar";
+import { MetisMoodBar, MetisMoodDropdown } from "../components/MetisMoodBar";
 import { MetisAstrolabeOrb, MetisPortraitStage, type MetisMood } from "./../components/MetisPresence";
 import type { DeskWeatherResponse } from "../types";
 import type { DeskTheme } from "./deskThemes";
@@ -122,7 +122,6 @@ export const DeskClockWeatherCard: React.FC<DeskClockWeatherCardProps> = ({
       ? "speaking"
       : opponentIsSpeaking ||
         metisController.liveStatus === "listening" ||
-        metisController.wakeListening ||
         metisController.tabListenActive
       ? "listening"
       : metisController.chatLoading || Boolean(metisController.streamStatus)
@@ -131,6 +130,8 @@ export const DeskClockWeatherCard: React.FC<DeskClockWeatherCardProps> = ({
       ? "sleeping"
       : "idle";
 
+  const isOnDuty =
+    metisController.wakeListening || (metisController.onDuty && metisController.wakeSupported);
   const statusLabel =
     metisIsSpeaking
       ? "Speaking"
@@ -142,7 +143,7 @@ export const DeskClockWeatherCard: React.FC<DeskClockWeatherCardProps> = ({
       ? "Listening"
       : metisController.chatLoading || Boolean(metisController.streamStatus)
       ? "Thinking…"
-      : metisController.wakeListening
+      : isOnDuty
       ? "On Duty"
       : metisController.inQuietHours
       ? "Quiet"
@@ -157,10 +158,10 @@ export const DeskClockWeatherCard: React.FC<DeskClockWeatherCardProps> = ({
 
   return (
     <section
-      className={`lg:col-span-3 ${theme.cardBg} border ${theme.borderCls} rounded-2xl flex flex-col min-h-0 overflow-hidden`}
+      className={`lg:col-span-3 ${theme.cardBg} border ${theme.borderCls} rounded-2xl flex flex-col min-h-0 overflow-visible`}
     >
       {/* Compact Metis | Weather Tab Bar */}
-      <div className={`shrink-0 flex items-center justify-between gap-2 px-3 py-2 border-b ${theme.dividerCls}`}>
+      <div className={`shrink-0 flex items-center justify-between gap-2 px-3 py-2 border-b ${theme.dividerCls} rounded-t-2xl`}>
         <div
           className={`inline-flex items-center rounded-lg p-0.5 border ${theme.borderCls} bg-black/25 gap-0.5 text-xs`}
         >
@@ -183,6 +184,8 @@ export const DeskClockWeatherCard: React.FC<DeskClockWeatherCardProps> = ({
                   ? "bg-violet-400 animate-ping"
                   : currentMood === "sleeping"
                   ? "bg-slate-600"
+                  : isOnDuty
+                  ? "bg-cyan-400/75"
                   : "bg-emerald-400/85"
               }`}
             />
@@ -206,19 +209,26 @@ export const DeskClockWeatherCard: React.FC<DeskClockWeatherCardProps> = ({
         </div>
 
         {paneMode === "metis" ? (
-          <span
-            className={`rounded-full border px-2 py-0.5 text-[10.5px] font-semibold whitespace-nowrap shrink-0 ${
-              currentMood === "speaking"
-                ? "bg-amber-500/20 border-amber-500/45 text-amber-200 animate-pulse"
-                : currentMood === "listening"
-                ? "bg-cyan-500/15 border-cyan-500/40 text-cyan-300"
-                : currentMood === "thinking"
-                ? "bg-violet-500/20 border-violet-500/40 text-violet-200"
-                : `${theme.badgeCls} ${theme.textMuted}`
-            }`}
-          >
-            {statusLabel}
-          </span>
+          <div className="flex items-center gap-1.5 shrink-0">
+            {moodEngine && (
+              <MetisMoodDropdown engine={moodEngine} theme={theme} align="right" />
+            )}
+            <span
+              className={`rounded-full border px-2 py-0.5 text-[10.5px] font-semibold whitespace-nowrap shrink-0 ${
+                currentMood === "speaking"
+                  ? "bg-amber-500/20 border-amber-500/45 text-amber-200 animate-pulse"
+                  : currentMood === "listening"
+                  ? "bg-cyan-500/15 border-cyan-500/40 text-cyan-300"
+                  : currentMood === "thinking"
+                  ? "bg-violet-500/20 border-violet-500/40 text-violet-200"
+                  : isOnDuty
+                  ? "bg-cyan-500/10 border-cyan-500/30 text-cyan-300/90"
+                  : `${theme.badgeCls} ${theme.textMuted}`
+              }`}
+            >
+              {statusLabel}
+            </span>
+          </div>
         ) : (
           <button
             type="button"
@@ -232,7 +242,7 @@ export const DeskClockWeatherCard: React.FC<DeskClockWeatherCardProps> = ({
       </div>
 
       {/* Body */}
-      <div className="flex-1 min-h-0 flex flex-col">
+      <div className="flex-1 min-h-0 flex flex-col rounded-b-2xl overflow-hidden">
         {paneMode === "metis" ? (
           <div className="flex-1 min-h-0 flex flex-col bg-[#060a14] overflow-hidden">
           <div
@@ -293,7 +303,9 @@ export const DeskClockWeatherCard: React.FC<DeskClockWeatherCardProps> = ({
           {moodEngine && (
             <MetisMoodBar
               engine={moodEngine}
+              theme={theme}
               compact
+              hideMoodSelector
               onNavigateHash={onNavigateHash}
               onOpenDebateHash={onOpenDebateHash}
             />
