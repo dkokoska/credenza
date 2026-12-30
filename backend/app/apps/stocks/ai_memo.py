@@ -498,12 +498,30 @@ def _generate_stock_memo_impl(
     except Exception:
         retail_buzz_ctx = None
 
+    quiver_ctx: Optional[Dict[str, Any]] = None
+    try:
+        from .alexandria_intel import get_cached_quiver_summary
+
+        quiver_ctx = get_cached_quiver_summary(sym)
+    except Exception:
+        quiver_ctx = None
+
+    fed_contracts_ctx: Optional[Dict[str, Any]] = None
+    try:
+        from .federal_contracts import get_cached_federal_contracts_summary
+
+        fed_contracts_ctx = get_cached_federal_contracts_summary(conn, sym)
+    except Exception:
+        fed_contracts_ctx = None
+
     memo_context = {
         "fundamentals_and_scores": stock,
         "signal_conflicts": signal_conflicts,
         **({"finra_short_flow": finra_short_ctx} if finra_short_ctx else {}),
         **({"finnhub_pulse": finnhub_ctx} if finnhub_ctx else {}),
         **({"retail_buzz": retail_buzz_ctx} if retail_buzz_ctx else {}),
+        **({"quiver_alt_data": quiver_ctx} if quiver_ctx else {}),
+        **({"federal_contracts": fed_contracts_ctx} if fed_contracts_ctx else {}),
         "company_profile_and_margins": company_profile_ctx,
         "financials_annual": financials_annual,
         "financials_quarterly": financials_quarterly,
@@ -617,6 +635,12 @@ def generate_peer_comparison(
 
     deltas = get_score_deltas_7d(conn)
     form4_syms = _ai_mod().get_recent_form4_symbols()
+    try:
+        from .alexandria_intel import get_cached_quiver_badges_map
+
+        quiver_badges = get_cached_quiver_badges_map()
+    except Exception:
+        quiver_badges = {}
 
     holdings_rows = conn.execute(
         "SELECT symbol, shares, avg_cost FROM portfolio_holdings"
@@ -645,6 +669,9 @@ def generate_peer_comparison(
             stock["rel_volume"] = round(float(vol) / float(avg_vol), 2)
         stock["score_delta_7d"] = deltas.get(sym)
         stock["has_recent_form4"] = sym in form4_syms
+        qb = quiver_badges.get(sym)
+        if qb and qb.get("tooltip"):
+            stock["quiver_signal"] = qb["tooltip"]
         stock["active_signals"] = _ai_mod()._compute_active_signals(stock)
         live_up, live_rr = compute_live_model_metrics(
             stock.get("price"), stock.get("model_bear_target"), stock.get("model_base_target")

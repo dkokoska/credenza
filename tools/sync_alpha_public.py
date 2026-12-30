@@ -544,21 +544,27 @@ jobs:
 
 ALPHA_TEST_FILES: tuple[str, ...] = (
     "test_academy.py",
+    "test_alpha_jobs_and_maintenance.py",
     "test_alpha_standalone.py",
     "test_calibration.py",
     "test_closed_trades.py",
     "test_endgame.py",
     "test_extended_hours.py",
+    "test_federal_contracts.py",
+    "test_fundamental_charts_and_ipos.py",
     "test_lean_guardrails.py",
     "test_living_brief.py",
     "test_macro_horizon.py",
+    "test_metis_portfolio.py",
     "test_playbook.py",
     "test_playbook_swap.py",
     "test_prebuy.py",
     "test_price_target.py",
     "test_pt_builder.py",
     "test_quarterly_filings_feed.py",
+    "test_quiver_supercharge.py",
     "test_tactical_signals.py",
+    "test_youtube_consensus_and_prune.py",
 )
 
 FRONTEND_ROOT_FILES: tuple[str, ...] = (
@@ -709,7 +715,7 @@ def export_standalone_alpha(out_dir: Path, *, clean: bool = False) -> dict:
     # Trim package.json to Alpha-only metadata & scripts
     pkg = json.loads((REPO_ROOT / "frontend/package.json").read_text(encoding="utf-8"))
     pkg["name"] = "alpha-standalone-frontend"
-    pkg["version"] = "1.5.0"
+    pkg["version"] = "1.6.0"
     pkg["scripts"] = {
         "dev": "vite --config vite.alpha.config.ts",
         "dev:alpha": "vite --config vite.alpha.config.ts",

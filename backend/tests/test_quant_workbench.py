@@ -15,14 +15,15 @@ def test_stocks_agent_meta_and_metis_tool_count():
     # Ensure Metis tool count remains untouched at 29
     assert len(metis_constants.METIS_TOOLS) == 29
 
-    # Ensure Quant Agent has all 11 tools including the 3 new workbench tools
+    # Ensure Quant Agent has all 12 tools including the workbench & Metis Portfolio tools
     tool_names = {t["name"] for t in agent_toolkits.STOCKS_TOOLS}
     assert {
         "audit_playbook_and_swap",
         "get_macro_horizon_and_fx",
         "inspect_target_lock_pt",
+        "inspect_metis_portfolio",
     }.issubset(tool_names)
-    assert len(agent_toolkits.STOCKS_TOOLS) == 11
+    assert len(agent_toolkits.STOCKS_TOOLS) == 12
 
     prompt_ids = [p.id for p in agent_toolkits.STOCKS_PROMPTS]
     assert prompt_ids == [

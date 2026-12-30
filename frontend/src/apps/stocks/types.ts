@@ -725,7 +725,24 @@ export interface TickerAltDataResponse {
       filed_at: string;
       new_position: boolean;
       url: string;
+      top_fund_rank?: number | null;
+      top_fund_est_return_pct?: number | null;
     }>;
+    option_holders?: Array<{
+      fund: string;
+      option_type: string;
+      shares?: number | null;
+      change_shares?: number | null;
+      pct_change?: number | null;
+      report_period: string;
+      filed_at: string;
+      new_position: boolean;
+      url: string;
+    }>;
+    call_shares?: number;
+    put_shares?: number;
+    call_put_ratio?: number | null;
+    options_sentiment?: "Bullish" | "Bearish" | "Balanced" | string | null;
     fetched_at?: string;
     cached?: boolean;
     stale?: boolean;
@@ -1542,6 +1559,7 @@ export interface LocalWatchlistDigestResponse {
   generated_at: string;
   cached?: boolean;
 }
+
 
 export interface NewsDigestResponse {
   tone: string;
@@ -3361,5 +3379,554 @@ export interface FinnhubPulseResponse {
   summary: string;
   error?: string | null;
 }
+
+export interface FundamentalCatalogItem {
+  key: string;
+  label: string;
+  category: string;
+  unit: "usd" | "per_share" | "pct" | "shares" | string;
+  kind: "flow" | "instant" | "ratio" | "growth" | string;
+  default_chart: "bar" | "line" | string;
+}
+
+export interface FundamentalSeriesPoint {
+  period: string;
+  label: string;
+  end_date: string;
+  value: number;
+}
+
+export interface FundamentalSymbolDataset {
+  symbol: string;
+  name: string;
+  source: "sec_xbrl" | "yfinance" | "unavailable" | string;
+  updated_at: string;
+  annual: Record<string, FundamentalSeriesPoint[]>;
+  quarterly: Record<string, FundamentalSeriesPoint[]>;
+  ttm: Record<string, FundamentalSeriesPoint[]>;
+}
+
+export interface FundamentalChartResponse {
+  symbols: string[];
+  catalog: FundamentalCatalogItem[];
+  datasets: Record<string, FundamentalSymbolDataset>;
+  updated_at: string;
+}
+
+export interface FundamentalSeriesConfig {
+  id: string;
+  symbol: string;
+  indicator: string;
+  periodMode: "annual" | "quarterly" | "ttm";
+  valueMode: "value" | "growth";
+  chartType: "bar" | "line" | "area";
+  visible: boolean;
+  color: string;
+}
+
+export interface SavedFundamentalChartConfig {
+  symbols: string[];
+  range: "5Y" | "10Y" | "20Y" | "MAX";
+  globalPeriod: "annual" | "quarterly" | "ttm";
+  displayMode: "abs" | "pct_chg";
+  showDataLabels: boolean;
+  series: FundamentalSeriesConfig[];
+}
+
+export interface SavedFundamentalChartItem {
+  id: string;
+  name: string;
+  config: SavedFundamentalChartConfig;
+  created_at: string;
+}
+
+export interface IpoLockupItem {
+  symbol: string;
+  company_name: string;
+  bucket: "this_week" | "next_week" | "after_next_week" | "conditional" | "expired" | string;
+  lockup_date?: string | null;
+  lockup_date_iso?: string | null;
+  days_left?: number | null;
+  shares_unlocking?: string | null;
+  shares_num?: number | null;
+  unlock_value?: string | null;
+  unlock_value_usd?: number | null;
+  lockup_trigger?: string | null;
+  filing_url?: string | null;
+  is_held?: boolean;
+  is_staged?: boolean;
+}
+
+export interface IpoRecentItem {
+  ipo_date?: string | null;
+  ipo_date_iso?: string | null;
+  symbol: string;
+  company_name: string;
+  ipo_price?: number | null;
+  current_price?: number | null;
+  return_pct?: number | null;
+  is_held?: boolean;
+  is_staged?: boolean;
+}
+
+export interface IpoUpcomingItem {
+  ipo_date?: string | null;
+  symbol: string;
+  company_name: string;
+  price_range?: string | null;
+  shares_offered?: string | null;
+  exchange?: string | null;
+}
+
+export interface IpoFilingItem {
+  filing_date?: string | null;
+  symbol: string;
+  company_name: string;
+  price_range?: string | null;
+  shares_offered?: string | null;
+  form?: string | null;
+  filing_url?: string | null;
+  source?: string | null;
+}
+
+export interface IpoRadarSummary {
+  upcoming_lockups_count: number;
+  lockups_7d_count: number;
+  lockups_7d_value_usd: number;
+  recent_ipos_count: number;
+  recent_pullbacks_count: number;
+  recent_winners_count: number;
+  upcoming_ipos_count: number;
+  filings_count: number;
+  held_or_staged_lockups: number;
+}
+
+export interface IpoRadarResponse {
+  year: number;
+  lockups: IpoLockupItem[];
+  recent_ipos: IpoRecentItem[];
+  upcoming_ipos: IpoUpcomingItem[];
+  filings: IpoFilingItem[];
+  sources: Record<string, string>;
+  summary: IpoRadarSummary;
+  updated_at: string;
+}
+
+export interface IpoLockupBadgeInfo {
+  symbol: string;
+  company_name?: string | null;
+  lockup_date?: string | null;
+  days_left: number;
+  shares_unlocking?: string | null;
+  unlock_value?: string | null;
+  lockup_trigger?: string | null;
+  filing_url?: string | null;
+  bucket?: string | null;
+}
+
+export interface IpoLockupsBySymbolResponse {
+  lockups: Record<string, IpoLockupBadgeInfo>;
+  updated_at: string;
+}
+
+export interface CongressTapeTrade {
+  trade_id: string;
+  ticker: string;
+  asset_name: string;
+  politician: string;
+  bioguide_id: string;
+  party: string;
+  chamber: string;
+  transaction: string;
+  amount_range: string;
+  traded_date: string;
+  filed_date: string;
+  excess_return_pct?: number | null;
+  trade_url: string;
+  politician_url: string;
+  is_held: boolean;
+  is_staged: boolean;
+  in_universe: boolean;
+}
+
+export interface CongressClusterBuy {
+  symbol: string;
+  politicians: string[];
+  count: number;
+  parties: string[];
+  bipartisan: boolean;
+  latest_date: string;
+  is_held: boolean;
+  is_staged: boolean;
+  in_universe: boolean;
+}
+
+export interface CongressTapeResponse {
+  ok: boolean;
+  trades: CongressTapeTrade[];
+  cluster_buys: CongressClusterBuy[];
+  summary: {
+    total: number;
+    buys: number;
+    sells: number;
+    held_hits: number;
+    staged_hits: number;
+    cluster_count: number;
+  };
+  cached: boolean;
+  stale: boolean;
+  credits_cost: number;
+  fetched_at: string;
+  error?: string | null;
+  budget: AlexandriaBudgetStatus;
+}
+
+export interface PoliticianTradesResponse {
+  ok: boolean;
+  politician: string;
+  bioguide_id: string;
+  party?: string;
+  chamber?: string;
+  net_worth?: string | number | null;
+  yearly_volume: unknown[];
+  sectors: unknown[];
+  trades: Array<{
+    ticker: string;
+    transaction: string;
+    amount_range: string;
+    traded_date: string;
+    filed_date: string;
+    excess_return_pct?: number | null;
+  }>;
+  fetched_at?: string;
+  cached?: boolean;
+  credits_cost?: number;
+  error?: string | null;
+  budget: AlexandriaBudgetStatus;
+}
+
+export interface InstitutionLeaderboardResponse {
+  ok: boolean;
+  funds: Array<{
+    rank: number;
+    fund: string;
+    estimated_return_pct?: number | null;
+    holdings_count?: number | null;
+    aum_usd?: number | null;
+    report_period?: string;
+  }>;
+  cached: boolean;
+  stale: boolean;
+  credits_cost: number;
+  fetched_at: string;
+  error?: string | null;
+  budget: AlexandriaBudgetStatus;
+}
+
+export interface QuiverBadgeInfo {
+  congress_buys: number;
+  congress_sells: number;
+  options_sentiment?: "Bullish" | "Bearish" | "Balanced" | string | null;
+  call_put_ratio?: number | null;
+  top_fund_count: number;
+  median_target?: number | null;
+  tooltip: string;
+}
+
+export interface QuiverBookPreviewResponse {
+  symbols_count: number;
+  calls_needed: number;
+  estimated_credits: number;
+  by_section: Record<string, number>;
+  stale_symbols: string[];
+  leaderboard_stale: boolean;
+  budget: AlexandriaBudgetStatus;
+}
+
+export interface QuiverBookRefreshResponse {
+  refreshed_calls: number;
+  credits_spent: number;
+  symbols_updated: string[];
+  cap_reached: boolean;
+  budget: AlexandriaBudgetStatus;
+}
+
+export interface FederalContractQuarter {
+  period: string;
+  fiscal_year: number;
+  quarter: number;
+  amount_usd: number;
+}
+
+export interface FederalContractAward {
+  award_id: string;
+  recipient_name: string;
+  amount_usd: number;
+  agency: string;
+  start_date: string;
+  description: string;
+  award_url?: string | null;
+}
+
+export interface FederalContractsResponse {
+  symbol: string;
+  recipient_terms: string[];
+  ttm_obligations_usd: number;
+  prior_ttm_obligations_usd?: number | null;
+  yoy_growth_pct?: number | null;
+  contracts_to_revenue_pct?: number | null;
+  top_agency?: string | null;
+  signal_label: "Surging" | "Growing" | "Declining" | "Material" | "Minimal" | "None" | string;
+  quarterly_series: FederalContractQuarter[];
+  agency_breakdown: Array<{ agency: string; amount_usd: number; count: number }>;
+  awards: FederalContractAward[];
+  updated_at: string;
+  cached?: boolean;
+  stale?: boolean;
+}
+
+export interface CongressContractConvergenceItem {
+  symbol: string;
+  politicians: string[];
+  congress_buys: number;
+  bipartisan: boolean;
+  latest_trade_date: string;
+  ttm_obligations_usd?: number | null;
+  yoy_growth_pct?: number | null;
+  contracts_to_revenue_pct?: number | null;
+  top_agency?: string | null;
+  signal_label?: string | null;
+}
+
+export interface CongressContractConvergencesResponse {
+  convergences: CongressContractConvergenceItem[];
+  updated_at: string;
+}
+
+export interface YouTubeConsensusResponse {
+  symbol: string;
+  days: number;
+  headline: string;
+  sentiment_trend: "Improving" | "Cooling" | "Stable" | "Diverging" | string;
+  trend_summary: string;
+  bull_themes: string[];
+  bear_themes: string[];
+  emerging_catalysts: string[];
+  stats: {
+    total_videos: number;
+    bullish: number;
+    bearish: number;
+    neutral: number;
+    bullish_pct: number;
+    bearish_pct: number;
+    neutral_pct: number;
+    channels: number;
+    recent_bullish_pct?: number | null;
+    earlier_bullish_pct?: number | null;
+    quantitative_trend: string;
+  };
+  model_used: string;
+  generated_at: string;
+  cached?: boolean;
+}
+
+export interface MetisPortfolioConfig {
+  telegram_enabled: boolean;
+  max_longs: number;
+  max_shorts: number;
+  max_gross_pct: number;
+  run_hour_et: number;
+}
+
+export interface MetisPortfolioSeason {
+  id: number;
+  name: string;
+  status: "active" | "archived" | string;
+  starting_capital: number;
+  cash: number;
+  realized_pnl: number;
+  spy_start_price?: number | null;
+  user_start_equity?: number | null;
+  started_at: string;
+  ended_at?: string | null;
+  config: MetisPortfolioConfig;
+}
+
+export interface MetisPortfolioTranche {
+  date: string;
+  price: number;
+  shares: number;
+  notional: number;
+  reason?: string;
+}
+
+export interface MetisPortfolioPosition {
+  id: number;
+  season_id: number;
+  symbol: string;
+  company_name: string;
+  sector: string;
+  side: "long" | "short";
+  status: "open" | "closed";
+  shares: number;
+  avg_entry_price: number;
+  entry_notional: number;
+  current_price: number;
+  current_value: number;
+  day_change_pct?: number | null;
+  unrealized_pnl: number;
+  unrealized_pnl_pct: number;
+  tranches_count: number;
+  tranches: MetisPortfolioTranche[];
+  stop_loss?: number | null;
+  take_profit?: number | null;
+  initial_stop_loss?: number | null;
+  trailing_stop_active: boolean;
+  sl_progress_pct?: number | null;
+  conviction: "high" | "medium" | "low" | string;
+  entry_score?: number | null;
+  thesis: string;
+  catalysts: string[];
+  opened_date: string;
+  opened_at: string;
+  closed_date?: string | null;
+  closed_at?: string | null;
+  exit_price?: number | null;
+  exit_reason?: string | null;
+  realized_pnl?: number | null;
+  realized_pnl_pct?: number | null;
+  days_held: number;
+  last_reviewed_date?: string | null;
+}
+
+export interface MetisPortfolioActionItem {
+  action?: string;
+  symbol?: string;
+  side?: string;
+  shares?: number;
+  price?: number;
+  notional?: number;
+  pnl?: number;
+  pnl_pct?: number;
+  new_stop_loss?: number;
+  new_avg?: number;
+  conviction?: string;
+  note?: string;
+}
+
+export interface MetisPortfolioSession {
+  id: number;
+  season_id: number;
+  trade_date: string;
+  run_at: string;
+  engine_mode: "cloud_llm" | "quant_fallback" | string;
+  model_used: string;
+  rising_star_symbol?: string | null;
+  rising_star_thesis: string;
+  rising_star_action: string;
+  floundering_symbol?: string | null;
+  floundering_thesis: string;
+  floundering_action: string;
+  journal_entry: string;
+  market_note: string;
+  actions: MetisPortfolioActionItem[];
+  shortlist?: {
+    rising_stars?: Array<{ symbol: string; score: number; price: number; catalysts?: string[] }>;
+    floundering?: Array<{ symbol: string; score: number; price: number; catalysts?: string[] }>;
+  };
+}
+
+export interface MetisPortfolioEvent {
+  id: number;
+  position_id?: number | null;
+  trade_date: string;
+  event_type: string;
+  symbol: string;
+  side: string;
+  shares?: number | null;
+  price?: number | null;
+  notional?: number | null;
+  realized_pnl?: number | null;
+  note: string;
+  created_at: string;
+}
+
+export interface MetisPortfolioSnapshot {
+  trade_date: string;
+  equity: number;
+  cash: number;
+  gross_exposure: number;
+  net_exposure: number;
+  spy_normalized?: number | null;
+  user_normalized?: number | null;
+}
+
+export interface MetisPortfolioStats {
+  equity: number;
+  cash: number;
+  total_pnl: number;
+  total_pnl_pct: number;
+  realized_pnl: number;
+  unrealized_pnl: number;
+  gross_exposure: number;
+  gross_exposure_pct: number;
+  net_exposure: number;
+  net_exposure_pct: number;
+  open_longs: number;
+  open_shorts: number;
+  spy_return_pct?: number | null;
+  vs_spy_pct?: number | null;
+  user_return_pct?: number | null;
+  vs_user_pct?: number | null;
+  total_closed: number;
+  win_rate?: number | null;
+  long_closed: number;
+  long_win_rate?: number | null;
+  long_avg_pct?: number | null;
+  long_realized_pnl: number;
+  short_closed: number;
+  short_win_rate?: number | null;
+  short_avg_pct?: number | null;
+  short_realized_pnl: number;
+  long_short_spread_pct?: number | null;
+  current_streak: number;
+  sharpe_approx?: number | null;
+}
+
+export interface MetisPortfolioWorkspaceResponse {
+  season: MetisPortfolioSeason;
+  seasons: MetisPortfolioSeason[];
+  stats: MetisPortfolioStats;
+  open_positions: MetisPortfolioPosition[];
+  closed_positions: MetisPortfolioPosition[];
+  sessions: MetisPortfolioSession[];
+  events: MetisPortfolioEvent[];
+  equity_curve: MetisPortfolioSnapshot[];
+  schedule: {
+    run_hour_et: number;
+    is_market_day: boolean;
+    today_et: string;
+    ran_today: boolean;
+    next_run_et: string;
+    telegram_enabled: boolean;
+    max_longs: number;
+    max_shorts: number;
+  };
+}
+
+export interface MetisPortfolioHomeSummary {
+  season_name: string;
+  equity: number;
+  total_pnl: number;
+  total_pnl_pct: number;
+  vs_spy_pct?: number | null;
+  open_longs: number;
+  open_shorts: number;
+  latest_trade_date?: string | null;
+  latest_rising_star?: string | null;
+  latest_floundering?: string | null;
+  ran_today: boolean;
+}
+
 
 

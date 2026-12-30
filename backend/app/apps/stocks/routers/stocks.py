@@ -7,7 +7,13 @@ from typing import Any, Dict, List, Optional, Tuple
 from fastapi import APIRouter, HTTPException, Query
 
 from ..db import get_alpha_connection as get_connection, resolve_alpha_db_path
-from ..alexandria_intel import fetch_ticker_alt_data, get_ticker_alt_data_cached
+from ..alexandria_intel import (
+    fetch_ticker_alt_data,
+    get_cached_quiver_badges_map,
+    get_ticker_alt_data_cached,
+    preview_book_quiver_refresh,
+    run_book_quiver_refresh,
+)
 from ..alerts import dismiss_all_stock_alerts, dismiss_stock_alert, get_stock_alerts
 from ..durability import (
     cancel_valuation_upgrade_job,
@@ -27,6 +33,13 @@ from ..filings import (
 )
 from ..finra import get_finra_short_flow
 from ..finnhub import get_finnhub_pulse
+from ..federal_contracts import get_federal_contracts_for_stock
+from ..fundamental_charts import (
+    delete_saved_fundamental_chart,
+    get_fundamental_chart_data,
+    list_saved_fundamental_charts,
+    save_fundamental_chart,
+)
 from ..retail_buzz import get_retail_buzz_for_symbol
 from ..schema import (
     compute_live_model_metrics,
@@ -440,6 +453,96 @@ def get_valuation_calibration(min_age_days: int = Query(default=30, ge=1, le=365
     conn = get_connection()
     try:
         return get_price_target_calibration(conn, min_age_days=min_age_days)
+    finally:
+        conn.close()
+
+
+@router.get("/stocks/alt-data/badges")
+def read_quiver_badges():
+    """Return 0-credit cached smart-money badges map for Portfolio & Pre-Buy pills."""
+    return {
+        "badges": get_cached_quiver_badges_map(),
+        "updated_at": datetime.now(timezone.utc).isoformat(),
+    }
+
+
+@router.get("/stocks/alt-data/book-preview")
+def read_book_quiver_preview(
+    sections: str = Query(default="targets,institutions,congress"),
+):
+    sec_list = [s.strip().lower() for s in (sections or "").split(",") if s.strip()]
+    conn = get_connection()
+    try:
+        return preview_book_quiver_refresh(conn, sections=sec_list or ("targets", "institutions", "congress"))
+    finally:
+        conn.close()
+
+
+@router.post("/stocks/alt-data/book-refresh")
+def execute_book_quiver_refresh(payload: Optional[Dict[str, Any]] = None):
+    body = payload or {}
+    secs = body.get("sections") or ["targets", "institutions", "congress"]
+    max_cr = body.get("max_credits")
+    conn = get_connection()
+    try:
+        return run_book_quiver_refresh(
+            conn,
+            sections=secs,
+            max_credits=int(max_cr) if max_cr is not None else None,
+        )
+    finally:
+        conn.close()
+
+
+@router.get("/stocks/fundamentals/chart")
+def read_fundamental_chart(
+    symbols: str = Query(..., description="Comma-separated ticker symbols (up to 5)"),
+    force_refresh: bool = Query(default=False),
+):
+    sym_list = [s.strip().upper() for s in (symbols or "").split(",") if s.strip()]
+    if not sym_list:
+        raise HTTPException(status_code=400, detail="At least one symbol is required")
+    conn = get_connection()
+    try:
+        return get_fundamental_chart_data(conn, sym_list, force_refresh=force_refresh)
+    finally:
+        conn.close()
+
+
+@router.get("/stocks/fundamentals/saved")
+def read_saved_fundamental_charts():
+    conn = get_connection()
+    try:
+        return {"items": list_saved_fundamental_charts(conn)}
+    finally:
+        conn.close()
+
+
+@router.post("/stocks/fundamentals/saved")
+def create_saved_fundamental_chart(payload: Dict[str, Any]):
+    name = str((payload or {}).get("name") or "").strip()
+    config = (payload or {}).get("config") or {}
+    if not name:
+        raise HTTPException(status_code=400, detail="Chart name is required")
+    if not isinstance(config, dict):
+        raise HTTPException(status_code=400, detail="config must be an object")
+    conn = get_connection()
+    try:
+        return save_fundamental_chart(conn, name=name, config=config)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    finally:
+        conn.close()
+
+
+@router.delete("/stocks/fundamentals/saved/{chart_id}")
+def remove_saved_fundamental_chart(chart_id: str):
+    conn = get_connection()
+    try:
+        deleted = delete_saved_fundamental_chart(conn, chart_id)
+        if not deleted:
+            raise HTTPException(status_code=404, detail="Saved chart not found")
+        return {"ok": True, "id": chart_id}
     finally:
         conn.close()
 
@@ -967,6 +1070,26 @@ def get_stock_finra_short_flow(symbol: str, force_refresh: bool = Query(default=
     conn = get_connection()
     try:
         return get_finra_short_flow(conn, symbol, force_refresh=force_refresh)
+    finally:
+        conn.close()
+
+
+@router.get("/stocks/{symbol}/federal-contracts")
+def read_stock_federal_contracts(
+    symbol: str,
+    force_refresh: bool = Query(default=False),
+    cache_only: bool = Query(default=False),
+):
+    conn = get_connection()
+    try:
+        return get_federal_contracts_for_stock(
+            conn,
+            symbol,
+            force_refresh=force_refresh,
+            cache_only=cache_only,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
     finally:
         conn.close()
 

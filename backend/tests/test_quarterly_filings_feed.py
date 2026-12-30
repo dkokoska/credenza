@@ -454,6 +454,7 @@ def test_local_filings_sweep_priority_diff_nudge_and_scheduler(isolated_client, 
     # Scheduler execution works end-to-end
     monkeypatch.setattr(filings_mod, "is_interactive_local_llm_busy", lambda: False)
     monkeypatch.setattr(filings_mod, "get_quarterly_filings_feed", lambda conn, force_refresh=False: {"filings": []})
+    monkeypatch.setattr(filings_mod, "_get_cik_map", lambda: {})
     scheduler.reset_scheduler_state()
     sched_res = scheduler.execute_job_sync("stocks_local_filings", manual=True)
     assert sched_res["status"] == "ok"

@@ -30,7 +30,7 @@ from .apps.photos.router import router as photos_router
 from .apps.sidequest.db import init_sidequest_db
 from .apps.sidequest.router import router as sidequest_router
 from .apps.stocks.db import ensure_alpha_seeded, init_alpha_db
-from .apps.stocks.routers import academy, ai, endgame, insider, markets, news, portfolio, prebuy, pt_builder, settings, stocks, youtube
+from .apps.stocks.routers import academy, ai, endgame, insider, markets, metis_portfolio, news, portfolio, prebuy, pt_builder, settings, stocks, youtube
 from .core import agent_router, alpha_lock, curated_lists_router, metis_router, spotify_router, system_router, twitch_relay
 from .core.agent_toolkits import register_builtin_app_agents
 from .core.backup_vault import start_backup_scheduler, stop_backup_scheduler
@@ -233,6 +233,7 @@ app.include_router(youtube.router)
 app.include_router(academy.router)
 app.include_router(ai.router)
 app.include_router(portfolio.router)
+app.include_router(metis_portfolio.router)
 app.include_router(endgame.router)
 app.include_router(prebuy.router)
 app.include_router(settings.router)

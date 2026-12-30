@@ -12,6 +12,7 @@ import {
   LayoutDashboard,
   Palette,
   ShieldAlert,
+  Sparkles,
   Target,
   Upload,
   X,
@@ -25,6 +26,7 @@ import type {
   LocalWatchlistDigestResponse,
   MacroHorizonResponse,
   MarketsOverviewResponse,
+  MetisPortfolioHomeSummary,
   PortfolioSummaryResponse,
   PreBuyItem,
   PreBuyStage,
@@ -131,6 +133,7 @@ export const HomePage: React.FC<Props> = ({
   const [tacticalSignals, setTacticalSignals] = useState<TacticalSignalsResponse | null>(null);
   const [macroHorizon, setMacroHorizon] = useState<MacroHorizonResponse | null>(null);
   const [localDigest, setLocalDigest] = useState<LocalWatchlistDigestResponse | null>(null);
+  const [metisBook, setMetisBook] = useState<MetisPortfolioHomeSummary | null>(null);
   const [morningBriefCollapsed, setMorningBriefCollapsed] = useState(false);
   const [localDigestLoading, setLocalDigestLoading] = useState(false);
   const [localDigestErr, setLocalDigestErr] = useState<string | null>(null);
@@ -152,14 +155,16 @@ export const HomePage: React.FC<Props> = ({
       api.getTacticalSignals({ limit: 5 }).catch(() => null),
       api.getCachedLocalWatchlistDigest().catch(() => null),
       api.getMacroHorizon(false).catch(() => null),
+      api.getMetisPortfolioSummary().catch(() => null),
     ])
-      .then(([p, m, ts, ld, mh]) => {
+      .then(([p, m, ts, ld, mh, mb]) => {
         if (!active) return;
         setPortfolio(p);
         setMarkets(m);
         setTacticalSignals(ts);
         setLocalDigest(ld);
         setMacroHorizon(mh);
+        setMetisBook(mb);
       })
       .finally(() => {
         if (active) setLoaded(true);
@@ -643,6 +648,61 @@ export const HomePage: React.FC<Props> = ({
       {/* Expandable 2–5D Tactical Signals Drawer (triggered from Regime tile) */}
       {tacticalSignalsOpen && tacOutlook && (
         <TacticalSignalsDrawer outlook={tacOutlook} />
+      )}
+
+      {/* Compact Metis Portfolio Paper Game Strip */}
+      {metisBook && (
+        <button
+          type="button"
+          onClick={() => onNavigate("metis_portfolio")}
+          className="w-full text-left bg-[#0d1424] hover:bg-slate-900/90 border border-cyan-500/25 hover:border-cyan-500/45 rounded-xl px-3.5 py-2 flex flex-wrap items-center justify-between gap-2 transition group"
+        >
+          <div className="flex flex-wrap items-center gap-2 min-w-0 text-xs">
+            <span className="inline-flex items-center gap-1.5 font-bold uppercase tracking-wider text-[10px] text-cyan-300">
+              <Sparkles className="w-3.5 h-3.5" />
+              Metis Portfolio
+            </span>
+            <span className="text-slate-400 text-[11px]">{metisBook.season_name}</span>
+            <span className="font-bold tabular-nums text-slate-100">
+              {fmtMoney(metisBook.equity)}
+            </span>
+            <span
+              className={`font-semibold tabular-nums text-[11px] ${
+                metisBook.total_pnl >= 0 ? "text-emerald-400" : "text-rose-400"
+              }`}
+            >
+              {fmtPct(metisBook.total_pnl_pct, true)}
+            </span>
+            {metisBook.vs_spy_pct != null && (
+              <span
+                className={`px-1.5 py-0.5 rounded text-[10px] font-semibold tabular-nums border ${
+                  metisBook.vs_spy_pct >= 0
+                    ? "bg-emerald-500/10 border-emerald-500/30 text-emerald-300"
+                    : "bg-rose-500/10 border-rose-500/30 text-rose-300"
+                }`}
+              >
+                vs SPY {fmtPct(metisBook.vs_spy_pct, true)}
+              </span>
+            )}
+            <span className="text-[11px] text-slate-400 tabular-nums">
+              {metisBook.open_longs}L / {metisBook.open_shorts}S
+            </span>
+            {metisBook.latest_rising_star && (
+              <span className="px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-300 text-[10px] font-semibold">
+                +{metisBook.latest_rising_star}
+              </span>
+            )}
+            {metisBook.latest_floundering && (
+              <span className="px-1.5 py-0.5 rounded bg-rose-500/15 text-rose-300 text-[10px] font-semibold">
+                -{metisBook.latest_floundering}
+              </span>
+            )}
+          </div>
+          <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-cyan-300 group-hover:text-cyan-200 shrink-0">
+            <span>{metisBook.ran_today ? "6 PM Done" : "6 PM Tonight"}</span>
+            <ArrowRight className="w-3 h-3" />
+          </span>
+        </button>
       )}
 
       {/* Row 2: Live Action Radar (2-Column Instant SQLite View — Zero LLM Wait) */}

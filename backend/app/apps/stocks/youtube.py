@@ -656,3 +656,199 @@ def auto_analyze_new_youtube_videos(
         "candidates_found": len(candidates),
         "errors": errors,
     }
+
+
+def prune_old_youtube_analyses(conn: sqlite3.Connection, max_age_days: int = 90) -> int:
+    """Delete analyzed YouTube commentary older than ``max_age_days`` (default 90d)."""
+    cutoff_iso = (datetime.now(timezone.utc) - timedelta(days=max(7, int(max_age_days)))).isoformat()
+    cur = conn.execute(
+        """
+        DELETE FROM youtube_analyses
+        WHERE COALESCE(NULLIF(published_at, ''), analyzed_at) < ?
+        """,
+        (cutoff_iso,),
+    )
+    conn.commit()
+    return int(cur.rowcount or 0)
+
+
+def _parse_yt_dt(raw: Any) -> Optional[datetime]:
+    s = str(raw or "").strip()
+    if not s:
+        return None
+    try:
+        dt = datetime.fromisoformat(s.replace("Z", "+00:00"))
+        return dt if dt.tzinfo is not None else dt.replace(tzinfo=timezone.utc)
+    except ValueError:
+        return None
+
+
+def get_cached_youtube_consensus(
+    conn: sqlite3.Connection,
+    symbol: str,
+    days: int = 30,
+) -> Optional[Dict[str, Any]]:
+    """Read cached YouTube sentiment/trend synthesis from ai_cache (0 LLM cost)."""
+    sym = str(symbol or "").strip().upper()
+    if not sym:
+        return None
+    key = f"yt_consensus:{sym}:{int(days)}d"
+    row = conn.execute(
+        "SELECT payload_json FROM ai_cache WHERE cache_key = ?",
+        (key,),
+    ).fetchone()
+    if not row or not row[0]:
+        return None
+    try:
+        payload = json.loads(row[0])
+        if isinstance(payload, dict):
+            payload["cached"] = True
+            return payload
+    except Exception:
+        pass
+    return None
+
+
+def synthesize_youtube_consensus(
+    conn: sqlite3.Connection,
+    symbol: str,
+    *,
+    days: int = 30,
+    force_refresh: bool = False,
+    local_only: bool = False,
+) -> Dict[str, Any]:
+    """Synthesize recent (default 30d) YouTube commentary into consensus, bull/bear themes, and trend shift."""
+    sym = str(symbol or "").strip().upper()
+    if not sym:
+        raise ValueError("Ticker symbol is required.")
+    win_days = max(7, min(90, int(days or 30)))
+    now_utc = datetime.now(timezone.utc)
+    cutoff_dt = now_utc - timedelta(days=win_days)
+    recent_split_dt = now_utc - timedelta(days=max(7, win_days // 3))
+
+    all_videos = get_youtube_analyses_for_stock(conn, sym)
+    window_videos: List[Tuple[datetime, Dict[str, Any]]] = []
+    for v in all_videos:
+        dt = _parse_yt_dt(v.get("published_at") or v.get("analyzed_at"))
+        if dt is not None and dt >= cutoff_dt:
+            window_videos.append((dt, v))
+
+    if not window_videos:
+        raise ValueError(f"No analyzed YouTube videos for {sym} in the last {win_days} days.")
+
+    window_videos.sort(key=lambda x: x[0], reverse=True)
+    total = len(window_videos)
+    bullish = sum(1 for _, v in window_videos if v.get("stance") == "Bullish")
+    bearish = sum(1 for _, v in window_videos if v.get("stance") == "Bearish")
+    neutral = total - bullish - bearish
+    channels = len({str(v.get("channel_name") or "").strip() for _, v in window_videos if v.get("channel_name")})
+
+    rec_vids = [v for dt, v in window_videos if dt >= recent_split_dt]
+    ear_vids = [v for dt, v in window_videos if dt < recent_split_dt]
+    rec_bull_pct = round((sum(1 for v in rec_vids if v.get("stance") == "Bullish") / len(rec_vids)) * 100.0, 1) if rec_vids else None
+    ear_bull_pct = round((sum(1 for v in ear_vids if v.get("stance") == "Bullish") / len(ear_vids)) * 100.0, 1) if ear_vids else None
+    q_trend = "Stable"
+    if rec_bull_pct is not None and ear_bull_pct is not None:
+        delta = rec_bull_pct - ear_bull_pct
+        if delta >= 12.0:
+            q_trend = "Improving"
+        elif delta <= -12.0:
+            q_trend = "Cooling"
+
+    stats: Dict[str, Any] = {
+        "total_videos": total,
+        "bullish": bullish,
+        "bearish": bearish,
+        "neutral": neutral,
+        "bullish_pct": round((bullish / total) * 100.0, 1),
+        "bearish_pct": round((bearish / total) * 100.0, 1),
+        "neutral_pct": round((neutral / total) * 100.0, 1),
+        "channels": channels,
+        "recent_bullish_pct": rec_bull_pct,
+        "earlier_bullish_pct": ear_bull_pct,
+        "quantitative_trend": q_trend,
+    }
+
+    if not force_refresh:
+        cached = get_cached_youtube_consensus(conn, sym, win_days)
+        if cached and (cached.get("stats") or {}).get("total_videos") == total:
+            return cached
+
+    lines = []
+    for dt, v in window_videos[:25]:
+        d_str = dt.strftime("%Y-%m-%d")
+        ch = str(v.get("channel_name") or "Channel")
+        st = str(v.get("stance") or "Neutral")
+        title = str(v.get("title") or "")[:90]
+        summ = str(v.get("summary") or "").replace("\n", " ")[:220]
+        lines.append(f"- {d_str} | {ch} | {st} | {title} — {summ}")
+
+    prompt = (
+        f"You are an equity research editor synthesizing {len(lines)} analyst YouTube videos mentioning {sym} "
+        f"from the last {win_days} days (objective bullish split: {stats['bullish_pct']}% overall; "
+        f"recent window {rec_bull_pct if rec_bull_pct is not None else 'n/a'}% vs earlier "
+        f"{ear_bull_pct if ear_bull_pct is not None else 'n/a'}%).\n"
+        "Identify the consensus, dominant bull/bear themes, and how the narrative is shifting.\n\n"
+        + "\n".join(lines)
+        + "\n\nReturn ONLY a valid JSON object with these exact keys:\n"
+        '- "headline": string (1 punchy sentence capturing the dominant narrative & shift)\n'
+        '- "sentiment_trend": "Improving" | "Cooling" | "Stable" | "Diverging"\n'
+        '- "trend_summary": string (1-2 sentences explaining how creator sentiment or focus evolved over the window)\n'
+        '- "bull_themes": array of 2-3 short bullet strings\n'
+        '- "bear_themes": array of 2-3 short bullet strings\n'
+        '- "emerging_catalysts": array of 1-3 newer themes/catalysts appearing in the most recent videos\n'
+    )
+
+    parsed: Optional[Dict[str, Any]] = None
+    actual_model = ""
+    try:
+        parsed, actual_model = call_local_loaded_json(conn, prompt, temperature=0.2, timeout=90)
+    except Exception:
+        parsed = None
+
+    if parsed is None:
+        if local_only:
+            raise ValueError("Local LLM unavailable for YouTube consensus synthesis.")
+        settings = get_settings(conn)
+        api_key = require_gemini_key(settings)
+        parsed = call_gemini_json(api_key, prompt, temperature=0.2)
+        actual_model = get_last_llm_model_used() or DEFAULT_GEMINI_MODEL
+
+    trend_raw = str(parsed.get("sentiment_trend") or q_trend).strip().title()
+    if trend_raw not in ("Improving", "Cooling", "Stable", "Diverging"):
+        trend_raw = q_trend
+
+    def _clean_list(val: Any, limit: int = 3) -> List[str]:
+        if not isinstance(val, list):
+            return []
+        return [str(x).strip()[:180] for x in val if str(x).strip()][:limit]
+
+    now_iso = now_utc.isoformat()
+    result = {
+        "symbol": sym,
+        "days": win_days,
+        "headline": str(parsed.get("headline") or "").strip()[:240],
+        "sentiment_trend": trend_raw,
+        "trend_summary": str(parsed.get("trend_summary") or "").strip()[:480],
+        "bull_themes": _clean_list(parsed.get("bull_themes"), 3),
+        "bear_themes": _clean_list(parsed.get("bear_themes"), 3),
+        "emerging_catalysts": _clean_list(parsed.get("emerging_catalysts"), 3),
+        "stats": stats,
+        "model_used": str(actual_model or "local"),
+        "generated_at": now_iso,
+        "cached": False,
+    }
+    cache_key = f"yt_consensus:{sym}:{win_days}d"
+    conn.execute(
+        """
+        INSERT INTO ai_cache (cache_key, payload_json, model_used, created_at)
+        VALUES (?, ?, ?, ?)
+        ON CONFLICT(cache_key) DO UPDATE SET
+            payload_json = excluded.payload_json,
+            model_used = excluded.model_used,
+            created_at = excluded.created_at
+        """,
+        (cache_key, json.dumps(result), result["model_used"], now_iso),
+    )
+    conn.commit()
+    return result

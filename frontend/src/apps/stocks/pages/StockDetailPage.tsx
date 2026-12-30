@@ -28,6 +28,7 @@ import {
   ShieldAlert,
   Sparkles,
   Target,
+  TrendingUp,
   X,
   Youtube,
 } from "lucide-react";
@@ -38,6 +39,7 @@ import type { SymbolGeoExposureResponse } from "../../sitroom/types";
 import { AiRatingBadge, hasQuantAiDivergence } from "../components/AiRatingBadge";
 import { AiStockMemoCard } from "../components/AiStockMemoCard";
 import { AlexandriaAltDataCard } from "../components/AlexandriaAltDataCard";
+import { FederalContractsCard } from "../components/FederalContractsCard";
 import { FinnhubPulseCard } from "../components/FinnhubPulseCard";
 import { FinraShortFlowCard } from "../components/FinraShortFlowCard";
 import { InvestmentThesisCard } from "../components/InvestmentThesisCard";
@@ -47,8 +49,7 @@ import { CatalystsPanel, daysUntil } from "../components/CatalystsPanel";
 import { CompanyProfileCard } from "../components/CompanyProfileCard";
 import { DurabilityCycleCard } from "../components/DurabilityCycleCard";
 import { FairValueCalculator } from "../components/FairValueCalculator";
-import { FinancialsTrendCard } from "../components/FinancialsTrendCard";
-import { PreBuyPillButton } from "../components/PreBuyPillButton";
+import { FundamentalChartWorkbench } from "../components/FundamentalChartWorkbench";
 import { PriceTargetCard } from "../components/PriceTargetCard";
 import { QuickHoldingModal } from "../components/QuickHoldingModal";
 import { ScoreBreakdown } from "../components/ScoreBreakdown";
@@ -56,6 +57,7 @@ import { ScoreHistoryCard } from "../components/ScoreHistoryCard";
 import { SecFilingsAndCallCard } from "../components/SecFilingsAndCallCard";
 import { SectorPeersCard } from "../components/SectorPeersCard";
 import { StockInsiderCard } from "../components/StockInsiderCard";
+import { StockYouTubeMentionsCard } from "../components/StockYouTubeMentionsCard";
 import { TechnicalLevelsGrid } from "../components/TechnicalLevelsGrid";
 import { TechnicalOverviewCard } from "../components/TechnicalOverviewCard";
 import type {
@@ -123,7 +125,7 @@ interface Props {
   onEditPt?: (symbol: string) => void;
 }
 
-type DetailTab = "overview" | "technicals" | "valuation" | "catalysts";
+type DetailTab = "overview" | "technicals" | "valuation" | "fundamentals" | "catalysts";
 
 export const StockDetailPage: React.FC<Props> = ({
   symbol,
@@ -499,6 +501,14 @@ export const StockDetailPage: React.FC<Props> = ({
     return computeStockBubbles(merged);
   }, [detail]);
 
+  const recent7dVideoCount = useMemo(() => {
+    const cutoff = Date.now() - 7 * 86400 * 1000;
+    return ytMentions.filter((yt) => {
+      const ts = Date.parse(yt.published_at || yt.analyzed_at || "");
+      return Number.isFinite(ts) && ts >= cutoff;
+    }).length;
+  }, [ytMentions]);
+
   const peerStocks = useMemo(() => {
     if (!detail || watchlist.length === 0) return [];
     const curSym = detail.stock.symbol;
@@ -748,42 +758,6 @@ export const StockDetailPage: React.FC<Props> = ({
             </button>
 
             <div className="flex flex-wrap items-center gap-2 shrink-0">
-              {!s.is_benchmark && (
-                <button
-                  type="button"
-                  onClick={() => void handleToggleWatchlist()}
-                  disabled={togglingWatchlist}
-                  className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border text-xs font-semibold disabled:opacity-50 transition ${
-                    s.in_watchlist === 1
-                      ? "bg-slate-900/90 hover:bg-rose-500/15 border-slate-700 hover:border-rose-500/40 text-slate-300 hover:text-rose-200"
-                      : "bg-cyan-500/15 hover:bg-cyan-500/25 border-cyan-500/40 text-cyan-200"
-                  }`}
-                  title={
-                    s.in_watchlist === 1
-                      ? "Remove from Screening Room watchlist"
-                      : "Add ticker to Screening Room watchlist"
-                  }
-                >
-                  {s.in_watchlist === 1 ? (
-                    <EyeOff className="w-3.5 h-3.5" />
-                  ) : (
-                    <Eye className="w-3.5 h-3.5" />
-                  )}
-                  <span className="hidden sm:inline">
-                    {s.in_watchlist === 1 ? "In Watchlist" : "+ Watchlist"}
-                  </span>
-                </button>
-              )}
-
-              {onStagePreBuy && onRemovePreBuy && (
-                <PreBuyPillButton
-                  symbol={s.symbol}
-                  item={prebuyItem}
-                  onStage={onStagePreBuy}
-                  onRemove={onRemovePreBuy}
-                />
-              )}
-
               <button
                 type="button"
                 onClick={() => setHoldingModalOpen(true)}
@@ -812,30 +786,71 @@ export const StockDetailPage: React.FC<Props> = ({
                 <span className="hidden sm:inline">Debate</span>
               </button>
 
-              <button
-                type="button"
-                onClick={handleRefreshTicker}
-                disabled={refreshing}
-                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-slate-900/90 hover:bg-slate-800 border border-slate-700 text-slate-200 text-xs font-semibold disabled:opacity-50 transition"
-                title={`Refresh this ticker (Source: ${s.data_source ?? "snapshot"})`}
-              >
-                <RefreshCw className={`w-3.5 h-3.5 ${refreshing ? "animate-spin" : ""}`} />
-                <span className="hidden sm:inline">{refreshing ? "Refreshing..." : "Refresh"}</span>
-              </button>
-
               <div className="relative" ref={exportRef}>
                 <button
                   type="button"
                   onClick={() => setExportOpen((v) => !v)}
                   className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-slate-900/90 hover:bg-slate-800 border border-slate-700 text-slate-200 text-xs font-semibold transition"
-                  title="Export Research Tearsheet"
+                  title="Ticker actions & export"
                 >
-                  <FileText className="w-3.5 h-3.5 text-cyan-400" />
-                  <span className="hidden sm:inline">{exportCopied ? "Copied!" : "Export"}</span>
+                  {refreshing ? (
+                    <RefreshCw className="w-3.5 h-3.5 animate-spin text-cyan-400" />
+                  ) : (
+                    <FileText className="w-3.5 h-3.5 text-cyan-400" />
+                  )}
+                  <span className="hidden sm:inline">{exportCopied ? "Copied!" : "Actions"}</span>
                   <ChevronDown className="w-3 h-3 text-slate-400" />
                 </button>
                 {exportOpen && (
-                  <div className="absolute right-0 mt-1.5 w-48 rounded-xl bg-[#0d1424] border border-slate-700 shadow-2xl p-1.5 z-40 space-y-0.5 text-xs">
+                  <div className="absolute right-0 mt-1.5 w-52 rounded-xl bg-[#0d1424] border border-slate-700 shadow-2xl p-1.5 z-40 space-y-0.5 text-xs">
+                    <button
+                      type="button"
+                      disabled={refreshing}
+                      onClick={() => {
+                        setExportOpen(false);
+                        handleRefreshTicker();
+                      }}
+                      className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-left text-slate-200 hover:bg-slate-800 font-medium disabled:opacity-50"
+                    >
+                      <RefreshCw className={`w-3.5 h-3.5 text-cyan-400 shrink-0 ${refreshing ? "animate-spin" : ""}`} />
+                      Refresh Ticker
+                    </button>
+                    {!s.is_benchmark && (
+                      <button
+                        type="button"
+                        disabled={togglingWatchlist}
+                        onClick={() => {
+                          setExportOpen(false);
+                          void handleToggleWatchlist();
+                        }}
+                        className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-left text-slate-200 hover:bg-slate-800 font-medium disabled:opacity-50"
+                      >
+                        {s.in_watchlist === 1 ? (
+                          <EyeOff className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                        ) : (
+                          <Eye className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
+                        )}
+                        {s.in_watchlist === 1 ? "Remove from Watchlist" : "Add to Watchlist"}
+                      </button>
+                    )}
+                    {onStagePreBuy && onRemovePreBuy && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setExportOpen(false);
+                          if (prebuyItem) {
+                            void onRemovePreBuy(s.symbol);
+                          } else {
+                            void onStagePreBuy(s.symbol, "researching");
+                          }
+                        }}
+                        className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-left text-slate-200 hover:bg-slate-800 font-medium"
+                      >
+                        <Plus className="w-3.5 h-3.5 text-indigo-400 shrink-0" />
+                        {prebuyItem ? "Remove from Pre-Buy" : "Stage in Pre-Buy"}
+                      </button>
+                    )}
+                    <div className="my-1 border-t border-slate-800" />
                     <button
                       type="button"
                       onClick={() => {
@@ -1063,6 +1078,7 @@ export const StockDetailPage: React.FC<Props> = ({
                 { id: "overview", label: "Overview", icon: <BarChart3 className="w-3.5 h-3.5" /> },
                 { id: "technicals", label: "Technicals", icon: <Activity className="w-3.5 h-3.5" /> },
                 { id: "valuation", label: "Valuation & Score", icon: <Calculator className="w-3.5 h-3.5" /> },
+                { id: "fundamentals", label: "Fundamentals", icon: <TrendingUp className="w-3.5 h-3.5" /> },
                 { id: "catalysts", label: "Earnings & News", icon: <Calendar className="w-3.5 h-3.5" /> },
               ] as const
             ).map((tab) => {
@@ -1087,9 +1103,12 @@ export const StockDetailPage: React.FC<Props> = ({
                       title={`Cached AI Memo: ${aiVerdict}`}
                     />
                   )}
-                  {tab.id === "catalysts" && ytMentions.length > 0 && (
-                    <span className="px-1.5 py-0.5 rounded bg-rose-500/20 border border-rose-500/35 text-rose-300 text-[10px] font-bold leading-none tabular-nums">
-                      {ytMentions.length} video{ytMentions.length > 1 ? "s" : ""}
+                  {tab.id === "catalysts" && recent7dVideoCount > 0 && (
+                    <span
+                      title={`${recent7dVideoCount} analyzed video(s) in last 7 days (${ytMentions.length} total)`}
+                      className="px-1.5 py-0.5 rounded bg-rose-500/20 border border-rose-500/35 text-rose-300 text-[10px] font-bold leading-none tabular-nums"
+                    >
+                      {recent7dVideoCount} video{recent7dVideoCount > 1 ? "s" : ""} (7d)
                     </span>
                   )}
                   {tab.id === "catalysts" && s.has_recent_form4 && (
@@ -1353,8 +1372,34 @@ export const StockDetailPage: React.FC<Props> = ({
               : "bg-slate-900/75 border-slate-800"
             : "bg-slate-900/75 border-slate-800";
 
+        const riskBubbles = headerBubbles.filter(
+          (b) => b.cls.includes("rose") || b.cls.includes("amber")
+        );
+        const bullBubbles = headerBubbles.filter(
+          (b) => !b.cls.includes("rose") && !b.cls.includes("amber")
+        );
+        const riskTriggers = guardTriggers.filter(
+          (tr) => tr.tone === "bearish" || tr.tone === "warning"
+        );
+        const bullTriggers = guardTriggers.filter(
+          (tr) => tr.tone !== "bearish" && tr.tone !== "warning"
+        );
+        const hasShortFlow = Boolean(
+          finraShort?.available && (finraShort.tone === "bearish" || finraShort.tone === "warning")
+        );
+        const hasBuzz = Boolean(
+          retailBuzz?.trending &&
+            retailBuzz.item &&
+            (retailBuzz.item.crowding_level === "Surging Buzz" || retailBuzz.item.rank <= 30)
+        );
+        const riskCount = watchouts.length + riskBubbles.length + riskTriggers.length;
+        const flowCount = (hasShortFlow ? 1 : 0) + (hasBuzz ? 1 : 0) + (geoExposure?.exposed ? 1 : 0);
+        const bullCount = bullBubbles.length + bullTriggers.length;
+        const laneCount = (riskCount > 0 ? 1 : 0) + (flowCount > 0 ? 1 : 0) + (bullCount > 0 ? 1 : 0);
+
         return (
-          <div className={`rounded-xl border px-4 py-2.5 space-y-2 ${guardCardTone}`}>
+          <div className={`rounded-xl border px-4 py-2.5 space-y-2.5 ${guardCardTone}`}>
+            {/* Single-line Header */}
             <div className="flex flex-wrap items-center justify-between gap-2.5">
               <div className="flex flex-wrap items-center gap-1.5 min-w-0">
                 <Radar className="w-4 h-4 text-emerald-400 shrink-0" />
@@ -1388,99 +1433,13 @@ export const StockDetailPage: React.FC<Props> = ({
                   </>
                 )}
 
-                {watchouts.map((w) => (
-                  <span
-                    key={w.id}
-                    title={w.title}
-                    className={`px-2 py-0.5 rounded border text-[10.5px] font-semibold ${
-                      w.tone === "rose"
-                        ? "bg-rose-500/15 border-rose-500/40 text-rose-300"
-                        : "bg-amber-500/15 border-amber-500/40 text-amber-300"
-                    }`}
-                  >
-                    {w.label}
-                  </span>
-                ))}
-
-                {finraShort?.available && (finraShort.tone === "bearish" || finraShort.tone === "warning") && (
-                  <span
-                    title={finraShort.summary || finraShort.regime}
-                    className={`px-2 py-0.5 rounded border text-[10.5px] font-semibold tabular-nums ${
-                      finraShort.tone === "bearish"
-                        ? "bg-rose-500/15 border-rose-500/40 text-rose-300"
-                        : "bg-amber-500/15 border-amber-500/40 text-amber-300"
-                    }`}
-                  >
-                    Short Flow {finraShort.avg_5d_pct != null ? `${finraShort.avg_5d_pct.toFixed(1)}%` : finraShort.regime}
+                {laneCount > 0 && (
+                  <span className="px-2 py-0.5 rounded bg-slate-950/80 border border-slate-800 text-[10px] font-semibold tabular-nums flex items-center gap-1.5">
+                    {riskCount > 0 && <span className="text-rose-300">{riskCount} Risk{riskCount > 1 ? "s" : ""}</span>}
+                    {flowCount > 0 && <span className="text-amber-300">{flowCount} Flow</span>}
+                    {bullCount > 0 && <span className="text-emerald-300">{bullCount} Bullish</span>}
                   </span>
                 )}
-
-                {retailBuzz?.trending &&
-                  retailBuzz.item &&
-                  (retailBuzz.item.crowding_level === "Surging Buzz" || retailBuzz.item.rank <= 30) && (
-                    <span
-                      title={retailBuzz.summary || `${retailBuzz.item.crowding_level} (contrarian crowding context)`}
-                      className={`px-2 py-0.5 rounded border text-[10.5px] font-semibold tabular-nums ${
-                        retailBuzz.item.crowding_level === "Surging Buzz"
-                          ? "bg-amber-500/15 border-amber-500/40 text-amber-200"
-                          : "bg-violet-500/15 border-violet-500/40 text-violet-200"
-                      }`}
-                    >
-                      Buzz #{retailBuzz.item.rank} · {retailBuzz.item.mentions}
-                      {retailBuzz.item.mention_ratio_24h != null && retailBuzz.item.mention_ratio_24h >= 1.5
-                        ? ` (${retailBuzz.item.mention_ratio_24h.toFixed(1)}x)`
-                        : ""}
-                    </span>
-                  )}
-
-                {geoExposure?.exposed && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      window.location.hash = `#/sitroom/theaters${
-                        geoExposure.highest_theater
-                          ? `?theater=${encodeURIComponent(geoExposure.highest_theater)}`
-                          : ""
-                      }`;
-                    }}
-                    title={geoExposure.summary || `${geoExposure.channel} (${geoExposure.sensitivity})`}
-                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded border border-cyan-500/40 bg-cyan-500/15 hover:bg-cyan-500/25 text-cyan-200 text-[10.5px] font-semibold transition"
-                  >
-                    <ShieldAlert className="w-3 h-3" />
-                    Geo: {geoExposure.channel}
-                    {geoExposure.highest_score > 0 && (
-                      <span className="text-[10px] text-cyan-300 tabular-nums">
-                        · {geoExposure.highest_score}
-                      </span>
-                    )}
-                  </button>
-                )}
-
-                {headerBubbles.map((b) => (
-                  <span
-                    key={b.id}
-                    title={b.title}
-                    className={`px-2 py-0.5 rounded border text-[10.5px] font-bold tracking-tight whitespace-nowrap ${b.cls}`}
-                  >
-                    {b.label}
-                  </span>
-                ))}
-
-                {guardTriggers.map((tr) => (
-                  <span
-                    key={tr.key}
-                    title={tr.detail}
-                    className={`px-2 py-0.5 rounded border text-[10.5px] font-semibold ${
-                      tr.tone === "bearish"
-                        ? "bg-rose-500/10 border-rose-500/30 text-rose-300"
-                        : tr.tone === "warning"
-                        ? "bg-amber-500/10 border-amber-500/30 text-amber-300"
-                        : "bg-emerald-500/10 border-emerald-500/30 text-emerald-300"
-                    }`}
-                  >
-                    {tr.label}
-                  </span>
-                ))}
               </div>
 
               <div className="flex items-center gap-2 shrink-0">
@@ -1491,12 +1450,12 @@ export const StockDetailPage: React.FC<Props> = ({
                     className="inline-flex items-center gap-1 px-2 py-1 rounded-md border border-slate-700/80 bg-slate-900/70 hover:bg-slate-800 text-[11px] font-semibold text-slate-300 hover:text-white transition"
                     title={guardExpanded ? "Collapse Entry Guard details" : "Expand Entry Guard details"}
                   >
-                    <span>{guardExpanded ? "Hide" : "Why"}</span>
+                    <span>{guardExpanded ? "Hide" : "Details"}</span>
                     {guardExpanded ? <ChevronUp className="w-3 h-3" /> : <ChevronDown className="w-3 h-3" />}
                   </button>
                 )}
 
-                {!s.is_benchmark && symbolGuard && !prebuyItem && (onStageAndAutoPlan || onStagePreBuy) && (
+                {!s.is_benchmark && symbolGuard && !holding && !prebuyItem && (onStageAndAutoPlan || onStagePreBuy) && (
                   <button
                     type="button"
                     disabled={autoStagingGuard}
@@ -1525,6 +1484,147 @@ export const StockDetailPage: React.FC<Props> = ({
                 )}
               </div>
             </div>
+
+            {/* 3-Lane Decision Grid */}
+            {guardExpanded && laneCount > 0 && (
+              <div
+                className={`grid grid-cols-1 gap-2.5 pt-2 border-t border-slate-800/70 ${
+                  laneCount >= 3 ? "md:grid-cols-3" : laneCount === 2 ? "md:grid-cols-2" : ""
+                }`}
+              >
+                {riskCount > 0 && (
+                  <div className="rounded-lg bg-rose-500/[0.05] border border-rose-500/20 px-2.5 py-2 space-y-1.5">
+                    <div className="text-[9.5px] font-bold uppercase tracking-wider text-rose-300">
+                      Risks &amp; Guardrails ({riskCount})
+                    </div>
+                    <div className="flex flex-wrap gap-1.5">
+                      {watchouts.map((w) => (
+                        <span
+                          key={w.id}
+                          title={w.title}
+                          className={`px-1.5 py-0.5 rounded border text-[10px] font-semibold ${
+                            w.tone === "rose"
+                              ? "bg-rose-500/15 border-rose-500/40 text-rose-300"
+                              : "bg-amber-500/15 border-amber-500/40 text-amber-300"
+                          }`}
+                        >
+                          {w.label}
+                        </span>
+                      ))}
+                      {riskBubbles.map((b) => (
+                        <span
+                          key={b.id}
+                          title={b.title}
+                          className={`px-1.5 py-0.5 rounded border text-[10px] font-bold whitespace-nowrap ${b.cls}`}
+                        >
+                          {b.label}
+                        </span>
+                      ))}
+                      {riskTriggers.map((tr) => (
+                        <span
+                          key={tr.key}
+                          title={tr.detail}
+                          className={`px-1.5 py-0.5 rounded border text-[10px] font-semibold ${
+                            tr.tone === "bearish"
+                              ? "bg-rose-500/10 border-rose-500/30 text-rose-300"
+                              : "bg-amber-500/10 border-amber-500/30 text-amber-300"
+                          }`}
+                        >
+                          {tr.label}
+                        </span>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                {flowCount > 0 && (
+                  <div className="rounded-lg bg-slate-950/60 border border-slate-800 px-2.5 py-2 space-y-1.5">
+                    <div className="text-[9.5px] font-bold uppercase tracking-wider text-cyan-300">
+                      Flow &amp; Positioning ({flowCount})
+                    </div>
+                    <div className="flex flex-wrap gap-1.5">
+                      {hasShortFlow && finraShort && (
+                        <span
+                          title={finraShort.summary || finraShort.regime}
+                          className={`px-1.5 py-0.5 rounded border text-[10px] font-semibold tabular-nums ${
+                            finraShort.tone === "bearish"
+                              ? "bg-rose-500/15 border-rose-500/40 text-rose-300"
+                              : "bg-amber-500/15 border-amber-500/40 text-amber-300"
+                          }`}
+                        >
+                          Short Flow {finraShort.avg_5d_pct != null ? `${finraShort.avg_5d_pct.toFixed(1)}%` : finraShort.regime}
+                        </span>
+                      )}
+                      {hasBuzz && retailBuzz?.item && (
+                        <span
+                          title={retailBuzz.summary || `${retailBuzz.item.crowding_level} (contrarian crowding context)`}
+                          className={`px-1.5 py-0.5 rounded border text-[10px] font-semibold tabular-nums ${
+                            retailBuzz.item.crowding_level === "Surging Buzz"
+                              ? "bg-amber-500/15 border-amber-500/40 text-amber-200"
+                              : "bg-violet-500/15 border-violet-500/40 text-violet-200"
+                          }`}
+                        >
+                          Buzz #{retailBuzz.item.rank} · {retailBuzz.item.mentions}
+                          {retailBuzz.item.mention_ratio_24h != null && retailBuzz.item.mention_ratio_24h >= 1.5
+                            ? ` (${retailBuzz.item.mention_ratio_24h.toFixed(1)}x)`
+                            : ""}
+                        </span>
+                      )}
+                      {geoExposure?.exposed && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            window.location.hash = `#/sitroom/theaters${
+                              geoExposure.highest_theater
+                                ? `?theater=${encodeURIComponent(geoExposure.highest_theater)}`
+                                : ""
+                            }`;
+                          }}
+                          title={geoExposure.summary || `${geoExposure.channel} (${geoExposure.sensitivity})`}
+                          className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded border border-cyan-500/40 bg-cyan-500/15 hover:bg-cyan-500/25 text-cyan-200 text-[10px] font-semibold transition"
+                        >
+                          <ShieldAlert className="w-3 h-3" />
+                          Geo: {geoExposure.channel}
+                          {geoExposure.highest_score > 0 && (
+                            <span className="text-[9.5px] text-cyan-300 tabular-nums">
+                              · {geoExposure.highest_score}
+                            </span>
+                          )}
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                )}
+
+                {bullCount > 0 && (
+                  <div className="rounded-lg bg-emerald-500/[0.04] border border-emerald-500/20 px-2.5 py-2 space-y-1.5">
+                    <div className="text-[9.5px] font-bold uppercase tracking-wider text-emerald-300">
+                      Momentum &amp; Catalysts ({bullCount})
+                    </div>
+                    <div className="flex flex-wrap gap-1.5">
+                      {bullBubbles.map((b) => (
+                        <span
+                          key={b.id}
+                          title={b.title}
+                          className={`px-1.5 py-0.5 rounded border text-[10px] font-bold whitespace-nowrap ${b.cls}`}
+                        >
+                          {b.label}
+                        </span>
+                      ))}
+                      {bullTriggers.map((tr) => (
+                        <span
+                          key={tr.key}
+                          title={tr.detail}
+                          className="px-1.5 py-0.5 rounded border text-[10px] font-semibold bg-emerald-500/10 border-emerald-500/30 text-emerald-300"
+                        >
+                          {tr.label}
+                        </span>
+                      ))}
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
 
             {guardExpanded && hasGuardDetails && symbolGuard && (
               <div className="pt-2 border-t border-slate-800/70 flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs">
@@ -1891,16 +1991,20 @@ export const StockDetailPage: React.FC<Props> = ({
             onRefresh={handleRefreshDurability}
             onSelectStock={onSelectStock}
           />
+        </div>
+      )}
 
-          <FinancialsTrendCard
-            annual={catalysts?.financials_annual ?? []}
-            quarterly={catalysts?.financials_quarterly ?? []}
-            loading={catalystsLoading}
+      {/* TAB 4: Fundamentals */}
+      {detailTab === "fundamentals" && (
+        <div className="space-y-4">
+          <FundamentalChartWorkbench
+            initialSymbols={[s.symbol]}
+            availableSymbols={watchlist.map((w) => w.symbol)}
           />
         </div>
       )}
 
-      {/* TAB 4: Earnings & News */}
+      {/* TAB 5: Earnings & News */}
       {detailTab === "catalysts" && (
         <div className="space-y-5">
           <CatalystsPanel catalysts={catalysts} loading={catalystsLoading} />
@@ -1916,57 +2020,9 @@ export const StockDetailPage: React.FC<Props> = ({
 
           <AlexandriaAltDataCard symbol={s.symbol} />
 
-          {ytMentions.length > 0 && (
-            <div className="bg-slate-900/70 border border-slate-800 rounded-xl p-4 space-y-3">
-              <div className="flex items-center gap-2">
-                <Youtube className="w-4 h-4 text-rose-400" />
-                <div>
-                  <h3 className="text-sm font-semibold text-slate-100">
-                    Analyzed YouTube Commentary Mentioning {s.symbol}
-                  </h3>
-                  <p className="text-[11px] text-slate-400">
-                    Gemini transcript theses saved from Analyst Video Zone
-                  </p>
-                </div>
-              </div>
+          <FederalContractsCard symbol={s.symbol} />
 
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-                {ytMentions.map((yt) => (
-                  <div
-                    key={yt.video_id}
-                    className="bg-slate-950/70 border border-slate-800 rounded-lg p-3.5 space-y-2"
-                  >
-                    <div className="flex items-center justify-between gap-2 text-[11px]">
-                      <div className="flex items-center gap-2">
-                        <span
-                          className={`px-1.5 py-0.5 rounded border text-[10px] font-bold ${
-                            yt.stance === "Bullish"
-                              ? "bg-emerald-500/15 border-emerald-500/40 text-emerald-300"
-                              : yt.stance === "Bearish"
-                              ? "bg-rose-500/15 border-rose-500/40 text-rose-300"
-                              : "bg-amber-500/15 border-amber-500/40 text-amber-300"
-                          }`}
-                        >
-                          {yt.stance}
-                        </span>
-                        <span className="font-semibold text-rose-300">{yt.channel_name}</span>
-                      </div>
-                      <a
-                        href={yt.video_url}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="inline-flex items-center gap-1 text-slate-400 hover:text-cyan-300"
-                      >
-                        Watch <ExternalLink className="w-3 h-3" />
-                      </a>
-                    </div>
-                    <div className="text-xs font-semibold text-slate-100">{yt.title}</div>
-                    <p className="text-xs text-slate-400 leading-relaxed">{yt.summary}</p>
-                  </div>
-                ))}
-              </div>
-            </div>
-          )}
+          <StockYouTubeMentionsCard symbol={s.symbol} mentions={ytMentions} />
         </div>
       )}
 

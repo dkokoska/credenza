@@ -102,6 +102,7 @@ const STOCK_NAV_ITEMS = [
   { id: "portfolio", label: "Portfolio", hash: "#/portfolio", icon: <Briefcase className="w-4 h-4" /> },
   { id: "prebuy", label: "Antechamber", hash: "#/prebuy", icon: <Bookmark className="w-4 h-4" /> },
   { id: "endgame", label: "Endgame", hash: "#/endgame", icon: <Flag className="w-4 h-4" /> },
+  { id: "metis_portfolio", label: "Metis Portfolio", hash: "#/metis-portfolio", icon: <Sparkles className="w-4 h-4" /> },
   { id: "dashboard", label: "Screening Room", hash: "#/screening", icon: <LayoutDashboard className="w-4 h-4" />, section: "Research" },
   { id: "compare", label: "Comparison Tool", hash: "#/compare", icon: <GitCompare className="w-4 h-4" /> },
   { id: "pt_builder", label: "Target Lock", hash: "#/pt-builder", icon: <Target className="w-4 h-4" /> },
@@ -226,6 +227,7 @@ export const APP_REGISTRY: AppManifest[] = [
       if (cleanHash === "#/insider" || cleanHash === "#/youtube" || cleanHash === "#/news") return "news";
       if (cleanHash === "#/academy") return "academy";
       if (cleanHash === "#/stocks/agent") return "stocks_agent";
+      if (cleanHash === "#/metis-portfolio") return "metis_portfolio";
       const found = STOCK_NAV_ITEMS.find((n) => n.hash === cleanHash);
       return found ? found.id : null;
     },

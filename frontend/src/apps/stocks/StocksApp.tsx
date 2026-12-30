@@ -34,6 +34,9 @@ const PortfolioPage = React.lazy(() =>
 const EndgamePage = React.lazy(() =>
   import("./pages/EndgamePage").then((m) => ({ default: m.EndgamePage }))
 );
+const MetisPortfolioPage = React.lazy(() =>
+  import("./pages/MetisPortfolioPage").then((m) => ({ default: m.MetisPortfolioPage }))
+);
 const PreBuyPage = React.lazy(() =>
   import("./pages/PreBuyPage").then((m) => ({ default: m.PreBuyPage }))
 );
@@ -74,6 +77,7 @@ export type StockTab =
   | "lists"
   | "portfolio"
   | "endgame"
+  | "metis_portfolio"
   | "prebuy"
   | "markets"
   | "heatmap"
@@ -94,6 +98,7 @@ const TAB_TO_HASH: Record<Exclude<StockTab, "detail">, string> = {
   lists: "#/themes",
   portfolio: "#/portfolio",
   endgame: "#/endgame",
+  metis_portfolio: "#/metis-portfolio",
   prebuy: "#/prebuy",
   markets: "#/markets",
   heatmap: "#/heatmap",
@@ -114,6 +119,7 @@ const TAB_LABELS: Record<StockTab, string> = {
   lists: "Curated Themes",
   portfolio: "Portfolio",
   endgame: "Endgame",
+  metis_portfolio: "Metis Portfolio",
   prebuy: "Antechamber",
   markets: "Market Pulse",
   heatmap: "S&P 500 Heatmap",
@@ -146,7 +152,8 @@ export const StocksApp: React.FC<AppShellProps> = ({ activeTab, hash, onNavigate
     autoRun?: boolean;
     seq: number;
   } | null>(null);
-  const [refreshMode, setRefreshMode] = useState<"prices" | "full" | null>(null);
+  const [refreshMode, setRefreshMode] = useState<"prices" | "full" | "pts" | null>(null);
+  const [autoRefreshLabel, setAutoRefreshLabel] = useState<string | null>(null);
   const [refreshToast, setRefreshToast] = useState<{ tone: "ok" | "err"; message: string } | null>(null);
   const [compareSeed, setCompareSeed] = useState<string[] | null>(null);
   const [settingsSeed, setSettingsSeed] = useState<{ section?: string; nonce: number } | null>(() => {
@@ -415,6 +422,13 @@ export const StocksApp: React.FC<AppShellProps> = ({ activeTab, hash, onNavigate
           if (typeof sec === "number" && Number.isFinite(sec)) {
             setPollIntervalMs(Math.max(30_000, Math.min(300_000, Math.round(sec * 1000))));
           }
+          const jobs = res.jobs || [];
+          const pulse = jobs.find((j) => j.id === "stocks_ticker_pulse");
+          const full = jobs.find((j) => j.id === "stocks_watchlist_refresh");
+          const parts: string[] = [];
+          if (pulse?.state_label) parts.push(`Prices: ${pulse.state_label}`);
+          if (full?.state_label) parts.push(`Scores: ${full.state_label}`);
+          setAutoRefreshLabel(parts.length > 0 ? parts.join(" · ") : null);
         })
         .catch(() => {
           // non-fatal
@@ -541,6 +555,34 @@ export const StocksApp: React.FC<AppShellProps> = ({ activeTab, hash, onNavigate
       showToast("ok", `Full Refresh completed (${res.refreshed} tickers updated)`);
     } catch (err) {
       showToast("err", err instanceof Error ? err.message : "Full refresh failed");
+    } finally {
+      setRefreshMode(null);
+    }
+  };
+
+  const handleRefreshActivePts = async () => {
+    const syms = Array.from(
+      new Set([
+        ...Object.keys(ownedMap).map((s) => s.toUpperCase()),
+        ...(prebuy?.items ?? []).map((it) => it.symbol.toUpperCase()),
+      ])
+    ).filter(Boolean);
+    if (syms.length === 0) {
+      showToast("ok", "No active Portfolio or Pre-Buy tickers to refresh.");
+      return;
+    }
+    setRefreshMode("pts");
+    try {
+      const res = await api.refreshValuations(syms, false);
+      await loadWatchlistAndBenchmarks();
+      setPortfolioVersion((v) => v + 1);
+      setRefreshVersion((v) => v + 1);
+      showToast(
+        "ok",
+        `Refreshed Model PTs for ${res.refreshed} active ticker(s) (Custom PTs protected)`
+      );
+    } catch (err) {
+      showToast("err", err instanceof Error ? err.message : "Model PT refresh failed");
     } finally {
       setRefreshMode(null);
     }
@@ -717,6 +759,9 @@ export const StocksApp: React.FC<AppShellProps> = ({ activeTab, hash, onNavigate
         refreshMode={refreshMode}
         onRefreshPrices={handleRefreshPrices}
         onRefresh={handleRefreshAll}
+        onRefreshModelPts={handleRefreshActivePts}
+        autoRefreshLabel={autoRefreshLabel}
+        onOpenSystemJobs={() => onNavigateHash("#/system")}
         onSearchTicker={openStockDetail}
         onDismissAlert={handleDismissAlert}
         onDismissAllAlerts={handleDismissAllAlerts}
@@ -837,6 +882,17 @@ export const StocksApp: React.FC<AppShellProps> = ({ activeTab, hash, onNavigate
               <EndgamePage
                 portfolioVersion={portfolioVersion}
                 onNavigatePortfolio={() => navigateStockTab("portfolio")}
+              />
+            </div>
+          )}
+
+          {visitedTabs.has("metis_portfolio") && (
+            <div className={activeTab === "metis_portfolio" ? "block" : "hidden"}>
+              <MetisPortfolioPage
+                onSelectStock={openStockDetail}
+                onStagePreBuy={(sym) => handleStagePreBuy(sym, "researching")}
+                onNavigateHash={onNavigateHash}
+                refreshVersion={refreshVersion}
               />
             </div>
           )}
@@ -1035,6 +1091,7 @@ export const StocksApp: React.FC<AppShellProps> = ({ activeTab, hash, onNavigate
               onSelectStock={openStockDetail}
               focusSection={settingsSeed?.section}
               focusNonce={settingsSeed?.nonce}
+              onOpenSystemJobs={() => onNavigateHash("#/system")}
             />
           )}
         </Suspense>

@@ -3,8 +3,14 @@ from typing import Optional
 
 from fastapi import APIRouter, HTTPException, Query
 
-from ..alexandria_intel import get_cme_fedwatch
+from ..alexandria_intel import (
+    get_cme_fedwatch,
+    get_congress_tape,
+    get_institution_leaderboard,
+    get_politician_trades,
+)
 from ..frankfurter_fx import convert_ecb_fx, get_ecb_fx_snapshot
+from ..federal_contracts import detect_congress_contract_convergences
 from ..db import get_alpha_connection as get_connection
 from ....core.alexandria_client import get_alexandria_budget_status
 from ....core.database import get_connection as get_core_connection
@@ -14,6 +20,7 @@ from ..macro_engine import (
     get_macro_horizon,
 )
 from ..market_data import fetch_chart_series, fetch_extended_quotes
+from ..ipo_radar import get_ipo_radar_data, get_lockup_map
 from ..markets import get_markets_overview
 from ..retail_buzz import get_retail_buzz_feed
 from ..models import (
@@ -141,3 +148,68 @@ def read_retail_buzz(
         return get_retail_buzz_feed(conn, force_refresh=force_refresh, limit=limit)
     finally:
         conn.close()
+
+
+@router.get("/ipos")
+def read_ipo_radar(force_refresh: bool = Query(default=False)):
+    conn = get_connection()
+    try:
+        return get_ipo_radar_data(conn, force_refresh=force_refresh)
+    finally:
+        conn.close()
+
+
+@router.get("/ipos/lockups-by-symbol")
+def read_ipo_lockups_by_symbol(force_refresh: bool = Query(default=False)):
+    conn = get_connection()
+    try:
+        return {
+            "lockups": get_lockup_map(conn, force_refresh=force_refresh),
+            "updated_at": datetime.now(timezone.utc).isoformat(),
+        }
+    finally:
+        conn.close()
+
+
+@router.get("/congress-tape")
+def read_congress_tape(
+    force_refresh: bool = Query(default=False),
+    cache_only: bool = Query(default=False),
+):
+    aconn = get_connection()
+    try:
+        return get_congress_tape(alpha_conn=aconn, force=force_refresh, cache_only=cache_only)
+    finally:
+        aconn.close()
+
+
+@router.get("/congress-politician")
+def read_congress_politician(
+    name: str = Query(default=""),
+    bioguide_id: str = Query(default=""),
+    force_refresh: bool = Query(default=False),
+):
+    try:
+        return get_politician_trades(name=name, bioguide_id=bioguide_id, force=force_refresh)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@router.get("/institution-leaderboard")
+def read_institution_leaderboard(
+    force_refresh: bool = Query(default=False),
+    cache_only: bool = Query(default=False),
+):
+    return get_institution_leaderboard(force=force_refresh, cache_only=cache_only)
+
+
+@router.get("/congress-contract-convergences")
+def read_congress_contract_convergences():
+    aconn = get_connection()
+    try:
+        return {
+            "convergences": detect_congress_contract_convergences(aconn),
+            "updated_at": datetime.now(timezone.utc).isoformat(),
+        }
+    finally:
+        aconn.close()

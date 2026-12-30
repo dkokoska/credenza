@@ -43,6 +43,7 @@ import {
 } from "../components/RankerBadges";
 import { BargainRadarPanel } from "../components/TacticalSignalsPanel";
 import type {
+  IpoLockupBadgeInfo,
   PortfolioHoldingItem,
   PositionSleeve,
   PreBuyAiRankResponse,
@@ -51,6 +52,7 @@ import type {
   PreBuyScorecardResponse,
   PreBuyStage,
   PreBuySummaryResponse,
+  QuiverBadgeInfo,
   TacticalSignalsResponse,
 } from "../types";
 import { fmtPct, fmtPrice, scoreTextColor, tierStyle } from "../utils/format";
@@ -157,7 +159,32 @@ export const PreBuyPage: React.FC<Props> = ({
   const [selectedCompare, setSelectedCompare] = useState<string[]>([]);
   const [showStageForm, setShowStageForm] = useState(false);
   const [expandedSym, setExpandedSym] = useState<string | null>(null);
+  const [lockupMap, setLockupMap] = useState<Record<string, IpoLockupBadgeInfo>>({});
+  const [quiverBadges, setQuiverBadges] = useState<Record<string, QuiverBadgeInfo>>({});
   const [toolsOpen, setToolsOpen] = useState(false);
+
+  useEffect(() => {
+    let active = true;
+    api
+      .getIpoLockupsBySymbol()
+      .then((res) => {
+        if (active && res?.lockups) setLockupMap(res.lockups);
+      })
+      .catch(() => {
+        // silent optional enrichment
+      });
+    api
+      .getQuiverBadges()
+      .then((res) => {
+        if (active && res?.badges) setQuiverBadges(res.badges);
+      })
+      .catch(() => {
+        // silent optional enrichment
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
   const [sortOpen, setSortOpen] = useState(false);
   const toolsRef = useRef<HTMLDivElement | null>(null);
   const sortRef = useRef<HTMLDivElement | null>(null);
@@ -216,7 +243,6 @@ export const PreBuyPage: React.FC<Props> = ({
   const [ranker, setRanker] = useState<PreBuyAiRankResponse | null>(null);
   const [rankerLoading, setRankerLoading] = useState(false);
   const [rankerError, setRankerError] = useState<string | null>(null);
-  const [valRefreshing, setValRefreshing] = useState(false);
   const [autoPlanning, setAutoPlanning] = useState(false);
   const [scorecard, setScorecard] = useState<PreBuyScorecardResponse | null>(null);
   const [scorecardLoading, setScorecardLoading] = useState(false);
@@ -613,29 +639,10 @@ export const PreBuyPage: React.FC<Props> = ({
       it.price_target == null ||
       it.planned_amount == null
   ).length;
-  const withModelPtCount = (prebuy?.items ?? []).filter(
-    (it) => it.model_upside_pct != null
-  ).length;
   const stageFormOpen = showStageForm || queueTotal === 0;
   const deployableCash = prebuy?.deployable_cash_usd ?? prebuy?.portfolio_cash ?? 0;
   const fmtUsdInt = (v?: number | null) =>
     v != null && Number.isFinite(v) ? `$${Math.round(v).toLocaleString("en-US")}` : "—";
-
-  const handleRefreshValuations = async () => {
-    const syms = (prebuy?.items ?? []).map((i) => i.symbol);
-    if (syms.length === 0 || valRefreshing) return;
-    setValRefreshing(true);
-    setError(null);
-    try {
-      await api.refreshValuations(syms, false);
-      const updated = await api.getPreBuy(true);
-      onPreBuyUpdated(updated);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to refresh model price targets");
-    } finally {
-      setValRefreshing(false);
-    }
-  };
 
   return (
     <div className="space-y-3.5">
@@ -773,7 +780,7 @@ export const PreBuyPage: React.FC<Props> = ({
                 }`}
                 title="Queue maintenance & comparison tools"
               >
-                {autoPlanning || valRefreshing ? (
+                {autoPlanning ? (
                   <RefreshCw className="w-3.5 h-3.5 animate-spin text-cyan-400" />
                 ) : (
                   <Wrench className="w-3.5 h-3.5 text-slate-400" />
@@ -818,41 +825,14 @@ export const PreBuyPage: React.FC<Props> = ({
                       setToolsOpen(false);
                       void handleAutoPlanAll(undefined, true);
                     }}
-                    className="w-full text-left px-2.5 py-2 rounded-lg hover:bg-slate-800/80 disabled:opacity-50 flex items-start gap-2 transition"
+                    className="w-full text-left px-2.5 py-2 rounded-lg hover:bg-amber-500/10 disabled:opacity-50 flex items-start gap-2 transition"
                   >
                     <Sparkles className="w-3.5 h-3.5 text-amber-400 shrink-0 mt-0.5" />
                     <span>
-                      <span className="block font-semibold text-slate-100">Overwrite All Plans</span>
-                      <span className="block text-[10.5px] text-slate-400">
+                      <span className="block font-semibold text-amber-200">Overwrite All Plans</span>
+                      <span className="block text-[10.5px] text-amber-300/70">
                         Recompute levels for all staged rows
                       </span>
-                    </span>
-                  </button>
-
-                  <button
-                    type="button"
-                    disabled={valRefreshing || queueTotal === 0}
-                    onClick={() => {
-                      setToolsOpen(false);
-                      handleRefreshValuations();
-                    }}
-                    className="w-full text-left px-2.5 py-2 rounded-lg hover:bg-slate-800/80 disabled:opacity-50 flex items-start justify-between gap-2 transition"
-                  >
-                    <span className="flex items-start gap-2 min-w-0">
-                      <RefreshCw
-                        className={`w-3.5 h-3.5 text-indigo-400 shrink-0 mt-0.5 ${
-                          valRefreshing ? "animate-spin" : ""
-                        }`}
-                      />
-                      <span>
-                        <span className="block font-semibold text-slate-100">Refresh Model PTs</span>
-                        <span className="block text-[10.5px] text-slate-400">
-                          Recompute cycle-adjusted targets
-                        </span>
-                      </span>
-                    </span>
-                    <span className="px-1.5 py-0.5 rounded bg-slate-950 border border-slate-800 text-[10px] text-slate-300 tabular-nums shrink-0">
-                      {withModelPtCount}/{queueTotal}
                     </span>
                   </button>
 
@@ -1377,6 +1357,54 @@ export const PreBuyPage: React.FC<Props> = ({
                                     E {it.earnings_days}d
                                   </span>
                                 )}
+                                {(() => {
+                                  const lu = lockupMap[it.symbol.toUpperCase()];
+                                  if (!lu || lu.days_left < 0 || lu.days_left > 45) return null;
+                                  const urgent = lu.days_left <= 7;
+                                  return (
+                                    <span
+                                      title={`IPO lockup expires ${lu.lockup_date || ""} (${lu.days_left}d)${lu.shares_unlocking ? ` · ${lu.shares_unlocking} shares` : ""}${lu.unlock_value ? ` (${lu.unlock_value})` : ""}`}
+                                      className={`px-1 py-0.5 rounded border text-[8.5px] font-semibold tabular-nums whitespace-nowrap ${
+                                        urgent
+                                          ? "bg-rose-500/20 border-rose-500/45 text-rose-200"
+                                          : "bg-amber-500/20 border-amber-500/45 text-amber-200"
+                                      }`}
+                                    >
+                                      L {lu.days_left}d
+                                    </span>
+                                  );
+                                })()}
+                                {(() => {
+                                  const qb = quiverBadges[it.symbol.toUpperCase()];
+                                  if (!qb) return null;
+                                  const hasCong = qb.congress_buys > 0 || qb.congress_sells > 0;
+                                  const opt = qb.options_sentiment;
+                                  if (!hasCong && opt !== "Bullish" && opt !== "Bearish") return null;
+                                  return (
+                                    <>
+                                      {hasCong && (
+                                        <span
+                                          title={qb.tooltip}
+                                          className="px-1 py-0.5 rounded border border-amber-500/40 bg-amber-500/15 text-[8.5px] font-semibold text-amber-200 whitespace-nowrap"
+                                        >
+                                          🏛 {qb.congress_buys}B/{qb.congress_sells}S
+                                        </span>
+                                      )}
+                                      {(opt === "Bullish" || opt === "Bearish") && (
+                                        <span
+                                          title={qb.tooltip}
+                                          className={`px-1 py-0.5 rounded border text-[8.5px] font-semibold whitespace-nowrap ${
+                                            opt === "Bullish"
+                                              ? "border-emerald-500/40 bg-emerald-500/15 text-emerald-200"
+                                              : "border-rose-500/40 bg-rose-500/15 text-rose-200"
+                                          }`}
+                                        >
+                                          {opt === "Bullish" ? "13F C" : "13F P"}
+                                        </span>
+                                      )}
+                                    </>
+                                  );
+                                })()}
                                 {it.is_stale && (
                                   <span
                                     title={it.stale_reason || `Staged ${it.days_staged ?? 0}d`}

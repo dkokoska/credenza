@@ -32,6 +32,8 @@ _STARTUP_DELAYS_SEC: Dict[str, float] = {
     "sitroom_video_summaries": 60.0,
     "stocks_local_digest": 75.0,
     "stocks_local_filings": 85.0,
+    "stocks_maintenance": 110.0,
+    "stocks_metis_portfolio": 125.0,
     "baseball_local_scout": 90.0,
     "photos_local_vision": 105.0,
     "chef_local_photo_painter": 120.0,
@@ -88,6 +90,8 @@ _ALPHA_SHARED_JOB_IDS = frozenset(
         "stocks_watchlist_refresh",
         "stocks_local_digest",
         "stocks_local_filings",
+        "stocks_maintenance",
+        "stocks_metis_portfolio",
     }
 )
 _LEASE_HEARTBEAT_INTERVAL_SEC = 30.0
@@ -572,6 +576,14 @@ def compute_job_plan(
                 plan["state_label"] = f"Off-Hours · Throttled ({_fmt_interval(eff)})"
         return plan
 
+    if job_def.id == "stocks_local_digest":
+        if not win["in_active_window"]:
+            eff = max(7200, cfg_sec)
+            plan["effective_interval_sec"] = eff
+            plan["effective_state"] = "off_hours"
+            plan["state_label"] = f"Off-Hours · Throttled ({_fmt_interval(eff)})"
+        return plan
+
     return plan
 
 
@@ -671,12 +683,14 @@ def _execute_job_handler(
         from ..apps.stocks.filings import run_local_filings_sweep
 
         with background_local_llm_scope(), alpha_conn_for(conn) as aconn:
-            res = run_local_filings_sweep(aconn, max_filings=4, force_feed_refresh=True)
+            res = run_local_filings_sweep(aconn, max_filings=6, force_feed_refresh=True)
         parts = []
         s_cnt = len(res.get("summarized") or [])
         d_cnt = len(res.get("diffed") or [])
         n_cnt = int(res.get("nudges_created") or 0)
         rem = int(res.get("remaining_unsummarized") or 0)
+        u_cov = int(res.get("universe_covered") or 0)
+        u_tot = int(res.get("universe_total") or 0)
         if s_cnt:
             parts.append(f"{s_cnt} summarized")
         if d_cnt:
@@ -685,11 +699,35 @@ def _execute_job_handler(
             parts.append(f"{n_cnt} risk nudge(s)")
         if not parts:
             parts.append("all current filings summarized")
+        if u_tot > 0:
+            parts.append(f"{u_cov}/{u_tot} equities covered")
         if res.get("yielded_interactive"):
             parts.append("yielded to interactive chat")
         if rem > 0:
-            parts.append(f"{rem} remaining")
+            parts.append(f"{rem} feed remaining")
         return " · ".join(parts)
+
+    if job_id == "stocks_maintenance":
+        from ..apps.stocks.db import alpha_conn_for
+        from ..apps.stocks.maintenance import run_alpha_maintenance_sweep
+
+        with alpha_conn_for(conn) as aconn:
+            res = run_alpha_maintenance_sweep(aconn)
+        return str(res.get("summary") or "Alpha maintenance completed")
+
+    if job_id == "stocks_metis_portfolio":
+        from ..apps.stocks.db import alpha_conn_for
+        from ..apps.stocks.metis_portfolio import (
+            run_metis_portfolio_session,
+            should_run_scheduled_session,
+        )
+
+        with alpha_conn_for(conn) as aconn:
+            due, reason = should_run_scheduled_session(aconn)
+            if not due:
+                return f"Skipped: {reason}"
+            res = run_metis_portfolio_session(aconn, force=False, core_conn=conn)
+        return str(res.get("summary") or "Metis Portfolio session completed")
 
     if job_id == "sitroom_local_triage":
         from ..apps.sitroom.ai_brief import run_local_triage_and_sitreps

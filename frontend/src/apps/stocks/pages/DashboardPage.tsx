@@ -333,8 +333,6 @@ export const DashboardPage: React.FC<Props> = ({
   const [showMoreScreens, setShowMoreScreens] = useState<boolean>(false);
   const moreScreensRef = useRef<HTMLDivElement | null>(null);
   const [pinnedScreenIds, setPinnedScreenIds] = useState<string[]>(() => loadInitialPinnedScreens());
-  const [refreshActionBusy, setRefreshActionBusy] = useState<string | null>(null);
-  const [refreshToast, setRefreshToast] = useState<{ tone: "ok" | "err"; text: string } | null>(null);
   const [alphaFilter, setAlphaFilter] = useState<"rs_leader" | "vol_accum" | "bb_squeeze" | null>(null);
   const [bubbleFilter, setBubbleFilter] = useState<string | null>(null);
   const [aiMemoFilter, setAiMemoFilter] = useState<"all" | "has_memo" | "high_conviction">("all");
@@ -929,14 +927,6 @@ export const DashboardPage: React.FC<Props> = ({
     [filtered]
   );
 
-  const selectedUpgradeCandidates = useMemo(
-    () =>
-      ptBatchLimit > 0
-        ? allBaselineCandidates.slice(0, ptBatchLimit)
-        : allBaselineCandidates,
-    [allBaselineCandidates, ptBatchLimit]
-  );
-
   const staleCycleCandidates = useMemo(() => {
     const cutoffMs = Date.now() - 7 * 86400 * 1000;
     return filtered
@@ -949,35 +939,32 @@ export const DashboardPage: React.FC<Props> = ({
       .map((s) => s.symbol);
   }, [filtered]);
 
-  const selectedStaleCandidates = useMemo(
-    () =>
-      ptBatchLimit > 0
-        ? staleCycleCandidates.slice(0, ptBatchLimit)
-        : staleCycleCandidates,
-    [staleCycleCandidates, ptBatchLimit]
+  const allNeedsPtRefresh = useMemo(() => {
+    const seen = new Set<string>();
+    const out: string[] = [];
+    for (const sym of [...allBaselineCandidates, ...staleCycleCandidates]) {
+      if (!seen.has(sym)) {
+        seen.add(sym);
+        out.push(sym);
+      }
+    }
+    return out;
+  }, [allBaselineCandidates, staleCycleCandidates]);
+
+  const selectedNeedsPtRefresh = useMemo(
+    () => (ptBatchLimit > 0 ? allNeedsPtRefresh.slice(0, ptBatchLimit) : allNeedsPtRefresh),
+    [allNeedsPtRefresh, ptBatchLimit]
   );
 
-  const handleUpgradeCyclePts = async () => {
-    if (selectedUpgradeCandidates.length === 0 || ptUpgrade?.running) return;
+  const handleUpdateModelPts = async () => {
+    if (selectedNeedsPtRefresh.length === 0 || ptUpgrade?.running) return;
     setActionError(null);
     try {
       ptPollCountRef.current = 0;
-      const st = await api.startCyclePtUpgrade(selectedUpgradeCandidates, null, false);
+      const st = await api.startCyclePtUpgrade(selectedNeedsPtRefresh, null, true, 7);
       setPtUpgrade(st);
     } catch (err) {
-      setActionError(err instanceof Error ? err.message : "Failed to start Cycle PT upgrade");
-    }
-  };
-
-  const handleRefreshStalePts = async () => {
-    if (selectedStaleCandidates.length === 0 || ptUpgrade?.running) return;
-    setActionError(null);
-    try {
-      ptPollCountRef.current = 0;
-      const st = await api.startCyclePtUpgrade(selectedStaleCandidates, null, true, 7);
-      setPtUpgrade(st);
-    } catch (err) {
-      setActionError(err instanceof Error ? err.message : "Failed to refresh stale PTs");
+      setActionError(err instanceof Error ? err.message : "Failed to start Model PT update");
     }
   };
 
@@ -988,52 +975,6 @@ export const DashboardPage: React.FC<Props> = ({
       setPtUpgrade(st);
     } catch (err) {
       setActionError(err instanceof Error ? err.message : "Failed to stop Cycle PT upgrade");
-    }
-  };
-
-  const runQuickRefresh = async (
-    key: "prices" | "full" | "port_pb_pts" | "recalc_all_pts"
-  ) => {
-    if (refreshActionBusy) return;
-    setRefreshActionBusy(key);
-    setActionError(null);
-    setRefreshToast(null);
-    setShowDataTools(false);
-    try {
-      if (key === "prices") {
-        const res = await api.refreshPrices();
-        await onRefreshWatchlist();
-        setRefreshToast({
-          tone: "ok",
-          text: `Refreshed live prices for ${res.refreshed} ticker(s)${res.failed ? ` (${res.failed} failed)` : ""}.`,
-        });
-      } else if (key === "full") {
-        const res = await api.refreshAll();
-        await onRefreshWatchlist();
-        setRefreshToast({
-          tone: "ok",
-          text: `Full market & score refresh complete: ${res.refreshed} updated${res.failed ? ` (${res.failed} failed)` : ""}.`,
-        });
-      } else if (key === "port_pb_pts") {
-        const res = await api.refreshValuations([], true);
-        await onRefreshWatchlist();
-        setRefreshToast({
-          tone: "ok",
-          text: `Refreshed Model PTs for ${res.refreshed} Portfolio & Pre-Buy ticker(s) (Custom PTs protected).`,
-        });
-      } else if (key === "recalc_all_pts") {
-        const res = await api.recalcBaselinePts();
-        await onRefreshWatchlist();
-        setRefreshToast({
-          tone: "ok",
-          text: `Fast-recalculated ${res.recalculated} non-custom Algo PT(s) (Custom PTs protected).`,
-        });
-      }
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : "Refresh failed";
-      setRefreshToast({ tone: "err", text: msg });
-    } finally {
-      setRefreshActionBusy(null);
     }
   };
 
@@ -1075,7 +1016,7 @@ export const DashboardPage: React.FC<Props> = ({
     return sortAsc ? <ArrowUp className="w-3 h-3 text-cyan-400" /> : <ArrowDown className="w-3 h-3 text-cyan-400" />;
   };
 
-  const dataJobRunning = Boolean(hydration?.running || ptUpgrade?.running || refreshActionBusy);
+  const dataJobRunning = Boolean(hydration?.running || ptUpgrade?.running);
   const dataAttentionCount =
     (hydration?.missing_count ?? 0) > 0 || staleCycleCandidates.length > 0 ? 1 : 0;
 
@@ -1422,7 +1363,7 @@ export const DashboardPage: React.FC<Props> = ({
                   ? "bg-slate-800 border-slate-600 text-slate-100"
                   : "bg-slate-900 hover:bg-slate-800 border-slate-700 text-slate-200"
               }`}
-              title="Consolidates quote refreshes, fundamentals hydration, mass PT recalculations, and universe packs"
+              title="Batch fundamentals hydration, stale Model PT updates, and universe packs"
             >
               {dataJobRunning ? (
                 <RefreshCw className="w-3.5 h-3.5 animate-spin text-emerald-300" />
@@ -1430,19 +1371,11 @@ export const DashboardPage: React.FC<Props> = ({
                 <Database className="w-3.5 h-3.5 text-cyan-400" />
               )}
               <span>
-                {refreshActionBusy === "prices"
-                  ? "Prices..."
-                  : refreshActionBusy === "full"
-                  ? "Refreshing..."
-                  : refreshActionBusy === "port_pb_pts"
-                  ? "Port PTs..."
-                  : refreshActionBusy === "recalc_all_pts"
-                  ? "Recalcing..."
-                  : hydration?.running
+                {hydration?.running
                   ? `Hydrating ${hydration.completed}/${hydration.total}`
                   : ptUpgrade?.running
                   ? `PTs ${ptUpgrade.completed}/${ptUpgrade.total}`
-                  : "Refreshes & Data"}
+                  : "Universe & Batch"}
               </span>
               {!dataJobRunning && dataAttentionCount > 0 && (
                 <span className="w-1.5 h-1.5 rounded-full bg-amber-400" />
@@ -1452,31 +1385,11 @@ export const DashboardPage: React.FC<Props> = ({
 
             {showDataTools && (
               <div className="absolute right-0 mt-1.5 z-40 w-80 rounded-xl bg-[#0b1120] border border-slate-700 shadow-2xl p-3 space-y-2.5 text-xs">
-                {/* Section 1: Quotes & Fundamentals */}
+                {/* Section 1: Fundamentals */}
                 <div className="space-y-1.5">
                   <div className="flex items-center justify-between text-[10px] font-semibold uppercase tracking-wider text-slate-400">
-                    <span>Quotes &amp; Fundamentals</span>
+                    <span>Fundamentals Hydration</span>
                     <span className="tabular-nums font-normal normal-case">{filtered.length} filtered</span>
-                  </div>
-                  <div className="grid grid-cols-2 gap-1.5">
-                    <button
-                      type="button"
-                      disabled={Boolean(refreshActionBusy)}
-                      onClick={() => void runQuickRefresh("prices")}
-                      className="px-2 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700 text-slate-200 font-medium inline-flex items-center justify-center gap-1 disabled:opacity-50"
-                    >
-                      <RefreshCw className="w-3 h-3 text-cyan-400" />
-                      Live Prices
-                    </button>
-                    <button
-                      type="button"
-                      disabled={Boolean(refreshActionBusy)}
-                      onClick={() => void runQuickRefresh("full")}
-                      className="px-2 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700 text-slate-200 font-medium inline-flex items-center justify-center gap-1 disabled:opacity-50"
-                    >
-                      <RefreshCw className="w-3 h-3 text-emerald-400" />
-                      Full Refresh
-                    </button>
                   </div>
                   <button
                     type="button"
@@ -1496,17 +1409,17 @@ export const DashboardPage: React.FC<Props> = ({
                   </button>
                 </div>
 
-                {/* Section 2: Price Targets */}
+                {/* Section 2: Smart Batch Model PTs */}
                 <div className="pt-2 border-t border-slate-800 space-y-1.5">
                   <div className="space-y-1">
                     <div className="flex items-center justify-between text-[10px] font-semibold uppercase tracking-wider text-slate-400">
-                      <span>Price Targets (Custom Protected)</span>
+                      <span>Model PTs (Custom Protected)</span>
                       <span className="font-normal normal-case text-slate-500">
-                        {filtered.length} filtered
+                        {allNeedsPtRefresh.length} needing refresh
                       </span>
                     </div>
                     <div className="flex items-center justify-between gap-1 text-[10px]">
-                      <span className="text-slate-500">Cycle Batch:</span>
+                      <span className="text-slate-500">Batch Size:</span>
                       <div className="inline-flex items-center gap-0.5 bg-slate-950 border border-slate-800 rounded-md p-0.5">
                         {[
                           { v: 25, label: "25" },
@@ -1532,57 +1445,23 @@ export const DashboardPage: React.FC<Props> = ({
                     </div>
                   </div>
 
-                  {(allBaselineCandidates.length > 0 || ptUpgrade?.running) && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        void handleUpgradeCyclePts();
-                        setShowDataTools(false);
-                      }}
-                      disabled={Boolean(ptUpgrade?.running) || selectedUpgradeCandidates.length === 0}
-                      className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-lg bg-indigo-500/15 hover:bg-indigo-500/25 border border-indigo-500/35 text-indigo-200 font-medium disabled:opacity-50 transition"
-                    >
-                      <RefreshCw className={`w-3.5 h-3.5 ${ptUpgrade?.running ? "animate-spin" : ""}`} />
-                      {ptUpgrade?.running
-                        ? `Upgrading PTs ${ptUpgrade.completed}/${ptUpgrade.total}...`
-                        : `Upgrade Cycle PTs (${selectedUpgradeCandidates.length})`}
-                    </button>
-                  )}
-
-                  {staleCycleCandidates.length > 0 && !ptUpgrade?.running && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        void handleRefreshStalePts();
-                        setShowDataTools(false);
-                      }}
-                      className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-lg bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/35 text-amber-200 font-medium transition"
-                    >
-                      <RefreshCw className="w-3.5 h-3.5" />
-                      Refresh Stale PTs ({selectedStaleCandidates.length})
-                    </button>
-                  )}
-
-                  <div className="grid grid-cols-2 gap-1.5">
-                    <button
-                      type="button"
-                      disabled={Boolean(refreshActionBusy)}
-                      onClick={() => void runQuickRefresh("port_pb_pts")}
-                      className="px-2 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700 text-cyan-200 font-medium text-[11px] disabled:opacity-50"
-                      title="Refresh Model PTs for all Portfolio holdings and Antechamber items"
-                    >
-                      Port + Pre-Buy PTs
-                    </button>
-                    <button
-                      type="button"
-                      disabled={Boolean(refreshActionBusy)}
-                      onClick={() => void runQuickRefresh("recalc_all_pts")}
-                      className="px-2 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 border border-indigo-500/40 text-indigo-200 font-medium text-[11px] disabled:opacity-50"
-                      title="Fast offline recalculation of all non-custom Algo PTs (preserves stored cycle risk & durability)"
-                    >
-                      Recalc All Algo PTs
-                    </button>
-                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      void handleUpdateModelPts();
+                      setShowDataTools(false);
+                    }}
+                    disabled={Boolean(ptUpgrade?.running) || selectedNeedsPtRefresh.length === 0}
+                    className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-lg bg-indigo-500/15 hover:bg-indigo-500/25 border border-indigo-500/35 text-indigo-200 font-medium disabled:opacity-50 transition"
+                    title="Updates baseline & stale (>7d) cycle-adjusted Model PTs in the filtered list (custom Target Lock PTs protected)"
+                  >
+                    <RefreshCw className={`w-3.5 h-3.5 ${ptUpgrade?.running ? "animate-spin" : ""}`} />
+                    {ptUpgrade?.running
+                      ? `Updating PTs ${ptUpgrade.completed}/${ptUpgrade.total}...`
+                      : selectedNeedsPtRefresh.length > 0
+                      ? `Update Model PTs (${selectedNeedsPtRefresh.length})`
+                      : "All Filtered PTs Fresh"}
+                  </button>
                 </div>
 
                 {/* Section 3: Universe Packs (tucked cleanly out of main chrome) */}
@@ -1814,25 +1693,6 @@ export const DashboardPage: React.FC<Props> = ({
           )}
         </div>
       </div>
-
-      {refreshToast && (
-        <div
-          className={`px-3 py-1.5 rounded-lg border text-xs flex items-center justify-between gap-2 ${
-            refreshToast.tone === "ok"
-              ? "bg-emerald-500/10 border-emerald-500/35 text-emerald-300"
-              : "bg-rose-500/10 border-rose-500/35 text-rose-300"
-          }`}
-        >
-          <span>{refreshToast.text}</span>
-          <button
-            type="button"
-            onClick={() => setRefreshToast(null)}
-            className="opacity-75 hover:opacity-100"
-          >
-            <X className="w-3.5 h-3.5" />
-          </button>
-        </div>
-      )}
 
       {/* Advanced Range Filter Panel */}
       {showFilters && (

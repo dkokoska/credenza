@@ -53,6 +53,8 @@ def test_system_settings_defaults_and_updates(system_client):
         "stocks_watchlist_refresh",
         "stocks_local_digest",
         "stocks_local_filings",
+        "stocks_maintenance",
+        "stocks_metis_portfolio",
         "sitroom_intel_refresh",
         "sitroom_local_triage",
         "sitroom_video_summaries",

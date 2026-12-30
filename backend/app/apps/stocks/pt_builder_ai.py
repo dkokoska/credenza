@@ -175,6 +175,22 @@ def synthesize_valuation_evidence(
         "buys": evidence.get("insider_buys", 0),
         "sells": evidence.get("insider_sells", 0),
     }
+    try:
+        from .alexandria_intel import get_cached_quiver_summary
+
+        q_sum = get_cached_quiver_summary(sym)
+        if q_sum:
+            digest["quiver_alt_data"] = q_sum
+    except Exception:
+        pass
+    try:
+        from .federal_contracts import get_cached_federal_contracts_summary
+
+        fc_sum = get_cached_federal_contracts_summary(conn, sym)
+        if fc_sum:
+            digest["federal_contracts"] = fc_sum
+    except Exception:
+        pass
     if evidence.get("memo"):
         digest["ai_memo_verdict"] = evidence["memo"].get("verdict")
 

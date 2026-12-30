@@ -914,4 +914,130 @@ export const api = {
     request<FinnhubPulseResponse>(
       `/api/stocks/${encodeURIComponent(symbol)}/finnhub-pulse${forceRefresh ? "?force_refresh=true" : ""}`
     ),
+  getFundamentalChart: (symbols: string[], forceRefresh = false) => {
+    const clean = symbols.map((s) => s.trim().toUpperCase()).filter(Boolean).slice(0, 5);
+    return request<import("./types").FundamentalChartResponse>(
+      `/api/stocks/fundamentals/chart?symbols=${encodeURIComponent(clean.join(","))}${forceRefresh ? "&force_refresh=true" : ""}`
+    );
+  },
+  listSavedFundamentalCharts: () =>
+    request<{ items: import("./types").SavedFundamentalChartItem[] }>("/api/stocks/fundamentals/saved"),
+  saveFundamentalChart: (name: string, config: import("./types").SavedFundamentalChartConfig) =>
+    request<import("./types").SavedFundamentalChartItem>("/api/stocks/fundamentals/saved", {
+      method: "POST",
+      body: JSON.stringify({ name, config }),
+    }),
+  deleteSavedFundamentalChart: (chartId: string) =>
+    request<{ ok: boolean; id: string }>(`/api/stocks/fundamentals/saved/${encodeURIComponent(chartId)}`, {
+      method: "DELETE",
+    }),
+  getIpoRadar: (forceRefresh = false) =>
+    request<import("./types").IpoRadarResponse>(
+      `/api/markets/ipos${forceRefresh ? "?force_refresh=true" : ""}`
+    ),
+  getIpoLockupsBySymbol: (forceRefresh = false) =>
+    request<import("./types").IpoLockupsBySymbolResponse>(
+      `/api/markets/ipos/lockups-by-symbol${forceRefresh ? "?force_refresh=true" : ""}`
+    ),
+  getCongressTape: (opts?: { forceRefresh?: boolean; cacheOnly?: boolean }) => {
+    const qs = new URLSearchParams();
+    if (opts?.forceRefresh) qs.set("force_refresh", "true");
+    if (opts?.cacheOnly) qs.set("cache_only", "true");
+    const tail = qs.toString();
+    return request<import("./types").CongressTapeResponse>(`/api/markets/congress-tape${tail ? `?${tail}` : ""}`);
+  },
+  getCongressPolitician: (params: { name?: string; bioguideId?: string; forceRefresh?: boolean }) => {
+    const qs = new URLSearchParams();
+    if (params.name) qs.set("name", params.name);
+    if (params.bioguideId) qs.set("bioguide_id", params.bioguideId);
+    if (params.forceRefresh) qs.set("force_refresh", "true");
+    return request<import("./types").PoliticianTradesResponse>(`/api/markets/congress-politician?${qs.toString()}`);
+  },
+  getInstitutionLeaderboard: (opts?: { forceRefresh?: boolean; cacheOnly?: boolean }) => {
+    const qs = new URLSearchParams();
+    if (opts?.forceRefresh) qs.set("force_refresh", "true");
+    if (opts?.cacheOnly) qs.set("cache_only", "true");
+    const tail = qs.toString();
+    return request<import("./types").InstitutionLeaderboardResponse>(`/api/markets/institution-leaderboard${tail ? `?${tail}` : ""}`);
+  },
+  getQuiverBadges: () =>
+    request<{ badges: Record<string, import("./types").QuiverBadgeInfo>; updated_at: string }>(
+      "/api/stocks/alt-data/badges"
+    ),
+  previewBookQuiverRefresh: () =>
+    request<import("./types").QuiverBookPreviewResponse>("/api/stocks/alt-data/book-preview"),
+  runBookQuiverRefresh: (sections = ["targets", "institutions", "congress"]) =>
+    request<import("./types").QuiverBookRefreshResponse>("/api/stocks/alt-data/book-refresh", {
+      method: "POST",
+      body: JSON.stringify({ sections }),
+    }),
+  getFederalContracts: (symbol: string, forceRefresh = false, cacheOnly = false) => {
+    const qs = new URLSearchParams();
+    if (forceRefresh) qs.set("force_refresh", "true");
+    if (cacheOnly) qs.set("cache_only", "true");
+    const tail = qs.toString();
+    return request<import("./types").FederalContractsResponse>(
+      `/api/stocks/${encodeURIComponent(symbol)}/federal-contracts${tail ? `?${tail}` : ""}`
+    );
+  },
+  getCongressContractConvergences: () =>
+    request<import("./types").CongressContractConvergencesResponse>(
+      "/api/markets/congress-contract-convergences"
+    ),
+  getYouTubeConsensus: (symbol: string, days = 30) =>
+    request<import("./types").YouTubeConsensusResponse | null>(
+      `/api/youtube/consensus/${encodeURIComponent(symbol)}?days=${days}`
+    ),
+  synthesizeYouTubeConsensus: (
+    symbol: string,
+    opts?: { days?: number; force_refresh?: boolean; local_only?: boolean }
+  ) =>
+    request<import("./types").YouTubeConsensusResponse>(
+      `/api/youtube/consensus/${encodeURIComponent(symbol)}`,
+      {
+        method: "POST",
+        body: JSON.stringify({
+          days: opts?.days ?? 30,
+          force_refresh: opts?.force_refresh ?? false,
+          local_only: opts?.local_only ?? false,
+        }),
+        timeoutMs: 120_000,
+      }
+    ),
+  getMetisPortfolio: (seasonId?: number) =>
+    request<import("./types").MetisPortfolioWorkspaceResponse>(
+      `/api/stocks/metis-portfolio${seasonId != null ? `?season_id=${encodeURIComponent(String(seasonId))}` : ""}`
+    ),
+  getMetisPortfolioSummary: () =>
+    request<import("./types").MetisPortfolioHomeSummary>("/api/stocks/metis-portfolio/summary"),
+  runMetisPortfolioSession: (force = false) =>
+    request<{
+      status: string;
+      trade_date: string;
+      engine_mode?: string;
+      actions_count?: number;
+      summary?: string;
+      session: import("./types").MetisPortfolioSession;
+      workspace: import("./types").MetisPortfolioWorkspaceResponse;
+    }>("/api/stocks/metis-portfolio/run", {
+      method: "POST",
+      body: JSON.stringify({ force }),
+      timeoutMs: 90_000,
+    }),
+  resetMetisPortfolioSeason: (payload?: { name?: string; starting_capital?: number }) =>
+    request<import("./types").MetisPortfolioWorkspaceResponse>(
+      "/api/stocks/metis-portfolio/seasons/reset",
+      {
+        method: "POST",
+        body: JSON.stringify(payload ?? {}),
+      }
+    ),
+  updateMetisPortfolioSettings: (payload: { telegram_enabled?: boolean }) =>
+    request<import("./types").MetisPortfolioWorkspaceResponse>(
+      "/api/stocks/metis-portfolio/settings",
+      {
+        method: "PUT",
+        body: JSON.stringify(payload),
+      }
+    ),
 };

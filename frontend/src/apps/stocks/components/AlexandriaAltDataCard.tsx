@@ -110,7 +110,7 @@ export const AlexandriaAltDataCard: React.FC<Props> = ({ symbol }) => {
               Alt-Data &amp; Street Intel (Alexandria)
             </h3>
             <p className="text-[11px] text-slate-400">
-              On-demand Quiver Quantitative (5 cr each, 24h cache) &amp; click-only Benzinga catalysts
+              On-demand Quiver Quantitative (13F 7d cache · Targets/Congress 24h cache) &amp; click-only Benzinga catalysts
             </p>
           </div>
         </div>
@@ -335,59 +335,138 @@ export const AlexandriaAltDataCard: React.FC<Props> = ({ symbol }) => {
             </div>
           )}
 
-          {/* 13F Institutional Holders */}
+          {/* 13F Institutional Holders & Options Skew */}
           {activeTab === "institutions" && data?.institutions && (
-            <div className="overflow-x-auto rounded-lg border border-slate-800/80 bg-slate-950/50">
-              <table className="w-full text-xs tabular-nums">
-                <thead className="text-[10.5px] text-slate-400 border-b border-slate-800">
-                  <tr>
-                    <th className="text-left px-3 py-1.5">Fund</th>
-                    <th className="text-right px-2 py-1.5">Shares</th>
-                    <th className="text-right px-2 py-1.5">Change</th>
-                    <th className="text-right px-2 py-1.5">Value</th>
-                    <th className="text-right px-3 py-1.5">Period</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-800/60">
-                  {data.institutions.holders.slice(0, 12).map((h, i) => {
-                    const chg = h.change_shares ?? 0;
-                    return (
-                      <tr key={i} className="text-slate-300">
-                        <td className="px-3 py-1.5 font-medium text-slate-100">
-                          {h.url ? (
-                            <a
-                              href={h.url}
-                              target="_blank"
-                              rel="noopener noreferrer"
-                              className="hover:text-cyan-300 inline-flex items-center gap-1"
-                            >
-                              {h.fund}
-                              <ExternalLink className="w-2.5 h-2.5 opacity-60" />
-                            </a>
-                          ) : (
-                            h.fund
-                          )}
-                          {h.new_position && (
-                            <span className="ml-1.5 px-1 py-0.5 rounded bg-emerald-500/20 text-emerald-300 text-[9px] font-bold">
-                              NEW
-                            </span>
-                          )}
-                        </td>
-                        <td className="text-right px-2 py-1.5">{fmtSharesCompact(h.shares).replace(/^\+/, "")}</td>
-                        <td
-                          className={`text-right px-2 py-1.5 font-semibold ${
-                            chg > 0 ? "text-emerald-300" : chg < 0 ? "text-rose-300" : "text-slate-400"
-                          }`}
-                        >
-                          {fmtSharesCompact(h.change_shares)}
-                        </td>
-                        <td className="text-right px-2 py-1.5">{fmtUsdCompact(h.value_usd)}</td>
-                        <td className="text-right px-3 py-1.5 text-slate-500">{h.report_period}</td>
-                      </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
+            <div className="space-y-3">
+              <div className="overflow-x-auto rounded-lg border border-slate-800/80 bg-slate-950/50">
+                <table className="w-full text-xs tabular-nums">
+                  <thead className="text-[10.5px] text-slate-400 border-b border-slate-800">
+                    <tr>
+                      <th className="text-left px-3 py-1.5">Fund</th>
+                      <th className="text-right px-2 py-1.5">Shares</th>
+                      <th className="text-right px-2 py-1.5">Change</th>
+                      <th className="text-right px-2 py-1.5">Value</th>
+                      <th className="text-right px-3 py-1.5">Period</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-800/60">
+                    {data.institutions.holders.slice(0, 12).map((h, i) => {
+                      const chg = h.change_shares ?? 0;
+                      return (
+                        <tr key={i} className="text-slate-300">
+                          <td className="px-3 py-1.5 font-medium text-slate-100">
+                            {h.url ? (
+                              <a
+                                href={h.url}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="hover:text-cyan-300 inline-flex items-center gap-1"
+                              >
+                                {h.fund}
+                                <ExternalLink className="w-2.5 h-2.5 opacity-60" />
+                              </a>
+                            ) : (
+                              h.fund
+                            )}
+                            {h.top_fund_rank != null && (
+                              <span
+                                title={
+                                  h.top_fund_est_return_pct != null
+                                    ? `Quiver Top-100 Fund (#${h.top_fund_rank}, est. return ${h.top_fund_est_return_pct.toFixed(1)}%)`
+                                    : `Quiver Top-100 Fund (#${h.top_fund_rank})`
+                                }
+                                className="ml-1.5 px-1 py-0.5 rounded bg-amber-500/20 border border-amber-500/40 text-amber-200 text-[9px] font-bold"
+                              >
+                                Top #{h.top_fund_rank}
+                              </span>
+                            )}
+                            {h.new_position && (
+                              <span className="ml-1.5 px-1 py-0.5 rounded bg-emerald-500/20 text-emerald-300 text-[9px] font-bold">
+                                NEW
+                              </span>
+                            )}
+                          </td>
+                          <td className="text-right px-2 py-1.5">{fmtSharesCompact(h.shares).replace(/^\+/, "")}</td>
+                          <td
+                            className={`text-right px-2 py-1.5 font-semibold ${
+                              chg > 0 ? "text-emerald-300" : chg < 0 ? "text-rose-300" : "text-slate-400"
+                            }`}
+                          >
+                            {fmtSharesCompact(h.change_shares)}
+                          </td>
+                          <td className="text-right px-2 py-1.5">{fmtUsdCompact(h.value_usd)}</td>
+                          <td className="text-right px-3 py-1.5 text-slate-500">{h.report_period}</td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+
+              {(data.institutions.option_holders?.length ?? 0) > 0 && (() => {
+                const calls = data.institutions.call_shares ?? 0;
+                const puts = data.institutions.put_shares ?? 0;
+                const total = Math.max(1, calls + puts);
+                const callPct = Math.round((calls / total) * 100);
+                const sent = data.institutions.options_sentiment;
+                return (
+                  <div className="rounded-lg border border-slate-800/80 bg-slate-950/60 p-3 space-y-2">
+                    <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                      <div className="font-semibold text-slate-200">
+                        Institutional 13F Options (Calls vs. Puts)
+                      </div>
+                      <div className="flex items-center gap-2 text-[11px] tabular-nums">
+                        <span className="text-emerald-300">Calls {fmtSharesCompact(calls).replace(/^\+/, "")}</span>
+                        <span className="text-slate-600">/</span>
+                        <span className="text-rose-300">Puts {fmtSharesCompact(puts).replace(/^\+/, "")}</span>
+                        {sent && (
+                          <span
+                            className={`px-1.5 py-0.5 rounded border text-[10px] font-bold ${
+                              sent === "Bullish"
+                                ? "bg-emerald-500/20 border-emerald-500/40 text-emerald-200"
+                                : sent === "Bearish"
+                                ? "bg-rose-500/20 border-rose-500/40 text-rose-200"
+                                : "bg-slate-800 border-slate-700 text-slate-300"
+                            }`}
+                          >
+                            {sent}
+                            {data.institutions.call_put_ratio != null ? ` ${data.institutions.call_put_ratio.toFixed(2)}×` : ""}
+                          </span>
+                        )}
+                      </div>
+                    </div>
+                    <div className="h-2 rounded-full bg-rose-500/40 overflow-hidden">
+                      <div className="h-full bg-emerald-400" style={{ width: `${callPct}%` }} />
+                    </div>
+                    <div className="overflow-x-auto">
+                      <table className="w-full text-[11px] tabular-nums">
+                        <thead className="text-[10px] text-slate-500 border-b border-slate-800/80">
+                          <tr>
+                            <th className="text-left py-1 pr-2">Fund</th>
+                            <th className="text-left py-1 px-2">Type</th>
+                            <th className="text-right py-1 px-2">Shares Eq.</th>
+                            <th className="text-right py-1 pl-2">Change</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-slate-800/50">
+                          {data.institutions.option_holders!.slice(0, 6).map((oh, idx) => (
+                            <tr key={idx} className="text-slate-300">
+                              <td className="py-1 pr-2 font-medium text-slate-200 truncate max-w-[200px]">{oh.fund}</td>
+                              <td className={`py-1 px-2 font-bold ${oh.option_type === "Call" ? "text-emerald-300" : "text-rose-300"}`}>
+                                {oh.option_type}
+                              </td>
+                              <td className="py-1 px-2 text-right">{fmtSharesCompact(oh.shares).replace(/^\+/, "")}</td>
+                              <td className={`py-1 pl-2 text-right ${(oh.change_shares ?? 0) >= 0 ? "text-emerald-300" : "text-rose-300"}`}>
+                                {fmtSharesCompact(oh.change_shares)}
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  </div>
+                );
+              })()}
             </div>
           )}
 

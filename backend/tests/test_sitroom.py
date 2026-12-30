@@ -1776,8 +1776,10 @@ def test_sitroom_domestic_ground_truth_directives_and_chatter_quarantine(sitroom
             },
         ]
     }
-    ntas_xml = """<?xml version="1.0" encoding="UTF-8"?>
-    <ntas><alert type="Bulletin" start="2026-12-01T00:00:00Z" end="2026-12-30T00:00:00Z">
+    ntas_start = (today - timedelta(days=5)).strftime("%Y-%m-%dT00:00:00Z")
+    ntas_end = (today + timedelta(days=30)).strftime("%Y-%m-%dT00:00:00Z")
+    ntas_xml = f"""<?xml version="1.0" encoding="UTF-8"?>
+    <ntas><alert type="Bulletin" start="{ntas_start}" end="{ntas_end}">
       <title>DHS NTAS Summary of Terrorism Threat</title>
       <summary>Heightened baseline vigilance around public venues; no specific credible plot.</summary>
       <link>https://www.dhs.gov/ntas</link>

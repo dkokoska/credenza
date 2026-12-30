@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
-import { Bell, ChevronDown, RefreshCw, Search, Trash2, X, Zap } from "lucide-react";
+import { Bell, ChevronDown, RefreshCw, Search, Settings2, Target, Trash2, X, Zap } from "lucide-react";
 import type { StockTab } from "../StocksApp";
 import type { OpeningTapeSignal, StockAlertsResponse, StockSummary } from "../types";
 import { fmtPct, fmtPrice } from "../utils/format";
@@ -11,9 +11,12 @@ interface Props {
   alerts?: StockAlertsResponse | null;
   openingTape?: OpeningTapeSignal | null;
   refreshing: boolean;
-  refreshMode?: "prices" | "full" | null;
+  refreshMode?: "prices" | "full" | "pts" | null;
   onRefreshPrices: () => void;
   onRefresh: () => void;
+  onRefreshModelPts?: () => void;
+  autoRefreshLabel?: string | null;
+  onOpenSystemJobs?: () => void;
   onSearchTicker: (symbol: string) => void;
   onDismissAlert?: (alertId: string) => void;
   onDismissAllAlerts?: () => void;
@@ -73,6 +76,9 @@ export const BenchmarkBar: React.FC<Props> = ({
   refreshMode = null,
   onRefreshPrices,
   onRefresh,
+  onRefreshModelPts,
+  autoRefreshLabel = null,
+  onOpenSystemJobs,
   onSearchTicker,
   onDismissAlert,
   onDismissAllAlerts,
@@ -456,6 +462,8 @@ export const BenchmarkBar: React.FC<Props> = ({
                 {refreshing
                   ? refreshMode === "full"
                     ? "Full Refresh..."
+                    : refreshMode === "pts"
+                    ? "Model PTs..."
                     : "Updating..."
                   : "Quick Prices"}
               </span>
@@ -474,7 +482,7 @@ export const BenchmarkBar: React.FC<Props> = ({
           </div>
 
           {menuOpen && (
-            <div className="absolute right-0 top-full mt-1.5 w-64 rounded-xl bg-[#0d1424] border border-slate-700 shadow-2xl shadow-black/70 p-1.5 z-50 space-y-1">
+            <div className="absolute right-0 top-full mt-1.5 w-72 rounded-xl bg-[#0d1424] border border-slate-700 shadow-2xl shadow-black/70 p-1.5 z-50 space-y-1">
               <button
                 type="button"
                 onClick={() => {
@@ -507,6 +515,46 @@ export const BenchmarkBar: React.FC<Props> = ({
                   </div>
                 </div>
               </button>
+              {onRefreshModelPts && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMenuOpen(false);
+                    onRefreshModelPts();
+                  }}
+                  className="w-full text-left px-2.5 py-2 rounded-lg hover:bg-slate-800/80 transition flex items-start gap-2.5"
+                >
+                  <Target className="w-4 h-4 text-indigo-400 shrink-0 mt-0.5" />
+                  <div className="min-w-0">
+                    <div className="text-xs font-semibold text-slate-100">Refresh Active Model PTs</div>
+                    <div className="text-[11px] text-slate-400">
+                      Portfolio &amp; Pre-Buy targets (Custom PTs protected)
+                    </div>
+                  </div>
+                </button>
+              )}
+              {(autoRefreshLabel || onOpenSystemJobs) && (
+                <div className="pt-1 mt-1 border-t border-slate-800 space-y-1">
+                  {autoRefreshLabel && (
+                    <div className="px-2.5 pt-1 text-[10px] text-slate-500 leading-snug">
+                      Auto: {autoRefreshLabel}
+                    </div>
+                  )}
+                  {onOpenSystemJobs && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setMenuOpen(false);
+                        onOpenSystemJobs();
+                      }}
+                      className="w-full text-left px-2.5 py-1.5 rounded-lg hover:bg-slate-800/80 text-[11px] font-medium text-cyan-300 flex items-center gap-2 transition"
+                    >
+                      <Settings2 className="w-3.5 h-3.5 shrink-0" />
+                      <span>Manage Auto-Refresh &amp; Jobs →</span>
+                    </button>
+                  )}
+                </div>
+              )}
             </div>
           )}
         </div>

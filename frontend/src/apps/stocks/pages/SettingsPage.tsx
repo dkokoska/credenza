@@ -1,6 +1,8 @@
 import React, { useCallback, useEffect, useState } from "react";
-import { Activity, BookOpen, CheckCircle2, FlaskConical, History, Plus, RefreshCw, RotateCcw, Save, ShieldCheck, Sliders, X } from "lucide-react";
+import { Activity, BookOpen, CheckCircle2, Database, FlaskConical, History, Plus, RefreshCw, RotateCcw, Save, Settings2, ShieldCheck, Sliders, X } from "lucide-react";
+import { coreApi } from "../../../core/api";
 import { FolderTabShell } from "../../../core/components/FolderTabBar";
+import type { BackgroundJobRuntimeStatus } from "../../../core/types";
 import { api } from "../api";
 import {
   guardrailPrefsFromSettings,
@@ -10,6 +12,7 @@ import type {
   GuardrailSettings,
   InvestorProfileSettings,
   PillarWeights,
+  QuiverBookPreviewResponse,
   ScoringCalibrationPreviewResponse,
   ScoringChangeHistoryItem,
   ScoringOverviewResponse,
@@ -22,6 +25,7 @@ interface Props {
   onSelectStock?: (symbol: string) => void;
   focusSection?: string;
   focusNonce?: number;
+  onOpenSystemJobs?: () => void;
 }
 
 const PRESETS: Record<string, PillarWeights> = {
@@ -103,6 +107,7 @@ export const SettingsPage: React.FC<Props> = ({
   onSelectStock,
   focusSection,
   focusNonce,
+  onOpenSystemJobs,
 }) => {
   const [activeTab, setActiveTab] = useState<SettingsTab>("scoring");
   const [settings, setSettings] = useState<SettingsModel | null>(null);
@@ -122,6 +127,115 @@ export const SettingsPage: React.FC<Props> = ({
   const [previewLoading, setPreviewLoading] = useState(false);
   const [previewError, setPreviewError] = useState<string | null>(null);
   const [previewTab, setPreviewTab] = useState<"holdings" | "movers" | "top">("holdings");
+  const [alphaJobs, setAlphaJobs] = useState<BackgroundJobRuntimeStatus[]>([]);
+  const [recalcBusy, setRecalcBusy] = useState(false);
+  const [backupBusy, setBackupBusy] = useState(false);
+  const [quiverPreview, setQuiverPreview] = useState<QuiverBookPreviewResponse | null>(null);
+  const [quiverBusy, setQuiverBusy] = useState(false);
+  const [lbBusy, setLbBusy] = useState(false);
+  const [maintMsg, setMaintMsg] = useState<{ tone: "ok" | "err"; text: string } | null>(null);
+
+  const loadQuiverPreview = useCallback(() => {
+    api
+      .previewBookQuiverRefresh()
+      .then(setQuiverPreview)
+      .catch(() => {
+        // non-fatal
+      });
+  }, []);
+
+  useEffect(() => {
+    coreApi
+      .getSystemJobs()
+      .then((res) => {
+        setAlphaJobs((res.jobs || []).filter((j) => j.app_id === "stocks"));
+      })
+      .catch(() => {
+        // non-fatal
+      });
+    loadQuiverPreview();
+  }, [loadQuiverPreview]);
+
+  const handleSyncBookQuiver = async () => {
+    if (quiverBusy) return;
+    setQuiverBusy(true);
+    setMaintMsg(null);
+    try {
+      const res = await api.runBookQuiverRefresh();
+      setMaintMsg({
+        tone: "ok",
+        text: `Quiver sync updated ${res.symbols_updated.length} ticker(s) (${res.credits_spent} cr spent${res.cap_reached ? " · daily cap reached" : ""}).`,
+      });
+      loadQuiverPreview();
+    } catch (err) {
+      setMaintMsg({
+        tone: "err",
+        text: err instanceof Error ? err.message : "Quiver book sync failed",
+      });
+    } finally {
+      setQuiverBusy(false);
+    }
+  };
+
+  const handleRefreshFundLeaderboard = async () => {
+    if (lbBusy) return;
+    setLbBusy(true);
+    setMaintMsg(null);
+    try {
+      const res = await api.getInstitutionLeaderboard({ forceRefresh: true });
+      setMaintMsg({
+        tone: res.ok ? "ok" : "err",
+        text: res.ok
+          ? `Loaded ${res.funds.length} Top-100 funds (${res.credits_cost} cr).`
+          : res.error || "Leaderboard refresh failed",
+      });
+      loadQuiverPreview();
+    } catch (err) {
+      setMaintMsg({
+        tone: "err",
+        text: err instanceof Error ? err.message : "Leaderboard refresh failed",
+      });
+    } finally {
+      setLbBusy(false);
+    }
+  };
+
+  const handleRecalcAllAlgoPts = async () => {
+    if (recalcBusy) return;
+    setRecalcBusy(true);
+    setMaintMsg(null);
+    try {
+      const res = await api.recalcBaselinePts();
+      setMaintMsg({
+        tone: "ok",
+        text: `Recalculated ${res.recalculated} non-custom Algo PT(s) (Custom PTs protected).`,
+      });
+      onSaved();
+    } catch (err) {
+      setMaintMsg({
+        tone: "err",
+        text: err instanceof Error ? err.message : "Failed to recalculate Algo PTs",
+      });
+    } finally {
+      setRecalcBusy(false);
+    }
+  };
+
+  const handleDownloadBackup = async () => {
+    if (backupBusy) return;
+    setBackupBusy(true);
+    setMaintMsg(null);
+    try {
+      await api.downloadAlphaBackupDb();
+    } catch (err) {
+      setMaintMsg({
+        tone: "err",
+        text: err instanceof Error ? err.message : "Backup download failed",
+      });
+    } finally {
+      setBackupBusy(false);
+    }
+  };
 
   const runCalibrationPreview = useCallback(async (draft: SettingsModel) => {
     const sum =
@@ -1096,7 +1210,7 @@ export const SettingsPage: React.FC<Props> = ({
 
       <div className="bg-slate-900/70 border border-slate-800 rounded-xl p-5 space-y-4">
         <h2 className="text-base font-semibold text-slate-100">
-          Signal Thresholds &amp; Auto-Refresh
+          Signal Thresholds
         </h2>
 
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 text-xs">
@@ -1144,23 +1258,6 @@ export const SettingsPage: React.FC<Props> = ({
           </label>
         </div>
 
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 text-xs pt-2">
-          <label className="space-y-1">
-            <span className="text-slate-300 block">Full Technicals &amp; Rescore Interval (minutes)</span>
-            <input
-              type="number"
-              min={1}
-              value={settings.refresh_interval_minutes}
-              onChange={(e) =>
-                setSettings({ ...settings, refresh_interval_minutes: Math.max(1, Number(e.target.value)) })
-              }
-              className="w-full px-3 py-2 rounded-lg bg-slate-950 border border-slate-700 text-slate-100"
-            />
-            <span className="text-[11px] text-slate-400 block pt-0.5">
-              Synced with System Settings (1Y technicals &amp; scores). Fast Work-Hours ticker refresh is configured in System Settings.
-            </span>
-          </label>
-        </div>
         <div className="flex flex-wrap items-center gap-3 pt-2">
           <button
             onClick={handleSave}
@@ -1180,6 +1277,111 @@ export const SettingsPage: React.FC<Props> = ({
           {savedMsg && (
             <span className="inline-flex items-center gap-1 text-xs text-emerald-400 font-medium">
               <CheckCircle2 className="w-4 h-4" /> Saved &amp; rescored!
+            </span>
+          )}
+        </div>
+      </div>
+
+      {/* Data & Maintenance Hub */}
+      <div className="bg-slate-900/70 border border-slate-800 rounded-xl p-5 space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <Database className="w-4 h-4 text-cyan-400" />
+            <h2 className="text-base font-semibold text-slate-100">Data &amp; Maintenance</h2>
+          </div>
+          {onOpenSystemJobs && (
+            <button
+              type="button"
+              onClick={onOpenSystemJobs}
+              className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-slate-950 hover:bg-slate-800 border border-slate-700 text-[11px] font-medium text-cyan-300 transition"
+            >
+              <Settings2 className="w-3.5 h-3.5" />
+              Manage Jobs &amp; Schedule →
+            </button>
+          )}
+        </div>
+
+        {alphaJobs.length > 0 && (
+          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-2">
+            {alphaJobs.map((job) => (
+              <div
+                key={job.id}
+                className="rounded-lg bg-slate-950/80 border border-slate-800 px-3 py-2 space-y-0.5 text-[11px]"
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-semibold text-slate-200 truncate">{job.name}</span>
+                  <span
+                    className={`px-1.5 py-0.5 rounded border text-[9.5px] font-medium whitespace-nowrap ${
+                      job.enabled
+                        ? "bg-emerald-500/15 border-emerald-500/35 text-emerald-300"
+                        : "bg-slate-800 border-slate-700 text-slate-400"
+                    }`}
+                  >
+                    {job.state_label || (job.enabled ? "Enabled" : "Paused")}
+                  </span>
+                </div>
+                <div className="text-[10.5px] text-slate-400 truncate" title={job.last_summary || ""}>
+                  {job.last_summary || "No run recorded yet"}
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+
+        <div className="flex flex-wrap items-center gap-2.5 pt-1 border-t border-slate-800/80">
+          <button
+            type="button"
+            disabled={recalcBusy}
+            onClick={() => void handleRecalcAllAlgoPts()}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-indigo-500/15 hover:bg-indigo-500/25 border border-indigo-500/40 text-indigo-200 text-xs font-semibold disabled:opacity-50 transition"
+            title="Fast offline recalculation of all non-custom Algo PTs (preserves stored cycle risk & durability)"
+          >
+            <RefreshCw className={`w-3.5 h-3.5 ${recalcBusy ? "animate-spin" : ""}`} />
+            {recalcBusy ? "Recalculating..." : "Recalc All Algo PTs (Offline)"}
+          </button>
+          <button
+            type="button"
+            disabled={backupBusy}
+            onClick={() => void handleDownloadBackup()}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-950 hover:bg-slate-800 border border-slate-700 text-amber-200 text-xs font-semibold disabled:opacity-50 transition"
+            title="Download a consistent snapshot of alpha.db"
+          >
+            <Database className="w-3.5 h-3.5 text-amber-400" />
+            {backupBusy ? "Preparing Backup..." : "Download Alpha Backup (.db)"}
+          </button>
+          <button
+            type="button"
+            disabled={quiverBusy || (quiverPreview != null && quiverPreview.calls_needed === 0)}
+            onClick={() => void handleSyncBookQuiver()}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-cyan-500/15 hover:bg-cyan-500/25 border border-cyan-500/40 text-cyan-200 text-xs font-semibold disabled:opacity-50 transition"
+            title="Refreshes stale Quiver Targets (24h), Congress (24h) & 13F (7d) for Portfolio + Pre-Buy tickers"
+          >
+            <RefreshCw className={`w-3.5 h-3.5 ${quiverBusy ? "animate-spin" : ""}`} />
+            {quiverBusy
+              ? "Syncing Quiver..."
+              : quiverPreview
+              ? quiverPreview.calls_needed > 0
+                ? `Sync Active Book Quiver (${quiverPreview.calls_needed} calls · ~${quiverPreview.estimated_credits} cr)`
+                : "Book Quiver Fresh"
+              : "Sync Active Book Quiver"}
+          </button>
+          <button
+            type="button"
+            disabled={lbBusy}
+            onClick={() => void handleRefreshFundLeaderboard()}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-950 hover:bg-slate-800 border border-slate-700 text-slate-200 text-xs font-semibold disabled:opacity-50 transition"
+            title="Refreshes Quiver 13F Top-100 Fund Leaderboard (7d cache, 5 cr)"
+          >
+            <RefreshCw className={`w-3.5 h-3.5 ${lbBusy ? "animate-spin" : ""}`} />
+            {lbBusy ? "Refreshing Funds..." : "Refresh Fund Leaderboard (5 cr)"}
+          </button>
+          {maintMsg && (
+            <span
+              className={`text-xs font-medium ${
+                maintMsg.tone === "ok" ? "text-emerald-300" : "text-rose-300"
+              }`}
+            >
+              {maintMsg.text}
             </span>
           )}
         </div>

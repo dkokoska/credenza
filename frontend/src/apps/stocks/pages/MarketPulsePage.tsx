@@ -1,7 +1,8 @@
 import React, { useCallback, useEffect, useMemo, useState } from "react";
-import { Activity, Gauge, Globe, Layers, RefreshCw } from "lucide-react";
+import { Activity, Gauge, Globe, Layers, LockOpen, RefreshCw } from "lucide-react";
 import { FolderTabShell } from "../../../core/components/FolderTabBar";
 import { api } from "../api";
+import { IpoRadarPanel } from "../components/IpoRadarPanel";
 import type { MarketsOverviewResponse, PreBuyItem, PreBuyStage, StockSummary } from "../types";
 import {
   getGlobalSessionStatus,
@@ -10,7 +11,7 @@ import {
 } from "./MarketsPage";
 import { SentimentPage } from "./SentimentPage";
 
-export type MarketPulseTab = "tape" | "sentiment" | "breadth" | "tables";
+export type MarketPulseTab = "tape" | "sentiment" | "breadth" | "tables" | "ipos";
 
 interface Props {
   stocks: StockSummary[];
@@ -129,6 +130,11 @@ export const MarketPulsePage: React.FC<Props> = ({
             label: "Global Tables",
             icon: <Globe className="w-3.5 h-3.5" />,
           },
+          {
+            id: "ipos",
+            label: "IPO & Lockups",
+            icon: <LockOpen className="w-3.5 h-3.5" />,
+          },
         ]}
         rightSlot={
           <div className="flex items-center gap-2">
@@ -239,6 +245,13 @@ export const MarketPulsePage: React.FC<Props> = ({
           ownedSymbols={ownedSymbols}
           prebuyMap={prebuyMap}
           onSelectStock={onSelectStock}
+        />
+      )}
+
+      {pulseTab === "ipos" && (
+        <IpoRadarPanel
+          onSelectStock={onSelectStock}
+          onStagePreBuy={onStagePreBuy}
         />
       )}
     </div>

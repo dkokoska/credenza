@@ -1398,14 +1398,43 @@ def _emit_escalating_filing_drift_nudge(
         return False
 
 
+def _load_universe_filing_cache_state(conn: sqlite3.Connection) -> Tuple[Dict[str, str], Dict[str, str]]:
+    """Return ({SYMBOL: latest_brief_created_at}, {SYMBOL: latest_diff_created_at}) from ai_cache."""
+    brief_map: Dict[str, str] = {}
+    diff_map: Dict[str, str] = {}
+    try:
+        for row in conn.execute(
+            "SELECT cache_key, created_at FROM ai_cache WHERE cache_key LIKE 'filing_brief_latest:%' OR cache_key LIKE 'filing_diff_latest:%'"
+        ).fetchall():
+            key = str(row[0] or "")
+            upd = str(row[1] or "")
+            if key.startswith("filing_brief_latest:"):
+                sym = key[len("filing_brief_latest:"):].strip().upper()
+                if sym:
+                    prev = brief_map.get(sym, "")
+                    if upd >= prev:
+                        brief_map[sym] = upd
+            elif key.startswith("filing_diff_latest:"):
+                parts = key.split(":")
+                if len(parts) >= 2:
+                    sym = parts[1].strip().upper()
+                    if sym:
+                        prev = diff_map.get(sym, "")
+                        if upd >= prev:
+                            diff_map[sym] = upd
+    except Exception:
+        pass
+    return brief_map, diff_map
+
+
 def run_local_filings_sweep(
     conn: sqlite3.Connection,
     *,
-    max_filings: int = 4,
+    max_filings: int = 6,
     force_feed_refresh: bool = True,
     pause_sec: float = 1.2,
 ) -> Dict[str, Any]:
-    """Summarize pending 10-Q/10-K filings locally (Portfolio -> Pre-Buy -> Watchlist -> Market) and diff book holdings."""
+    """Summarize pending 10-Q/10-K filings locally (live feed + universe backfill) and diff Tier 0-2 holdings."""
     try:
         feed = get_quarterly_filings_feed(conn, force_refresh=force_feed_refresh)
     except Exception:
@@ -1440,6 +1469,8 @@ def run_local_filings_sweep(
     nudges_created = 0
     yielded_interactive = False
     diffed_pairs: set[Tuple[str, str]] = set()
+    processed_syms: set[str] = set()
+    processed_count = 0
 
     for idx, item in enumerate(batch):
         if is_interactive_local_llm_busy():
@@ -1454,6 +1485,7 @@ def run_local_filings_sweep(
         filing_url = str(item.get("filing_url") or "")
         filing_date = item.get("filing_date")
         is_book = bool(item.get("is_owned") or item.get("in_prebuy"))
+        did_work = False
 
         if not item.get("has_summary") and sym and acc and filing_url:
             try:
@@ -1469,6 +1501,7 @@ def run_local_filings_sweep(
                     local_only=True,
                 )
                 summarized.append(f"{sym} {form_group}")
+                did_work = True
             except Exception as exc:
                 errors.append(f"{sym} {form_group} summary: {exc}")
 
@@ -1486,6 +1519,7 @@ def run_local_filings_sweep(
                     local_only=True,
                 )
                 diffed.append(f"{sym} {form_group}")
+                did_work = True
                 if (
                     item.get("is_owned")
                     and str(diff_res.get("risk_drift") or "").strip().lower() == "escalating"
@@ -1499,8 +1533,172 @@ def run_local_filings_sweep(
             except Exception as exc:
                 errors.append(f"{sym} {form_group} diff: {exc}")
 
-        if pause_sec > 0 and idx + 1 < len(batch):
+        if sym:
+            processed_syms.add(sym)
+        processed_count += 1
+
+        if pause_sec > 0 and (idx + 1 < len(batch) or processed_count < max_filings):
             time.sleep(pause_sec)
+
+    # Phase 2: Universe backfill (Portfolio -> Pre-Buy -> Buy/Strong Buy -> Rest)
+    # Latest 10-Q/10-K summary for all equities; YoY risk diff for Tier 0, 1, and 2 only.
+    cutoff_iso = (datetime.now(timezone.utc) - timedelta(days=120)).isoformat()
+    owned_syms: set[str] = set()
+    prebuy_syms: set[str] = set()
+    try:
+        owned_syms = {
+            str(r[0]).upper()
+            for r in conn.execute("SELECT DISTINCT symbol FROM portfolio_holdings WHERE shares > 0").fetchall()
+            if r[0]
+        }
+    except Exception:
+        pass
+    try:
+        prebuy_syms = {
+            str(r[0]).upper()
+            for r in conn.execute("SELECT DISTINCT symbol FROM prebuy_items").fetchall()
+            if r[0]
+        }
+    except Exception:
+        pass
+
+    equity_rows: List[Tuple[str, str, str, float]] = []
+    try:
+        for r in conn.execute(
+            """
+            SELECT UPPER(symbol), COALESCE(name, symbol), COALESCE(signal_tier, ''), COALESCE(composite_score, 0)
+            FROM stocks
+            WHERE is_benchmark = 0 AND COALESCE(universe_pack, '') != 'etfs'
+            """
+        ).fetchall():
+            if r[0]:
+                equity_rows.append((str(r[0]), str(r[1]), str(r[2]), float(r[3] or 0.0)))
+    except Exception:
+        equity_rows = []
+
+    brief_map, diff_map = _load_universe_filing_cache_state(conn)
+
+    backfill_candidates: List[Tuple[int, float, str, str, bool, bool]] = []
+    for sym, name, tier_label, score in equity_rows:
+        if sym in owned_syms:
+            tier = 0
+        elif sym in prebuy_syms:
+            tier = 1
+        elif tier_label in ("Strong Buy", "Buy"):
+            tier = 2
+        else:
+            tier = 3
+
+        b_upd = brief_map.get(sym, "")
+        d_upd = diff_map.get(sym, "")
+        needs_summary = (not b_upd) or (b_upd < cutoff_iso)
+        needs_diff = (tier <= 2) and ((not d_upd) or (d_upd < cutoff_iso))
+        if needs_summary or needs_diff:
+            backfill_candidates.append((tier, -score, sym, name, needs_summary, needs_diff))
+
+    backfill_candidates.sort()
+
+    if processed_count < max_filings and not yielded_interactive and backfill_candidates:
+        try:
+            ticker_to_cik = _get_cik_map()
+        except Exception:
+            ticker_to_cik = {}
+
+        for tier, _, sym, name, needs_summary, needs_diff in backfill_candidates:
+            if processed_count >= max_filings:
+                break
+            if sym in processed_syms:
+                continue
+            if is_interactive_local_llm_busy():
+                yielded_interactive = True
+                break
+
+            cik = (
+                ticker_to_cik.get(sym)
+                or ticker_to_cik.get(sym.replace(".", "-"))
+                or ticker_to_cik.get(sym.replace("-", "."))
+            )
+            if not cik:
+                continue
+
+            try:
+                sub = _get_submissions_json(cik, force_refresh=False)
+            except Exception:
+                continue
+            if not sub:
+                continue
+
+            entries = _extract_book_filings_from_submissions(sym, cik, name, sub)
+            if not entries:
+                continue
+            entries.sort(key=lambda e: e.get("filing_date") or "", reverse=True)
+            latest = entries[0]
+            acc = str(latest.get("accession_number") or "")
+            form_u = str(latest.get("form") or "10-Q").upper()
+            form_group = "10-K" if form_u.startswith("10-K") else "10-Q"
+            primary_doc = str(latest.get("primary_document") or "")
+            filing_url = str(latest.get("filing_url") or "")
+            filing_date = latest.get("filing_date")
+
+            did_any = False
+            if needs_summary and acc and filing_url:
+                try:
+                    summarize_sec_filing(
+                        conn,
+                        symbol=sym,
+                        accession_number=acc,
+                        form=form_group,
+                        primary_document=primary_doc,
+                        filing_url=filing_url,
+                        filing_date=filing_date,
+                        force_refresh=False,
+                        local_only=True,
+                    )
+                    summarized.append(f"{sym} {form_group}")
+                    did_any = True
+                except Exception as exc:
+                    errors.append(f"{sym} {form_group} summary: {exc}")
+
+            if needs_diff and tier <= 2 and (sym, form_group) not in diffed_pairs:
+                if is_interactive_local_llm_busy():
+                    yielded_interactive = True
+                    break
+                diffed_pairs.add((sym, form_group))
+                try:
+                    diff_res = diff_sec_filings(
+                        conn,
+                        symbol=sym,
+                        form=form_group,
+                        force_refresh=False,
+                        local_only=True,
+                    )
+                    diffed.append(f"{sym} {form_group}")
+                    did_any = True
+                    if (
+                        sym in owned_syms
+                        and str(diff_res.get("risk_drift") or "").strip().lower() == "escalating"
+                    ):
+                        if _emit_escalating_filing_drift_nudge(
+                            conn, sym=sym, form_group=form_group, acc=acc, diff_res=diff_res
+                        ):
+                            nudges_created += 1
+                except ValueError as exc:
+                    skipped_diff.append(f"{sym} {form_group}: {exc}")
+                except Exception as exc:
+                    errors.append(f"{sym} {form_group} diff: {exc}")
+
+            if did_any:
+                processed_count += 1
+                if pause_sec > 0 and processed_count < max_filings:
+                    time.sleep(pause_sec)
+
+    # Recompute universe coverage counts
+    brief_map_after, _ = _load_universe_filing_cache_state(conn)
+    universe_total = len(equity_rows)
+    universe_covered = sum(
+        1 for sym, _, _, _ in equity_rows if brief_map_after.get(sym, "") >= cutoff_iso
+    )
+    remaining_universe = max(0, universe_total - universe_covered)
 
     refreshed = get_quarterly_filings_feed(conn, force_refresh=False)
     remaining = sum(1 for r in (refreshed.get("filings") or []) if not r.get("has_summary"))
@@ -1511,6 +1709,9 @@ def run_local_filings_sweep(
         "skipped_diff": skipped_diff,
         "nudges_created": nudges_created,
         "remaining_unsummarized": remaining,
+        "universe_covered": universe_covered,
+        "universe_total": universe_total,
+        "remaining_universe": remaining_universe,
         "yielded_interactive": yielded_interactive,
         "errors": errors,
     }

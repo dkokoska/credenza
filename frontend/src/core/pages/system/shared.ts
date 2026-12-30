@@ -42,6 +42,7 @@ export const STANDARD_INTERVAL_OPTIONS = [
   { value: 1800, label: "30 min" },
   { value: 3600, label: "60 min" },
   { value: 7200, label: "2 hr" },
+  { value: 21600, label: "6 hr" },
 ];
 
 export function formatDurationMs(ms?: number | null): string {

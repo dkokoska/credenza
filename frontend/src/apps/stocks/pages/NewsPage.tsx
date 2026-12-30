@@ -8,6 +8,7 @@ import {
   ExternalLink,
   FileText,
   Flame,
+  Landmark,
   Layers,
   Newspaper,
   RefreshCw,
@@ -21,6 +22,7 @@ import {
 import { FolderTabShell } from "../../../core/components/FolderTabBar";
 import { DeepReadModal } from "../../../core/components/DeepReadModal";
 import { api } from "../api";
+import { CongressTapePanel } from "../components/CongressTapePanel";
 import { InsiderForm4FeedPanel } from "../components/InsiderForm4FeedPanel";
 import { PreBuyPillButton } from "../components/PreBuyPillButton";
 import { SecFilingsFeedPanel } from "../components/SecFilingsFeedPanel";
@@ -43,7 +45,7 @@ interface Props {
   ownedSymbols?: Set<string>;
   prebuyMap?: Record<string, PreBuyItem>;
   refreshVersion?: number;
-  initialView?: "news" | "filings" | "form4" | "videos";
+  initialView?: "news" | "filings" | "form4" | "congress" | "videos";
   openNonce?: number;
   onStagePreBuy?: (symbol: string, stage: PreBuyStage) => Promise<void> | void;
   onRemovePreBuy?: (symbol: string) => Promise<void> | void;
@@ -132,7 +134,7 @@ export const NewsPage: React.FC<Props> = ({
   onRemovePreBuy,
   onSelectStock,
 }) => {
-  const [scoopTab, setScoopTab] = useState<"news" | "filings" | "form4" | "videos">(initialView ?? "news");
+  const [scoopTab, setScoopTab] = useState<"news" | "filings" | "form4" | "congress" | "videos">(initialView ?? "news");
 
   useEffect(() => {
     if (openNonce > 0 && initialView) {
@@ -397,7 +399,7 @@ export const NewsPage: React.FC<Props> = ({
       <FolderTabShell
         ariaLabel="Media Coverage sections"
         activeTab={scoopTab}
-        onTabChange={(id) => setScoopTab(id as "news" | "filings" | "form4" | "videos")}
+        onTabChange={(id) => setScoopTab(id as "news" | "filings" | "form4" | "congress" | "videos")}
         tabs={[
           {
             id: "news",
@@ -418,6 +420,11 @@ export const NewsPage: React.FC<Props> = ({
             id: "form4",
             label: "Form 4 Insider Filings",
             icon: <UserCheck className="w-3.5 h-3.5" />,
+          },
+          {
+            id: "congress",
+            label: "Congress Tape",
+            icon: <Landmark className="w-3.5 h-3.5 text-amber-400" />,
           },
           {
             id: "videos",
@@ -474,6 +481,11 @@ export const NewsPage: React.FC<Props> = ({
           onStagePreBuy={onStagePreBuy}
           onRemovePreBuy={onRemovePreBuy}
           onSelectStock={onSelectStock}
+        />
+      ) : scoopTab === "congress" ? (
+        <CongressTapePanel
+          onSelectStock={onSelectStock}
+          onStagePreBuy={onStagePreBuy}
         />
       ) : loading && !data ? (
         <div className="py-16 text-center text-sm text-slate-400">

@@ -52,6 +52,7 @@ function matchAlphaHash(rawHash: string): { isSystem: boolean; tab: string } {
   }
   if (clean === "#/portfolio") return { isSystem: false, tab: "portfolio" };
   if (clean === "#/endgame") return { isSystem: false, tab: "endgame" };
+  if (clean === "#/metis-portfolio") return { isSystem: false, tab: "metis_portfolio" };
   if (clean === "#/prebuy" || clean === "#/antechamber") return { isSystem: false, tab: "prebuy" };
   if (clean === "#/markets" || clean === "#/sentiment") return { isSystem: false, tab: "markets" };
   if (clean === "#/heatmap") return { isSystem: false, tab: "heatmap" };

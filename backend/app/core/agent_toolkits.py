@@ -221,6 +221,19 @@ STOCKS_TOOLS: List[Dict[str, Any]] = [
         },
     },
     {
+        "name": "inspect_metis_portfolio",
+        "description": (
+            "Inspect Metis's autonomous $100k Long/Short paper portfolio (Season stats, open Rising Star Longs & "
+            "Floundering Shorts, stops/targets, benchmarks vs SPY and user book, nightly PM journal, and closed ledger)."
+        ),
+        "parameters": {
+            "type": "OBJECT",
+            "properties": {
+                "season_id": {"type": "INTEGER", "description": "Optional archived season ID (omit for active season)."},
+            },
+        },
+    },
+    {
         "name": "save_stock_research_note",
         "description": "Save a concise research memo/thesis note onto a stock record in stocks.db.",
         "parameters": {
@@ -369,6 +382,22 @@ def _exec_stocks_tool_impl(
                 extras["insiders"] = get_insider_for_stock(conn, sym)[:8]
             except Exception as exc:
                 extras["insiders_error"] = str(exc)
+        try:
+            from ..apps.stocks.alexandria_intel import get_cached_quiver_summary
+
+            q_sum = get_cached_quiver_summary(sym)
+            if q_sum:
+                extras["quiver_alt_data"] = q_sum
+        except Exception:
+            pass
+        try:
+            from ..apps.stocks.federal_contracts import get_cached_federal_contracts_summary
+
+            fc_sum = get_cached_federal_contracts_summary(conn, sym)
+            if fc_sum:
+                extras["federal_contracts"] = fc_sum
+        except Exception:
+            pass
 
         add_action_card(
             cards,
@@ -501,6 +530,31 @@ def _exec_stocks_tool_impl(
             },
         )
         return {"prebuy_item": matched or summary}, f"Staged {sym} in Pre-Buy Pad"
+
+    if fn == "inspect_metis_portfolio":
+        from ..apps.stocks.metis_portfolio import get_metis_portfolio_workspace
+
+        raw_sid = args.get("season_id")
+        ws = get_metis_portfolio_workspace(conn, season_id=int(raw_sid) if raw_sid else None)
+        st = ws.get("stats") or {}
+        add_action_card(
+            cards,
+            {
+                "id": "metis-portfolio-card",
+                "title": f"Metis Portfolio: ${float(st.get('equity') or 0):,.0f}",
+                "subtitle": f"{float(st.get('total_pnl_pct') or 0) * 100:+.2f}% · {st.get('open_longs', 0)}L / {st.get('open_shorts', 0)}S",
+                "badge": "Metis Book",
+                "action_hash": "#/metis-portfolio",
+            },
+        )
+        return {
+            "season": ws["season"],
+            "stats": st,
+            "open_positions": ws["open_positions"],
+            "recent_sessions": (ws["sessions"] or [])[:5],
+            "recent_closed": (ws["closed_positions"] or [])[:10],
+            "schedule": ws["schedule"],
+        }, f"Metis Portfolio: ${float(st.get('equity') or 0):,.0f} ({float(st.get('total_pnl_pct') or 0) * 100:+.2f}%)"
 
     if fn == "save_stock_research_note":
         sym = str(args.get("symbol") or "").strip().upper()

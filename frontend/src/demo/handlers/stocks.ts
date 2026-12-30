@@ -3921,5 +3921,669 @@ export function handleStocksDemoRequest(req: DemoParsedRequest): unknown | undef
     };
   }
 
+  if (path === "/api/stocks/fundamentals/chart" && method === "GET") {
+    const rawSyms = (query.get("symbols") || "NVDA").split(",").map((s: string) => s.trim().toUpperCase()).filter(Boolean).slice(0, 5);
+    const catalog = [
+      { key: "revenue", label: "Revenue", category: "Income", unit: "usd", kind: "flow", default_chart: "bar" },
+      { key: "gross_profit", label: "Gross Profit", category: "Income", unit: "usd", kind: "flow", default_chart: "bar" },
+      { key: "operating_income", label: "Operating Income", category: "Income", unit: "usd", kind: "flow", default_chart: "bar" },
+      { key: "net_income", label: "Net Income", category: "Income", unit: "usd", kind: "flow", default_chart: "bar" },
+      { key: "free_cashflow", label: "Free Cash Flow", category: "Cash Flow", unit: "usd", kind: "flow", default_chart: "bar" },
+      { key: "gross_margin", label: "Gross Margin", category: "Margins & Returns", unit: "pct", kind: "ratio", default_chart: "line" },
+      { key: "operating_margin", label: "Operating Margin", category: "Margins & Returns", unit: "pct", kind: "ratio", default_chart: "line" },
+      { key: "revenue_growth", label: "Revenue Growth", category: "Growth", unit: "pct", kind: "growth", default_chart: "line" },
+    ];
+    const mkPts = (sym: string, base: number, growth: number, count: number, mode: "annual" | "quarterly") => {
+      const pts = [];
+      let val = base;
+      for (let i = 0; i < count; i++) {
+        const y = mode === "annual" ? 2019 + i : 2023 + Math.floor(i / 4);
+        const q = (i % 4) + 1;
+        const yy = String(y).slice(2);
+        const jitter = sym === "AAPL" ? 0.94 : sym === "MSFT" ? 1.03 : 1 + (i % 3 === 1 ? 0.14 : 0.05);
+        val = val * (1 + growth) * (jitter / 1.05);
+        pts.push({
+          period: mode === "annual" ? String(y) : `${y}-Q${q}`,
+          label: mode === "annual" ? `FY '${yy}` : `Q${q} '${yy}`,
+          end_date: mode === "annual" ? `${y}-12-31` : `${y}-${String(q * 3).padStart(2, "0")}-28`,
+          value: Math.round(val),
+        });
+      }
+      return pts;
+    };
+    const mkGrowth = (pts: { period: string; label: string; end_date: string; value: number }[], step: number) =>
+      pts.slice(step).map((p, idx) => ({
+        period: p.period,
+        label: p.label,
+        end_date: p.end_date,
+        value: Number((((p.value - pts[idx].value) / Math.max(1, pts[idx].value)) * 100).toFixed(2)),
+      }));
+    const datasets: Record<string, unknown> = {};
+    for (const sym of rawSyms) {
+      const scale = sym === "AAPL" ? 90e9 : sym === "MSFT" ? 60e9 : 7e9;
+      const gq = sym === "NVDA" ? 0.16 : 0.03;
+      const ga = sym === "NVDA" ? 0.48 : 0.11;
+      const revQ = mkPts(sym, scale, gq, 16, "quarterly");
+      const revA = mkPts(sym, scale * 3.8, ga, 8, "annual");
+      datasets[sym] = {
+        symbol: sym,
+        name: sym,
+        source: "sec_xbrl",
+        updated_at: nowIso(),
+        annual: {
+          revenue: revA,
+          gross_profit: revA.map((p) => ({ ...p, value: Math.round(p.value * 0.68) })),
+          operating_income: revA.map((p) => ({ ...p, value: Math.round(p.value * 0.42) })),
+          net_income: revA.map((p) => ({ ...p, value: Math.round(p.value * 0.36) })),
+          free_cashflow: revA.map((p) => ({ ...p, value: Math.round(p.value * 0.31) })),
+          gross_margin: revA.map((p, i) => ({ ...p, value: Number((62 + i * 1.4).toFixed(2)) })),
+          operating_margin: revA.map((p, i) => ({ ...p, value: Number((31 + i * 2.1).toFixed(2)) })),
+          revenue_growth: mkGrowth(revA, 1),
+        },
+        quarterly: {
+          revenue: revQ,
+          gross_profit: revQ.map((p) => ({ ...p, value: Math.round(p.value * 0.7) })),
+          operating_income: revQ.map((p) => ({ ...p, value: Math.round(p.value * 0.46) })),
+          net_income: revQ.map((p) => ({ ...p, value: Math.round(p.value * 0.39) })),
+          free_cashflow: revQ.map((p) => ({ ...p, value: Math.round(p.value * 0.33) })),
+          gross_margin: revQ.map((p, i) => ({ ...p, value: Number((64 + i * 0.6).toFixed(2)) })),
+          operating_margin: revQ.map((p, i) => ({ ...p, value: Number((34 + i * 1.1).toFixed(2)) })),
+          revenue_growth: mkGrowth(revQ, 4),
+        },
+        ttm: {
+          revenue: revQ.slice(3).map((p, i) => ({ ...p, value: revQ.slice(i, i + 4).reduce((s, x) => s + x.value, 0) })),
+          revenue_growth: mkGrowth(revQ, 4),
+        },
+      };
+    }
+    return { symbols: rawSyms, catalog, datasets, updated_at: nowIso() };
+  }
+
+  if (path === "/api/stocks/fundamentals/saved" && method === "GET") {
+    return { items: [] };
+  }
+
+  if (path === "/api/stocks/fundamentals/saved" && method === "POST") {
+    const b = (body ?? {}) as { name?: string; config?: Record<string, unknown> };
+    return { id: "demo-chart-1", name: b.name || "Saved Chart", config: b.config || {}, created_at: nowIso() };
+  }
+
+  const delSavedMatch = path.match(/^\/api\/stocks\/fundamentals\/saved\/([^/]+)$/);
+  if (delSavedMatch && method === "DELETE") {
+    return { ok: true, id: decodeURIComponent(delSavedMatch[1]) };
+  }
+
+  if (path === "/api/markets/ipos" && method === "GET") {
+    const lockups = [
+      { symbol: "ANT", company_name: "Anthropic, PBC", bucket: "next_week", lockup_date: "Jan 5, 2027", lockup_date_iso: "2027-01-05", days_left: 6, shares_unlocking: "303.00M", shares_num: 303e6, unlock_value: "45.90B", unlock_value_usd: 45.9e9, lockup_trigger: "Free from Jan 5, 2027", filing_url: "https://www.sec.gov/Archives/edgar/", is_held: false, is_staged: false },
+      { symbol: "CSQR", company_name: "Csquare, Inc.", bucket: "after_next_week", lockup_date: "Jan 12, 2027", lockup_date_iso: "2027-01-12", days_left: 13, shares_unlocking: "106.89M", shares_num: 106.89e6, unlock_value: "1.79B", unlock_value_usd: 1.79e9, lockup_trigger: "180 days after prospectus", filing_url: "https://www.sec.gov/Archives/edgar/", is_held: false, is_staged: false },
+      { symbol: "JMKE", company_name: "Jersey Mike's Subs Inc.", bucket: "after_next_week", lockup_date: "Jan 26, 2027", lockup_date_iso: "2027-01-26", days_left: 27, shares_unlocking: "274.16M", shares_num: 274.16e6, unlock_value: "5.02B", unlock_value_usd: 5.02e9, lockup_trigger: "180 days after prospectus", filing_url: "https://www.sec.gov/Archives/edgar/", is_held: false, is_staged: false },
+    ];
+    const recent_ipos = [
+      { ipo_date: "Nov 18, 2026", ipo_date_iso: "2026-11-18", symbol: "CSQR", company_name: "Csquare, Inc.", ipo_price: 22.0, current_price: 16.75, return_pct: -23.86, is_held: false, is_staged: false },
+      { ipo_date: "Oct 09, 2026", ipo_date_iso: "2026-10-09", symbol: "JMKE", company_name: "Jersey Mike's Subs Inc.", ipo_price: 18.0, current_price: 24.15, return_pct: 34.17, is_held: false, is_staged: false },
+    ];
+    return {
+      year: 2026,
+      lockups,
+      recent_ipos,
+      upcoming_ipos: [],
+      filings: [
+        { filing_date: "Dec 19, 2026", symbol: "TBD", company_name: "Demo Cloud Systems, Inc.", price_range: "$14.00 - $16.00", shares_offered: "12.50M", form: "S-1", filing_url: "https://www.sec.gov/Archives/edgar/", source: "stockanalysis" },
+      ],
+      sources: { lockups: "demo", recent_ipos: "demo", upcoming_ipos: "demo", filings: "demo" },
+      summary: {
+        upcoming_lockups_count: 3,
+        lockups_7d_count: 1,
+        lockups_7d_value_usd: 45.9e9,
+        recent_ipos_count: 2,
+        recent_pullbacks_count: 1,
+        recent_winners_count: 1,
+        upcoming_ipos_count: 0,
+        filings_count: 1,
+        held_or_staged_lockups: 0,
+      },
+      updated_at: nowIso(),
+    };
+  }
+
+  if (path === "/api/markets/ipos/lockups-by-symbol" && method === "GET") {
+    return {
+      lockups: {
+        ANT: { symbol: "ANT", company_name: "Anthropic, PBC", lockup_date: "Jan 5, 2027", days_left: 6, shares_unlocking: "303.00M", unlock_value: "45.90B", lockup_trigger: "Free from Jan 5, 2027", filing_url: "https://www.sec.gov/Archives/edgar/", bucket: "next_week" },
+      },
+      updated_at: nowIso(),
+    };
+  }
+
+  if (path === "/api/markets/congress-tape" && method === "GET") {
+    return {
+      ok: true,
+      trades: [
+        { trade_id: "demo-1", ticker: "NVDA", asset_name: "NVIDIA CORP", politician: "Rep. Jane Doe", bioguide_id: "D000001", party: "D", chamber: "House", transaction: "Purchase", amount_range: "$50,001 - $100,000", traded_date: "2026-12-18", filed_date: "2026-12-28", excess_return_pct: 4.2, trade_url: "https://www.quiverquant.com/congresstrading/", politician_url: "https://www.quiverquant.com/congresstrading/", is_held: false, is_staged: true, in_universe: true },
+        { trade_id: "demo-2", ticker: "NVDA", asset_name: "NVIDIA CORP", politician: "Sen. John Smith", bioguide_id: "S000002", party: "R", chamber: "Senate", transaction: "Purchase", amount_range: "$15,001 - $50,000", traded_date: "2026-12-19", filed_date: "2026-12-27", excess_return_pct: 3.1, trade_url: "https://www.quiverquant.com/congresstrading/", politician_url: "https://www.quiverquant.com/congresstrading/", is_held: false, is_staged: true, in_universe: true },
+      ],
+      cluster_buys: [
+        { symbol: "NVDA", politicians: ["Rep. Jane Doe", "Sen. John Smith"], count: 2, parties: ["D", "R"], bipartisan: true, latest_date: "2026-12-28", is_held: false, is_staged: true, in_universe: true },
+      ],
+      summary: { total: 2, buys: 2, sells: 0, held_hits: 0, staged_hits: 2, cluster_count: 1 },
+      cached: true,
+      stale: false,
+      credits_cost: 0,
+      fetched_at: nowIso(),
+      budget: { configured: false, usage_date_et: todayIsoDate(), daily_used: 0, daily_cap: 150, daily_remaining: 150, call_count: 0 },
+    };
+  }
+
+  if (path === "/api/markets/congress-politician" && method === "GET") {
+    return {
+      ok: true,
+      politician: query.get("name") || "Demo Representative",
+      bioguide_id: query.get("bioguide_id") || "D000001",
+      party: "D",
+      chamber: "House",
+      net_worth: "$12.4M",
+      yearly_volume: [],
+      sectors: [],
+      trades: [
+        { ticker: "NVDA", transaction: "Purchase", amount_range: "$50,001 - $100,000", traded_date: "2026-12-18", filed_date: "2026-12-28", excess_return_pct: 4.2 },
+      ],
+      cached: true,
+      credits_cost: 0,
+      budget: { configured: false, usage_date_et: todayIsoDate(), daily_used: 0, daily_cap: 150, daily_remaining: 150, call_count: 0 },
+    };
+  }
+
+  if (path === "/api/markets/institution-leaderboard" && method === "GET") {
+    return {
+      ok: true,
+      funds: [{ rank: 1, fund: "Demo Alpha Capital", estimated_return_pct: 28.4, holdings_count: 42, aum_usd: 4.2e9, report_period: "2026-09-30" }],
+      cached: true,
+      stale: false,
+      credits_cost: 0,
+      fetched_at: nowIso(),
+      budget: { configured: false, usage_date_et: todayIsoDate(), daily_used: 0, daily_cap: 150, daily_remaining: 150, call_count: 0 },
+    };
+  }
+
+  if (path === "/api/stocks/alt-data/badges" && method === "GET") {
+    return {
+      badges: {
+        NVDA: { congress_buys: 2, congress_sells: 0, options_sentiment: "Bullish", call_put_ratio: 1.85, top_fund_count: 2, median_target: 185, tooltip: "Congress: 2B / 0S · 13F Options: Bullish (1.85 C/P) · 2 Top-100 Fund(s) · Quiver PT $185" },
+      },
+      updated_at: nowIso(),
+    };
+  }
+
+  if (path === "/api/stocks/alt-data/book-preview" && method === "GET") {
+    return {
+      symbols_count: 8,
+      calls_needed: 12,
+      estimated_credits: 60,
+      by_section: { targets: 5, institutions: 2, congress: 5 },
+      stale_symbols: ["NVDA", "MSFT", "GOOG"],
+      leaderboard_stale: true,
+      budget: { configured: false, usage_date_et: todayIsoDate(), daily_used: 0, daily_cap: 150, daily_remaining: 150, call_count: 0 },
+    };
+  }
+
+  if (path === "/api/stocks/alt-data/book-refresh" && method === "POST") {
+    return {
+      refreshed_calls: 0,
+      credits_spent: 0,
+      symbols_updated: [],
+      cap_reached: false,
+      budget: { configured: false, usage_date_et: todayIsoDate(), daily_used: 0, daily_cap: 150, daily_remaining: 150, call_count: 0 },
+    };
+  }
+
+  const fedMatch = path.match(/^\/api\/stocks\/([^/]+)\/federal-contracts$/);
+  if (fedMatch && method === "GET") {
+    const sym = decodeURIComponent(fedMatch[1]).toUpperCase();
+    return {
+      symbol: sym,
+      recipient_terms: [sym],
+      ttm_obligations_usd: 1_434_174_440,
+      prior_ttm_obligations_usd: 940_000_000,
+      yoy_growth_pct: 52.6,
+      contracts_to_revenue_pct: 31.2,
+      top_agency: "Department of Defense",
+      signal_label: "Surging",
+      quarterly_series: [
+        { period: "FY25 Q1", fiscal_year: 2025, quarter: 1, amount_usd: 185e6 },
+        { period: "FY25 Q2", fiscal_year: 2025, quarter: 2, amount_usd: 220e6 },
+        { period: "FY25 Q3", fiscal_year: 2025, quarter: 3, amount_usd: 245e6 },
+        { period: "FY25 Q4", fiscal_year: 2025, quarter: 4, amount_usd: 290e6 },
+        { period: "FY26 Q1", fiscal_year: 2026, quarter: 1, amount_usd: 310e6 },
+        { period: "FY26 Q2", fiscal_year: 2026, quarter: 2, amount_usd: 342e6 },
+        { period: "FY26 Q3", fiscal_year: 2026, quarter: 3, amount_usd: 380e6 },
+        { period: "FY26 Q4", fiscal_year: 2026, quarter: 4, amount_usd: 402e6 },
+      ],
+      agency_breakdown: [
+        { agency: "Department of Defense", amount_usd: 1_263_409_118, count: 2 },
+        { agency: "Department of Homeland Security", amount_usd: 170_765_322, count: 1 },
+      ],
+      awards: [
+        { award_id: "W9128Z26FA001", recipient_name: `${sym} USG INC`, amount_usd: 1_118_376_027, agency: "Department of Defense", start_date: "2025-10-15", description: "CDAO Maven Smart System Expansion", award_url: "https://www.usaspending.gov/" },
+        { award_id: "70CTD022FR0000170", recipient_name: `${sym} TECHNOLOGIES INC.`, amount_usd: 170_765_322, agency: "Department of Homeland Security", start_date: "2022-09-26", description: "Investigative Case Management Platform", award_url: "https://www.usaspending.gov/" },
+      ],
+      updated_at: nowIso(),
+      cached: true,
+      stale: false,
+    };
+  }
+
+  if (path === "/api/markets/congress-contract-convergences" && method === "GET") {
+    return {
+      convergences: [
+        { symbol: "PLTR", politicians: ["Rep. Demo A", "Sen. Demo B"], congress_buys: 2, bipartisan: true, latest_trade_date: "2026-12-28", ttm_obligations_usd: 1_434_174_440, yoy_growth_pct: 52.6, contracts_to_revenue_pct: 31.2, top_agency: "Department of Defense", signal_label: "Surging" },
+      ],
+      updated_at: nowIso(),
+    };
+  }
+
+  const ytConsMatch = path.match(/^\/api\/youtube\/consensus\/([^/]+)$/);
+  if (ytConsMatch && method === "GET") {
+    return null;
+  }
+  if (ytConsMatch && method === "POST") {
+    const sym = decodeURIComponent(ytConsMatch[1]).toUpperCase();
+    return {
+      symbol: sym,
+      days: 30,
+      headline: `Creator sentiment on ${sym} turned more constructive over the past 10 days on cloud/margin acceleration.`,
+      sentiment_trend: "Improving",
+      trend_summary: `Recent analyst videos emphasize operating leverage and recurring backlog, shifting from earlier valuation caution.`,
+      bull_themes: ["Cloud margin expansion", "Resilient enterprise backlog"],
+      bear_themes: ["Elevated CapEx run-rate", "Multiple sensitivity to rates"],
+      emerging_catalysts: ["Custom silicon efficiency gains"],
+      stats: {
+        total_videos: 14,
+        bullish: 9,
+        bearish: 2,
+        neutral: 3,
+        bullish_pct: 64.3,
+        bearish_pct: 14.3,
+        neutral_pct: 21.4,
+        channels: 6,
+        recent_bullish_pct: 75.0,
+        earlier_bullish_pct: 50.0,
+        quantitative_trend: "Improving",
+      },
+      model_used: "demo-synthesis",
+      generated_at: nowIso(),
+      cached: false,
+    };
+  }
+
+  // Metis Portfolio (6:00 PM ET Long/Short paper game) demo handlers
+  if (path.startsWith("/api/stocks/metis-portfolio")) {
+    const buildDemoMp = () => {
+      const today = new Date().toISOString().slice(0, 10);
+      const season = {
+        id: 1,
+        name: "Season 1",
+        status: "active",
+        starting_capital: 100000,
+        cash: 52500,
+        realized_pnl: 2480,
+        spy_start_price: 582.4,
+        user_start_equity: 485000,
+        started_at: nowIso(),
+        ended_at: null,
+        config: {
+          telegram_enabled: false,
+          max_longs: 5,
+          max_shorts: 5,
+          max_gross_pct: 0.2,
+          run_hour_et: 18,
+        },
+      };
+      const open_positions = [
+        {
+          id: 101,
+          season_id: 1,
+          symbol: "NVDA",
+          company_name: "NVIDIA Corporation",
+          sector: "Technology",
+          side: "long" as const,
+          status: "open" as const,
+          shares: 72.4638,
+          avg_entry_price: 138.0,
+          entry_notional: 10000,
+          current_price: 147.2,
+          current_value: 10666.67,
+          day_change_pct: 0.018,
+          unrealized_pnl: 666.67,
+          unrealized_pnl_pct: 0.06667,
+          tranches_count: 1,
+          tranches: [{ date: "2026-12-23", price: 138.0, shares: 72.4638, notional: 10000, reason: "Starter (high)" }],
+          stop_loss: 139.38,
+          take_profit: 162.0,
+          initial_stop_loss: 129.0,
+          trailing_stop_active: true,
+          sl_progress_pct: 34.6,
+          conviction: "high",
+          entry_score: 88.4,
+          thesis: "Breakout above 20-day pivot on expanding volume with accelerating data-center momentum.",
+          catalysts: ["MACD+", "RSI 61", "PT +22%"],
+          opened_date: "2026-12-23",
+          opened_at: nowIso(),
+          closed_date: null,
+          closed_at: null,
+          exit_price: null,
+          exit_reason: null,
+          realized_pnl: null,
+          realized_pnl_pct: null,
+          days_held: 4,
+          last_reviewed_date: today,
+        },
+        {
+          id: 102,
+          season_id: 1,
+          symbol: "MSFT",
+          company_name: "Microsoft Corporation",
+          sector: "Technology",
+          side: "long" as const,
+          status: "open" as const,
+          shares: 17.4419,
+          avg_entry_price: 430.0,
+          entry_notional: 7500,
+          current_price: 438.9,
+          current_value: 7655.23,
+          day_change_pct: 0.009,
+          unrealized_pnl: 155.23,
+          unrealized_pnl_pct: 0.0207,
+          tranches_count: 1,
+          tranches: [{ date: "2026-12-29", price: 430.0, shares: 17.4419, notional: 7500, reason: "Starter (medium)" }],
+          stop_loss: 412.0,
+          take_profit: 468.0,
+          initial_stop_loss: 412.0,
+          trailing_stop_active: false,
+          sl_progress_pct: 48.0,
+          conviction: "medium",
+          entry_score: 79.1,
+          thesis: "Constructive pullback reclaim above SMA50 with resilient enterprise cloud checks.",
+          catalysts: ["> SMA50", "Congress buy"],
+          opened_date: "2026-12-29",
+          opened_at: nowIso(),
+          closed_date: null,
+          closed_at: null,
+          exit_price: null,
+          exit_reason: null,
+          realized_pnl: null,
+          realized_pnl_pct: null,
+          days_held: 1,
+          last_reviewed_date: today,
+        },
+        {
+          id: 103,
+          season_id: 1,
+          symbol: "INTC",
+          company_name: "Intel Corporation",
+          sector: "Technology",
+          side: "short" as const,
+          status: "open" as const,
+          shares: 416.6667,
+          avg_entry_price: 24.0,
+          entry_notional: 10000,
+          current_price: 22.15,
+          current_value: 10770.83,
+          day_change_pct: -0.024,
+          unrealized_pnl: 770.83,
+          unrealized_pnl_pct: 0.07708,
+          tranches_count: 1,
+          tranches: [{ date: "2026-12-22", price: 24.0, shares: 416.6667, notional: 10000, reason: "Starter (high)" }],
+          stop_loss: 23.76,
+          take_profit: 19.5,
+          initial_stop_loss: 26.2,
+          trailing_stop_active: true,
+          sl_progress_pct: 37.8,
+          conviction: "high",
+          entry_score: 82.0,
+          thesis: "Relative strength breakdown below SMA50 with foundry margin headwinds and rising short flow.",
+          catalysts: ["< SMA50", "MACD-", "10-Q risk rising"],
+          opened_date: "2026-12-22",
+          opened_at: nowIso(),
+          closed_date: null,
+          closed_at: null,
+          exit_price: null,
+          exit_reason: null,
+          realized_pnl: null,
+          realized_pnl_pct: null,
+          days_held: 5,
+          last_reviewed_date: today,
+        },
+        {
+          id: 104,
+          season_id: 1,
+          symbol: "WBA",
+          company_name: "Walgreens Boots Alliance",
+          sector: "Healthcare",
+          side: "short" as const,
+          status: "open" as const,
+          shares: 750.0,
+          avg_entry_price: 10.0,
+          entry_notional: 7500,
+          current_price: 10.22,
+          current_value: 7335.0,
+          day_change_pct: 0.011,
+          unrealized_pnl: -165.0,
+          unrealized_pnl_pct: -0.022,
+          tranches_count: 1,
+          tranches: [{ date: "2026-12-29", price: 10.0, shares: 750.0, notional: 7500, reason: "Starter (medium)" }],
+          stop_loss: 11.1,
+          take_profit: 8.2,
+          initial_stop_loss: 11.1,
+          trailing_stop_active: false,
+          sl_progress_pct: 30.3,
+          conviction: "medium",
+          entry_score: 74.5,
+          thesis: "Weak free cash flow coverage and downward trend channel despite minor bounce.",
+          catalysts: ["< SMA50", "PT -18%"],
+          opened_date: "2026-12-29",
+          opened_at: nowIso(),
+          closed_date: null,
+          closed_at: null,
+          exit_price: null,
+          exit_reason: null,
+          realized_pnl: null,
+          realized_pnl_pct: null,
+          days_held: 1,
+          last_reviewed_date: today,
+        },
+      ];
+      const closed_positions = [
+        {
+          id: 91,
+          season_id: 1,
+          symbol: "AVGO",
+          company_name: "Broadcom Inc.",
+          sector: "Technology",
+          side: "long" as const,
+          status: "closed" as const,
+          shares: 50,
+          avg_entry_price: 200,
+          entry_notional: 0,
+          current_price: 226,
+          current_value: 0,
+          unrealized_pnl: 0,
+          unrealized_pnl_pct: 0,
+          tranches_count: 1,
+          tranches: [],
+          stop_loss: 188,
+          take_profit: 226,
+          initial_stop_loss: 188,
+          trailing_stop_active: false,
+          conviction: "high",
+          entry_score: 85.0,
+          thesis: "Momentum breakout into AI networking ramp.",
+          catalysts: ["MACD+"],
+          opened_date: "2026-12-16",
+          opened_at: nowIso(),
+          closed_date: "2026-12-24",
+          closed_at: nowIso(),
+          exit_price: 226,
+          exit_reason: "take_profit",
+          realized_pnl: 1300,
+          realized_pnl_pct: 0.13,
+          days_held: 6,
+          last_reviewed_date: "2026-12-24",
+        },
+        {
+          id: 92,
+          season_id: 1,
+          symbol: "KSS",
+          company_name: "Kohl's Corporation",
+          sector: "Consumer",
+          side: "short" as const,
+          status: "closed" as const,
+          shares: 600,
+          avg_entry_price: 15,
+          entry_notional: 0,
+          current_price: 13.03,
+          current_value: 0,
+          unrealized_pnl: 0,
+          unrealized_pnl_pct: 0,
+          tranches_count: 1,
+          tranches: [],
+          stop_loss: 16.4,
+          take_profit: 13.03,
+          initial_stop_loss: 16.4,
+          trailing_stop_active: true,
+          conviction: "medium",
+          entry_score: 77.0,
+          thesis: "Holiday traffic softness and elevated short interest.",
+          catalysts: ["< SMA50"],
+          opened_date: "2026-12-17",
+          opened_at: nowIso(),
+          closed_date: "2026-12-26",
+          closed_at: nowIso(),
+          exit_price: 13.03,
+          exit_reason: "take_profit",
+          realized_pnl: 1180,
+          realized_pnl_pct: 0.1311,
+          days_held: 6,
+          last_reviewed_date: "2026-12-26",
+        },
+      ];
+      const equity_curve = [
+        { trade_date: "2026-12-18", equity: 100250, cash: 80000, gross_exposure: 20250, net_exposure: 500, spy_normalized: 100100, user_normalized: 100180 },
+        { trade_date: "2026-12-21", equity: 101120, cash: 65000, gross_exposure: 35800, net_exposure: 1200, spy_normalized: 100420, user_normalized: 100650 },
+        { trade_date: "2026-12-22", equity: 100890, cash: 60000, gross_exposure: 40200, net_exposure: -800, spy_normalized: 100210, user_normalized: 100400 },
+        { trade_date: "2026-12-23", equity: 101940, cash: 55000, gross_exposure: 45800, net_exposure: 900, spy_normalized: 100750, user_normalized: 101100 },
+        { trade_date: "2026-12-24", equity: 102650, cash: 62500, gross_exposure: 38200, net_exposure: 600, spy_normalized: 100980, user_normalized: 101420 },
+        { trade_date: "2026-12-29", equity: 103480, cash: 52500, gross_exposure: 36400, net_exposure: 400, spy_normalized: 101180, user_normalized: 101640 },
+        { trade_date: today, equity: 103908, cash: 52500, gross_exposure: 36428, net_exposure: 217, spy_normalized: 101320, user_normalized: 101900 },
+      ];
+      return {
+        season,
+        seasons: [season],
+        stats: {
+          equity: 103907.73,
+          cash: 52500,
+          total_pnl: 3907.73,
+          total_pnl_pct: 0.03908,
+          realized_pnl: 2480,
+          unrealized_pnl: 1427.73,
+          gross_exposure: 36427.73,
+          gross_exposure_pct: 0.3506,
+          net_exposure: 216.9,
+          net_exposure_pct: 0.0021,
+          open_longs: 2,
+          open_shorts: 2,
+          spy_return_pct: 0.0132,
+          vs_spy_pct: 0.02588,
+          user_return_pct: 0.019,
+          vs_user_pct: 0.02008,
+          total_closed: 2,
+          win_rate: 1.0,
+          long_closed: 1,
+          long_win_rate: 1.0,
+          long_avg_pct: 0.13,
+          long_realized_pnl: 1300,
+          short_closed: 1,
+          short_win_rate: 1.0,
+          short_avg_pct: 0.1311,
+          short_realized_pnl: 1180,
+          long_short_spread_pct: 0.2611,
+          current_streak: 2,
+          sharpe_approx: 3.12,
+        },
+        open_positions,
+        closed_positions,
+        sessions: [
+          {
+            id: 1,
+            season_id: 1,
+            trade_date: today,
+            run_at: nowIso(),
+            engine_mode: "cloud_llm",
+            model_used: "gemini-demo",
+            rising_star_symbol: "MSFT",
+            rising_star_thesis: "Reclaiming SMA50 with improving institutional flow and steady cloud margin outlook.",
+            rising_star_action: "opened",
+            floundering_symbol: "WBA",
+            floundering_thesis: "Weak cash-flow coverage and persistent downward trend below key moving averages.",
+            floundering_action: "opened",
+            journal_entry: "Kept net exposure near flat after locking trailing stops on NVDA (+6.7%) and INTC short (+7.7%). Added MSFT on pullback strength paired against WBA fragility.",
+            market_note: "Constructive mega-cap tape with selective dispersion.",
+            actions: [
+              { action: "trail_stop", symbol: "NVDA", side: "long", new_stop_loss: 139.38 },
+              { action: "trail_stop", symbol: "INTC", side: "short", new_stop_loss: 23.76 },
+              { action: "open_long", symbol: "MSFT", side: "long", price: 430.0, notional: 7500 },
+              { action: "open_short", symbol: "WBA", side: "short", price: 10.0, notional: 7500 },
+            ],
+          },
+        ],
+        events: [
+          { id: 1, position_id: 102, trade_date: today, event_type: "open_long", symbol: "MSFT", side: "long", shares: 17.44, price: 430, notional: 7500, realized_pnl: null, note: "Opened LONG (medium) $7,500 @ $430.00", created_at: nowIso() },
+          { id: 2, position_id: 104, trade_date: today, event_type: "open_short", symbol: "WBA", side: "short", shares: 750, price: 10, notional: 7500, realized_pnl: null, note: "Opened SHORT (medium) $7,500 @ $10.00", created_at: nowIso() },
+          { id: 3, position_id: 91, trade_date: "2026-12-24", event_type: "take_profit", symbol: "AVGO", side: "long", shares: 50, price: 226, notional: 11300, realized_pnl: 1300, note: "Auto take profit fill @ $226.00", created_at: nowIso() },
+        ],
+        equity_curve,
+        schedule: {
+          run_hour_et: 18,
+          is_market_day: true,
+          today_et: today,
+          ran_today: true,
+          next_run_et: nowIso(),
+          telegram_enabled: false,
+          max_longs: 5,
+          max_shorts: 5,
+        },
+      };
+    };
+
+    const ws = buildDemoMp();
+    if (path === "/api/stocks/metis-portfolio/summary") {
+      return {
+        season_name: ws.season.name,
+        equity: ws.stats.equity,
+        total_pnl: ws.stats.total_pnl,
+        total_pnl_pct: ws.stats.total_pnl_pct,
+        vs_spy_pct: ws.stats.vs_spy_pct,
+        open_longs: ws.stats.open_longs,
+        open_shorts: ws.stats.open_shorts,
+        latest_trade_date: ws.sessions[0]?.trade_date ?? null,
+        latest_rising_star: ws.sessions[0]?.rising_star_symbol ?? null,
+        latest_floundering: ws.sessions[0]?.floundering_symbol ?? null,
+        ran_today: true,
+      };
+    }
+    if (path === "/api/stocks/metis-portfolio/run" && method === "POST") {
+      return {
+        status: "completed",
+        trade_date: ws.schedule.today_et,
+        engine_mode: "cloud_llm",
+        actions_count: 4,
+        summary: `Demo session complete: +MSFT / -WBA · Equity $103,908`,
+        session: ws.sessions[0],
+        workspace: ws,
+      };
+    }
+    return ws;
+  }
+
   return undefined;
 }

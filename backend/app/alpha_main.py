@@ -31,6 +31,7 @@ from .apps.stocks.routers import (
     endgame,
     insider,
     markets,
+    metis_portfolio,
     news,
     portfolio,
     prebuy,
@@ -296,6 +297,7 @@ app.include_router(youtube.router)
 app.include_router(academy.router)
 app.include_router(ai.router)
 app.include_router(portfolio.router)
+app.include_router(metis_portfolio.router)
 app.include_router(endgame.router)
 app.include_router(prebuy.router)
 app.include_router(settings.router)

@@ -1,5 +1,5 @@
 from datetime import datetime, timezone
-from typing import List
+from typing import Any, Dict, List, Optional
 
 from fastapi import APIRouter, HTTPException, Query
 
@@ -13,11 +13,13 @@ from ..models import (
 )
 from ..youtube import (
     analyze_youtube_video,
+    get_cached_youtube_consensus,
     get_youtube_analyses_for_stock,
     get_youtube_feed,
     invalidate_youtube_cache,
     list_youtube_analyses,
     resolve_youtube_channel,
+    synthesize_youtube_consensus,
 )
 
 router = APIRouter(prefix="/api/youtube", tags=["youtube"])
@@ -110,5 +112,35 @@ def read_saved_analyses_for_stock(symbol: str):
     conn = get_connection()
     try:
         return get_youtube_analyses_for_stock(conn, symbol)
+    finally:
+        conn.close()
+
+
+@router.get("/consensus/{symbol}")
+def read_youtube_consensus(symbol: str, days: int = Query(default=30, ge=7, le=90)):
+    conn = get_connection()
+    try:
+        return get_cached_youtube_consensus(conn, symbol, days=days)
+    finally:
+        conn.close()
+
+
+@router.post("/consensus/{symbol}")
+def create_youtube_consensus(symbol: str, payload: Optional[Dict[str, Any]] = None):
+    body = payload or {}
+    days = int(body.get("days") or 30)
+    force_refresh = bool(body.get("force_refresh", False))
+    local_only = bool(body.get("local_only", False))
+    conn = get_connection()
+    try:
+        return synthesize_youtube_consensus(
+            conn,
+            symbol,
+            days=days,
+            force_refresh=force_refresh,
+            local_only=local_only,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
     finally:
         conn.close()

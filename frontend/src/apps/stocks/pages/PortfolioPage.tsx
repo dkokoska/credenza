@@ -50,11 +50,13 @@ import { ShadowAccountPanel } from "../components/ShadowAccountPanel";
 import type { SwapSimulatorSeed } from "../components/SwapSimulatorModal";
 import type {
   HoldingThesisStatus,
+  IpoLockupBadgeInfo,
   MacroHorizonResponse,
   PortfolioAiReviewResponse,
   PortfolioHoldingItem,
   PortfolioSummaryResponse,
   PositionSleeve,
+  QuiverBadgeInfo,
   StockSummary,
 } from "../types";
 import { fmtNum, fmtPct, fmtPrice, scoreTextColor, tierStyle } from "../utils/format";
@@ -113,7 +115,32 @@ export const PortfolioPage: React.FC<Props> = ({
   const [soldSubTab, setSoldSubTab] = useState<"closed" | "shadow">("closed");
   const [rebalancerOpen, setRebalancerOpen] = useState(false);
   const [thesisStatuses, setThesisStatuses] = useState<Record<string, HoldingThesisStatus>>({});
+  const [lockupMap, setLockupMap] = useState<Record<string, IpoLockupBadgeInfo>>({});
+  const [quiverBadges, setQuiverBadges] = useState<Record<string, QuiverBadgeInfo>>({});
   const [showAddForm, setShowAddForm] = useState(false);
+
+  useEffect(() => {
+    let active = true;
+    api
+      .getIpoLockupsBySymbol()
+      .then((res) => {
+        if (active && res?.lockups) setLockupMap(res.lockups);
+      })
+      .catch(() => {
+        // silent optional enrichment
+      });
+    api
+      .getQuiverBadges()
+      .then((res) => {
+        if (active && res?.badges) setQuiverBadges(res.badges);
+      })
+      .catch(() => {
+        // silent optional enrichment
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
 
   // Cash form
   const [cashInput, setCashInput] = useState("0");
@@ -156,7 +183,6 @@ export const PortfolioPage: React.FC<Props> = ({
   const [cashFlowLoading, setCashFlowLoading] = useState(false);
   const [toolsOpen, setToolsOpen] = useState(false);
   const [csvModalOpen, setCsvModalOpen] = useState(false);
-  const [backupBusy, setBackupBusy] = useState(false);
   const toolsRef = useRef<HTMLDivElement | null>(null);
 
   // Sorting & Decision Filter
@@ -172,7 +198,6 @@ export const PortfolioPage: React.FC<Props> = ({
   const [reviewStale, setReviewStale] = useState(false);
   const [reviewLoading, setReviewLoading] = useState(false);
   const [reviewError, setReviewError] = useState<string | null>(null);
-  const [valRefreshing, setValRefreshing] = useState(false);
   const [autoPlanningLevels, setAutoPlanningLevels] = useState(false);
   const [recalcSym, setRecalcSym] = useState<string | null>(null);
   const portfolioReqSeqRef = useRef(0);
@@ -250,22 +275,6 @@ export const PortfolioPage: React.FC<Props> = ({
       document.removeEventListener("keydown", onKeyDown);
     };
   }, [toolsOpen]);
-
-  const handleRefreshValuations = async () => {
-    const syms = (data?.holdings ?? []).map((h) => h.symbol);
-    if (syms.length === 0 || valRefreshing) return;
-    setValRefreshing(true);
-    setError(null);
-    try {
-      await api.refreshValuations(syms, false);
-      await loadPortfolio();
-      onPortfolioChanged?.();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to compute model price targets");
-    } finally {
-      setValRefreshing(false);
-    }
-  };
 
   const handleAutoPlanLevels = async (opts?: { symbol?: string; overwrite?: boolean }) => {
     const targetSym = opts?.symbol;
@@ -1065,7 +1074,7 @@ export const PortfolioPage: React.FC<Props> = ({
                               : "bg-slate-900/80 hover:bg-slate-800 border-slate-700 text-slate-200"
                           }`}
                         >
-                          {valRefreshing || autoPlanningLevels || backupBusy ? (
+                          {autoPlanningLevels ? (
                             <RefreshCw className="w-3.5 h-3.5 animate-spin text-cyan-400" />
                           ) : (
                             <Wrench className="w-3.5 h-3.5 text-slate-400" />
@@ -1075,7 +1084,10 @@ export const PortfolioPage: React.FC<Props> = ({
                         </button>
 
                         {toolsOpen && (
-                          <div className="absolute right-0 mt-1.5 w-60 rounded-xl bg-[#0d1424] border border-slate-700 shadow-2xl p-1.5 z-40 space-y-1 text-xs">
+                          <div className="absolute right-0 mt-1.5 w-64 rounded-xl bg-[#0d1424] border border-slate-700 shadow-2xl p-1.5 z-40 space-y-1 text-xs">
+                            <div className="px-2.5 pt-1 pb-0.5 text-[9.5px] font-bold uppercase tracking-wider text-slate-500">
+                              Analysis &amp; Risk
+                            </div>
                             {data.holdings.length >= 2 && onCompareSymbols && (
                               <button
                                 type="button"
@@ -1087,61 +1099,6 @@ export const PortfolioPage: React.FC<Props> = ({
                               >
                                 <GitCompare className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
                                 <span>Compare Top Holdings</span>
-                              </button>
-                            )}
-                            {data.holdings.length > 0 && (
-                              <>
-                                <button
-                                  type="button"
-                                  disabled={valRefreshing}
-                                  onClick={() => {
-                                    setToolsOpen(false);
-                                    void handleRefreshValuations();
-                                  }}
-                                  className="w-full flex items-center gap-2 px-2.5 py-2 rounded-lg text-left text-indigo-200 hover:bg-indigo-500/15 disabled:opacity-50 font-medium"
-                                >
-                                  <RefreshCw className={`w-3.5 h-3.5 shrink-0 ${valRefreshing ? "animate-spin" : ""}`} />
-                                  <span>{valRefreshing ? "Computing Model PTs..." : "Refresh Model PTs"}</span>
-                                </button>
-                                {missingRiskCount > 0 && (
-                                  <button
-                                    type="button"
-                                    disabled={autoPlanningLevels || Boolean(recalcSym)}
-                                    onClick={() => {
-                                      setToolsOpen(false);
-                                      void handleAutoPlanLevels({ overwrite: false });
-                                    }}
-                                    className="w-full flex items-center gap-2 px-2.5 py-2 rounded-lg text-left text-emerald-200 hover:bg-emerald-500/15 disabled:opacity-50 font-medium"
-                                  >
-                                    <Sparkles className="w-3.5 h-3.5 shrink-0" />
-                                    <span>Auto-Plan Missing SL/TP ({missingRiskCount})</span>
-                                  </button>
-                                )}
-                                <button
-                                  type="button"
-                                  disabled={autoPlanningLevels || Boolean(recalcSym)}
-                                  onClick={() => {
-                                    setToolsOpen(false);
-                                    void handleAutoPlanLevels({ overwrite: true });
-                                  }}
-                                  className="w-full flex items-center gap-2 px-2.5 py-2 rounded-lg text-left text-slate-200 hover:bg-slate-800/80 disabled:opacity-50 font-medium"
-                                >
-                                  <RefreshCw className={`w-3.5 h-3.5 shrink-0 ${autoPlanningLevels ? "animate-spin" : ""}`} />
-                                  <span>{autoPlanningLevels ? "Recalculating..." : "Recalc All SL/TP (2× ATR)"}</span>
-                                </button>
-                              </>
-                            )}
-                            {onOpenPlaybook && (
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  setToolsOpen(false);
-                                  onOpenPlaybook();
-                                }}
-                                className="w-full flex items-center gap-2 px-2.5 py-2 rounded-lg text-left text-cyan-200 hover:bg-cyan-500/15 font-medium"
-                              >
-                                <BookOpen className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
-                                <span>Investor Playbook &amp; Rules</span>
                               </button>
                             )}
                             {data.holdings.length > 0 && (
@@ -1169,7 +1126,43 @@ export const PortfolioPage: React.FC<Props> = ({
                                 })()}
                               </button>
                             )}
+                            {data.holdings.length > 0 && (
+                              <>
+                                {missingRiskCount > 0 && (
+                                  <button
+                                    type="button"
+                                    disabled={autoPlanningLevels || Boolean(recalcSym)}
+                                    onClick={() => {
+                                      setToolsOpen(false);
+                                      void handleAutoPlanLevels({ overwrite: false });
+                                    }}
+                                    className="w-full flex items-center gap-2 px-2.5 py-2 rounded-lg text-left text-emerald-200 hover:bg-emerald-500/15 disabled:opacity-50 font-medium"
+                                  >
+                                    <Sparkles className="w-3.5 h-3.5 shrink-0" />
+                                    <span>Auto-Plan Missing SL/TP ({missingRiskCount})</span>
+                                  </button>
+                                )}
+                                <button
+                                  type="button"
+                                  disabled={autoPlanningLevels || Boolean(recalcSym)}
+                                  onClick={() => {
+                                    setToolsOpen(false);
+                                    void handleAutoPlanLevels({ overwrite: true });
+                                  }}
+                                  className="w-full flex items-start gap-2 px-2.5 py-2 rounded-lg text-left text-amber-200 hover:bg-amber-500/10 disabled:opacity-50 font-medium"
+                                >
+                                  <RefreshCw className={`w-3.5 h-3.5 shrink-0 mt-0.5 text-amber-400 ${autoPlanningLevels ? "animate-spin" : ""}`} />
+                                  <span>
+                                    <span className="block">{autoPlanningLevels ? "Recalculating..." : "Recalc All SL/TP (2× ATR)"}</span>
+                                    <span className="block text-[10px] font-normal text-amber-300/70">Overwrites manual stops &amp; targets</span>
+                                  </span>
+                                </button>
+                              </>
+                            )}
                             <div className="my-1 border-t border-slate-800" />
+                            <div className="px-2.5 pt-0.5 pb-0.5 text-[9.5px] font-bold uppercase tracking-wider text-slate-500">
+                              CSV Data
+                            </div>
                             <button
                               type="button"
                               onClick={() => {
@@ -1194,24 +1187,6 @@ export const PortfolioPage: React.FC<Props> = ({
                             >
                               <Download className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
                               <span>Export Portfolio CSV</span>
-                            </button>
-                            <button
-                              type="button"
-                              disabled={backupBusy}
-                              onClick={() => {
-                                setToolsOpen(false);
-                                setBackupBusy(true);
-                                void api
-                                  .downloadAlphaBackupDb()
-                                  .catch((err) => {
-                                    setError(err instanceof Error ? err.message : "Backup download failed");
-                                  })
-                                  .finally(() => setBackupBusy(false));
-                              }}
-                              className="w-full flex items-center gap-2 px-2.5 py-2 rounded-lg text-left text-slate-200 hover:bg-slate-800/80 disabled:opacity-50 font-medium"
-                            >
-                              <Database className="w-3.5 h-3.5 text-amber-400 shrink-0" />
-                              <span>{backupBusy ? "Preparing Backup..." : "Download SQLite Backup (.db)"}</span>
                             </button>
                           </div>
                         )}
@@ -1839,6 +1814,54 @@ export const PortfolioPage: React.FC<Props> = ({
                               {earnBadge}
                             </span>
                           )}
+                          {(() => {
+                            const lu = lockupMap[h.symbol.toUpperCase()];
+                            if (!lu || lu.days_left < 0 || lu.days_left > 45) return null;
+                            const urgent = lu.days_left <= 7;
+                            return (
+                              <span
+                                title={`IPO lockup expires ${lu.lockup_date || ""} (${lu.days_left}d)${lu.shares_unlocking ? ` · ${lu.shares_unlocking} shares` : ""}${lu.unlock_value ? ` (${lu.unlock_value})` : ""}`}
+                                className={`px-1 py-0.5 rounded border text-[9px] font-semibold tabular-nums whitespace-nowrap ${
+                                  urgent
+                                    ? "bg-rose-500/20 border-rose-500/45 text-rose-200"
+                                    : "bg-amber-500/20 border-amber-500/45 text-amber-200"
+                                }`}
+                              >
+                                L {lu.days_left}d
+                              </span>
+                            );
+                          })()}
+                          {(() => {
+                            const qb = quiverBadges[h.symbol.toUpperCase()];
+                            if (!qb) return null;
+                            const hasCong = qb.congress_buys > 0 || qb.congress_sells > 0;
+                            const opt = qb.options_sentiment;
+                            if (!hasCong && opt !== "Bullish" && opt !== "Bearish") return null;
+                            return (
+                              <>
+                                {hasCong && (
+                                  <span
+                                    title={qb.tooltip}
+                                    className="px-1 py-0.5 rounded border border-amber-500/40 bg-amber-500/15 text-[8.5px] font-semibold text-amber-200 whitespace-nowrap"
+                                  >
+                                    🏛 {qb.congress_buys}B/{qb.congress_sells}S
+                                  </span>
+                                )}
+                                {(opt === "Bullish" || opt === "Bearish") && (
+                                  <span
+                                    title={qb.tooltip}
+                                    className={`px-1 py-0.5 rounded border text-[8.5px] font-semibold whitespace-nowrap ${
+                                      opt === "Bullish"
+                                        ? "border-emerald-500/40 bg-emerald-500/15 text-emerald-200"
+                                        : "border-rose-500/40 bg-rose-500/15 text-rose-200"
+                                    }`}
+                                  >
+                                    {opt === "Bullish" ? "13F C" : "13F P"}
+                                  </span>
+                                )}
+                              </>
+                            );
+                          })()}
                           {divSoon && nextDiv && (
                             <span
                               title={nextDiv.title}

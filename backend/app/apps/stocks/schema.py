@@ -591,6 +591,10 @@ def init_schema(conn: sqlite3.Connection) -> None:
             ],
         )
 
+    from .metis_portfolio import ensure_metis_portfolio_tables
+
+    ensure_metis_portfolio_tables(conn)
+
 
 def get_settings(conn: sqlite3.Connection) -> Dict[str, Any]:
     rows = conn.execute("SELECT key, value FROM settings").fetchall()
