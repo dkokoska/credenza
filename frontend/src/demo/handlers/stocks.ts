@@ -3774,6 +3774,46 @@ export function handleStocksDemoRequest(req: DemoParsedRequest): unknown | undef
       updated_at: nowIso(),
     } as SecFilingsResponse;
   }
+  const ecSearchMatch = path.match(/^\/api\/stocks\/([^/]+)\/earnings-call\/search$/);
+  if (ecSearchMatch) {
+    const sym = decodeURIComponent(ecSearchMatch[1]).toUpperCase();
+    const q = query.get("q")?.trim() || `${sym} earnings call`;
+    return {
+      symbol: sym,
+      query: q,
+      search_url: `https://www.youtube.com/results?search_query=${encodeURIComponent(q)}`,
+      results: [
+        {
+          video_id: "demoCall001",
+          title: `${sym} Q3 2026 Earnings Conference Call`,
+          channel_name: `${sym} Investor Relations`,
+          published_text: "2 weeks ago",
+          duration_text: "58:42",
+          duration_seconds: 3522,
+          view_count_text: "18K views",
+          thumbnail_url: "https://i.ytimg.com/vi/demoCall001/hqdefault.jpg",
+          video_url: "https://www.youtube.com/watch?v=demoCall001",
+          inferred_quarter: "Q3 2026",
+          is_likely_call: true,
+          match_score: 115,
+        },
+        {
+          video_id: "demoCall002",
+          title: `${sym} Q2 2026 Earnings Call & Q&A Replay`,
+          channel_name: "Earnings Replay",
+          published_text: "3 months ago",
+          duration_text: "51:15",
+          duration_seconds: 3075,
+          view_count_text: "11K views",
+          thumbnail_url: "https://i.ytimg.com/vi/demoCall002/hqdefault.jpg",
+          video_url: "https://www.youtube.com/watch?v=demoCall002",
+          inferred_quarter: "Q2 2026",
+          is_likely_call: true,
+          match_score: 105,
+        },
+      ],
+    };
+  }
   const ecMatch = path.match(/^\/api\/stocks\/([^/]+)\/earnings-call$/);
   if (ecMatch) {
     const sym = decodeURIComponent(ecMatch[1]).toUpperCase();

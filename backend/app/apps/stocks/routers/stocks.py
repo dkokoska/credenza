@@ -29,6 +29,7 @@ from ..filings import (
     get_cached_call_analysis,
     get_cached_filing_diff,
     get_sec_filings_for_stock,
+    search_earnings_call_videos,
     summarize_sec_filing,
 )
 from ..finra import get_finra_short_flow
@@ -68,6 +69,7 @@ from ..models import (
     CompareRequest,
     EarningsCallAnalysisResponse,
     EarningsCallAnalyzeRequest,
+    EarningsCallSearchResponse,
     FilingBriefResponse,
     FinnhubPulseResponse,
     FinraShortFlowResponse,
@@ -670,7 +672,13 @@ def get_stock_catalysts(symbol: str, force_refresh: bool = Query(default=False))
         yahoo_news = data.get("news", [])
         wsj_news: List[Dict[str, Any]] = []
         try:
-            wsj_news = get_wsj_news_for_stock(sym, name=company_name, conn=conn, limit=6)
+            wsj_news = get_wsj_news_for_stock(
+                sym,
+                name=company_name,
+                conn=conn,
+                limit=6,
+                direct_only=True,
+            )
         except Exception:
             wsj_news = []
 
@@ -867,6 +875,21 @@ def summarize_stock_filing(symbol: str, payload: SecFilingSummarizeRequest):
             force_refresh=payload.force_refresh,
             local_only=payload.local_only,
         )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    finally:
+        conn.close()
+
+
+@router.get("/stocks/{symbol}/earnings-call/search", response_model=EarningsCallSearchResponse)
+def search_stock_earnings_calls(
+    symbol: str,
+    q: Optional[str] = Query(default=None),
+    limit: int = Query(default=8, ge=1, le=15),
+):
+    conn = get_connection()
+    try:
+        return search_earnings_call_videos(conn, symbol=symbol, query=q, limit=limit)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
     finally:

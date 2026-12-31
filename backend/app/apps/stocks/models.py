@@ -1911,6 +1911,28 @@ class EarningsCallAnalysisResponse(BaseModel):
     generated_at: str
 
 
+class EarningsCallSearchResult(BaseModel):
+    video_id: str
+    title: str
+    channel_name: str = ""
+    published_text: str = ""
+    duration_text: str = ""
+    duration_seconds: Optional[int] = None
+    view_count_text: str = ""
+    thumbnail_url: str
+    video_url: str
+    inferred_quarter: Optional[str] = None
+    is_likely_call: bool = False
+    match_score: int = 0
+
+
+class EarningsCallSearchResponse(BaseModel):
+    symbol: str
+    query: str
+    search_url: str
+    results: List[EarningsCallSearchResult] = Field(default_factory=list)
+
+
 class OfficialYouTubeChannelResponse(BaseModel):
     symbol: str
     channel_url: Optional[str] = None

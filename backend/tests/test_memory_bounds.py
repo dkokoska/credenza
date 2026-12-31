@@ -217,3 +217,112 @@ def test_chef_image_bytes_to_jpeg_closes_source_cleanly():
         assert parsed.format == "JPEG"
         assert parsed.mode == "RGB"
         assert parsed.size == (32, 32)
+
+
+def test_mem_guard_trim_and_thread_cap(monkeypatch):
+    import sys
+    from app.core import mem_guard
+
+    assert isinstance(mem_guard.trim_process_memory(), bool)
+
+    monkeypatch.setenv("CREDENZA_ML_THREADS", "6")
+    assert mem_guard.resolve_ml_thread_cap() == 6
+
+    monkeypatch.setenv("CREDENZA_ML_THREADS", "99")
+    assert mem_guard.resolve_ml_thread_cap() == 16
+
+    monkeypatch.delenv("CREDENZA_ML_THREADS", raising=False)
+    monkeypatch.setenv("OMP_NUM_THREADS", "3")
+    assert mem_guard.resolve_ml_thread_cap() == 3
+
+    seen = []
+    monkeypatch.setitem(sys.modules, "torch", SimpleNamespace(set_num_threads=lambda n: seen.append(n)))
+    assert mem_guard.cap_torch_threads() == 3
+    assert seen == [3]
+
+    # Handles mock torch objects lacking set_num_threads cleanly
+    monkeypatch.setitem(sys.modules, "torch", SimpleNamespace())
+    assert mem_guard.cap_torch_threads(2) is None
+
+
+def test_flux_batch_subprocess_mode_updates_db_and_state(monkeypatch, tmp_path):
+    updated_rows = []
+    monkeypatch.setattr(photo_painter, "select_priority_photo_candidates", lambda conn, tier, limit: [101, 102])
+    monkeypatch.setattr(
+        photo_painter,
+        "get_recipe",
+        lambda conn, rid: {"id": rid, "title": f"Dish {rid}", "ingredients": []},
+    )
+    monkeypatch.setattr(photo_painter, "build_food_photo_prompt", lambda rec: f"prompt {rec['id']}")
+    monkeypatch.setattr(photo_painter, "_should_use_flux_subprocess", lambda: True)
+    monkeypatch.setattr(photo_painter, "_release_ollama_vram_if_needed", lambda *a, **kw: False)
+    monkeypatch.setattr(photo_painter, "is_interactive_local_llm_busy", lambda: False)
+    monkeypatch.setattr(
+        photo_painter,
+        "update_recipe",
+        lambda conn, rid, patch: updated_rows.append((rid, patch["image_url"])),
+    )
+    monkeypatch.setattr(photo_painter.chef_db, "CHEF_MEDIA_DIR", tmp_path)
+
+    def _fake_spawn(payload, *, on_event=None, should_stop=None):
+        assert payload["single_shot"] is False
+        assert len(payload["items"]) == 2
+        if on_event:
+            on_event({"event": "mode", "execution_mode": "gpu_pinned_4bit", "gpu_batch_size": 2})
+            on_event({"event": "current", "title": "Dish 101"})
+            on_event({"event": "saved", "recipe_id": 101, "fname": "recipe_101_flux_aa.webp", "avg_sec_per_image": 1.2})
+            on_event({"event": "saved", "recipe_id": 102, "fname": "recipe_102_flux_bb.webp", "avg_sec_per_image": 1.1})
+            on_event({"event": "done", "completed": 2, "failed": 0, "execution_mode": "gpu_pinned_4bit", "gpu_batch_size": 2, "avg_sec_per_image": 1.1, "error": ""})
+        return {
+            "completed": 2,
+            "failed": 0,
+            "deferred": False,
+            "error": "",
+            "avg_sec_per_image": 1.1,
+            "execution_mode": "gpu_pinned_4bit",
+            "gpu_batch_size": 2,
+        }
+
+    monkeypatch.setattr(photo_painter, "_spawn_flux_worker_subprocess", _fake_spawn)
+
+    res = photo_painter.run_local_flux_photo_batch(object(), limit=2, tier="priority", gpu_batch_size=2)
+    assert res["completed"] == 2
+    assert res["failed"] == 0
+    assert res["execution_mode"] == "gpu_pinned_4bit"
+    assert updated_rows == [
+        (101, "/api/chef/media/recipe_101_flux_aa.webp"),
+        (102, "/api/chef/media/recipe_102_flux_bb.webp"),
+    ]
+    assert photo_painter._BATCH_STATE["running"] is False
+    assert photo_painter._BATCH_STATE["completed"] == 2
+
+
+def test_sitroom_gdelt_loop_respects_wall_clock_budget(monkeypatch):
+    from app.apps.sitroom import intel
+
+    fetched_theaters = []
+    clock = {"now": 100.0}
+
+    monkeypatch.setattr(intel, "get_all_theaters", lambda conn: [{"id": "t1"}, {"id": "t2"}, {"id": "t3"}])
+    monkeypatch.setattr(intel, "fetch_osint_news", lambda *a, **kw: ([], None, False))
+    monkeypatch.setattr(intel, "fetch_polymarket_markets", lambda *a, **kw: ([], "2026-12-31T00:00:00Z", False))
+    monkeypatch.setattr(intel, "fetch_gdelt_geo_events", lambda *a, **kw: ([], False))
+    monkeypatch.setattr(intel, "_is_gdelt_in_cooldown", lambda _now: False)
+    monkeypatch.setattr(intel.time, "monotonic", lambda: clock["now"])
+
+    def _fake_tl(tid, **kw):
+        fetched_theaters.append(tid)
+        clock["now"] += 200.0
+        return ([{"t": 1}], False)
+
+    monkeypatch.setattr(intel, "fetch_gdelt_timeline", _fake_tl)
+
+    summary = intel._run_refresh_pipeline(
+        object(),
+        include_market=False,
+        include_gdelt=True,
+        gdelt_pace_seconds=0.0,
+        gdelt_budget_seconds=180.0,
+    )
+    assert fetched_theaters == ["t1"]
+    assert summary.get("gdelt_budget_exhausted") is True

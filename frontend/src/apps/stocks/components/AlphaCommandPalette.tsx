@@ -22,7 +22,7 @@ const ALPHA_VIEWS: Array<{ id: string; title: string; subtitle: string; hash: st
   { id: "home", title: "Home", subtitle: "Alpha overview & daily pulse", hash: "#/home", chord: "g h" },
   { id: "portfolio", title: "Portfolio", subtitle: "Holdings, sleeves, risk & CSV tools", hash: "#/portfolio", chord: "g p" },
   { id: "screening", title: "Screening Room", subtitle: "GARP & technical screener table", hash: "#/screening", chord: "g s" },
-  { id: "pt_builder", title: "Target Lock", subtitle: "Custom multi-method PT builder", hash: "#/pt-builder", chord: "g t" },
+  { id: "pt_builder", title: "Target Lock", subtitle: "Book PT ledger & calibration queue", hash: "#/pt-builder", chord: "g t" },
   { id: "prebuy", title: "Antechamber", subtitle: "Pre-buy staging & entry zones", hash: "#/prebuy", chord: "g a" },
   { id: "endgame", title: "Endgame", subtitle: "Retirement & withdrawal simulator", hash: "#/endgame", chord: "g e" },
   { id: "markets", title: "Market Pulse", subtitle: "Indices, futures, sentiment & tape", hash: "#/markets", chord: "g m" },

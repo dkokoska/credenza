@@ -279,8 +279,18 @@ def _get_kokoro() -> Any:
     if _KOKORO_INSTANCE is None or _KOKORO_LOADED_PATH != model_path:
         with _LOCK:
             if _KOKORO_INSTANCE is None or _KOKORO_LOADED_PATH != model_path:
+                from .mem_guard import build_ort_cpu_session
+
                 _BLEND_CACHE.clear()
-                _KOKORO_INSTANCE = Kokoro(str(model_path), str(_VOICES_PATH))
+                inst = None
+                if Kokoro is not None and hasattr(Kokoro, "from_session"):
+                    sess = build_ort_cpu_session(str(model_path))
+                    if sess is not None:
+                        try:
+                            inst = Kokoro.from_session(sess, str(_VOICES_PATH))
+                        except Exception:
+                            inst = None
+                _KOKORO_INSTANCE = inst if inst is not None else Kokoro(str(model_path), str(_VOICES_PATH))
                 _KOKORO_LOADED_PATH = model_path
     return _KOKORO_INSTANCE
 

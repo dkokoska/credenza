@@ -70,6 +70,17 @@ const SettingsPage = React.lazy(() =>
 const StockDetailPage = React.lazy(() =>
   import("./pages/StockDetailPage").then((m) => ({ default: m.StockDetailPage }))
 );
+import type { DetailTab } from "./pages/StockDetailPage";
+
+const VALID_DETAIL_TABS = new Set<DetailTab>([
+  "overview",
+  "technicals",
+  "valuation",
+  "quality",
+  "fundamentals",
+  "catalysts",
+  "intel",
+]);
 
 export type StockTab =
   | "home"
@@ -182,6 +193,17 @@ export const StocksApp: React.FC<AppShellProps> = ({ activeTab, hash, onNavigate
     }
     return null;
   });
+  const [detailTabSeed, setDetailTabSeed] = useState<{ tab?: DetailTab; nonce: number }>(() => {
+    const trimmed = (hash || "").trim();
+    const [pathOnly, queryStr] = trimmed.split("?");
+    if (/^#\/stock\/[^/?#]+$/i.test(pathOnly) && queryStr) {
+      const qt = new URLSearchParams(queryStr).get("tab")?.trim().toLowerCase() as DetailTab | undefined;
+      if (qt && VALID_DETAIL_TABS.has(qt)) {
+        return { tab: qt, nonce: 1 };
+      }
+    }
+    return { tab: undefined, nonce: 0 };
+  });
   const [refreshVersion, setRefreshVersion] = useState(0);
   const [priceRefreshVersion, setPriceRefreshVersion] = useState(0);
   const [portfolioVersion, setPortfolioVersion] = useState(0);
@@ -288,7 +310,14 @@ export const StocksApp: React.FC<AppShellProps> = ({ activeTab, hash, onNavigate
       const qSym = new URLSearchParams(queryStr || "").get("symbol")?.trim().toUpperCase();
       const targetSym = m ? decodeURIComponent(m[1]).trim().toUpperCase() : qSym;
       if (targetSym) {
-        setPtBuilderSeed((prev) => ({ symbol: targetSym, nonce: (prev?.nonce ?? 0) + 1 }));
+        setPreviousTab((prev) => (activeTab !== "detail" && activeTab in TAB_TO_HASH ? (activeTab as Exclude<StockTab, "detail">) : prev || "pt_builder"));
+        setDetailTabSeed((prev) => ({ tab: "valuation", nonce: prev.nonce + 1 }));
+        onNavigateHash(`#/stock/${encodeURIComponent(targetSym)}?tab=valuation`);
+      }
+    } else if (/^#\/stock\/[^/?#]+$/i.test(pathOnly) && queryStr) {
+      const qt = new URLSearchParams(queryStr).get("tab")?.trim().toLowerCase() as DetailTab | undefined;
+      if (qt && VALID_DETAIL_TABS.has(qt)) {
+        setDetailTabSeed((prev) => ({ tab: qt, nonce: prev.nonce + 1 }));
       }
     } else if (/^#\/portfolio$/i.test(pathOnly) && queryStr) {
       const params = new URLSearchParams(queryStr);
@@ -500,35 +529,40 @@ export const StocksApp: React.FC<AppShellProps> = ({ activeTab, hash, onNavigate
     [onNavigateHash]
   );
 
+  const openStockDetail = useCallback(
+    (symbol: string, tab?: DetailTab) => {
+      const sym = symbol.trim().toUpperCase();
+      if (!sym) return;
+      if (activeTab !== "detail" && activeTab in TAB_TO_HASH) {
+        setPreviousTab(activeTab as Exclude<StockTab, "detail">);
+      }
+      if (tab && VALID_DETAIL_TABS.has(tab)) {
+        setDetailTabSeed((prev) => ({ tab, nonce: prev.nonce + 1 }));
+        onNavigateHash(`#/stock/${encodeURIComponent(sym)}?tab=${tab}`);
+      } else {
+        setDetailTabSeed((prev) => ({ tab: "overview", nonce: prev.nonce + 1 }));
+        onNavigateHash(`#/stock/${encodeURIComponent(sym)}`);
+      }
+    },
+    [activeTab, onNavigateHash]
+  );
+
   const openPtBuilder = useCallback(
     (symbol?: string) => {
       const sym = symbol?.trim().toUpperCase();
       if (sym) {
-        setPtBuilderSeed((prev) => ({ symbol: sym, nonce: (prev?.nonce ?? 0) + 1 }));
-        onNavigateHash(`#/pt-builder?symbol=${encodeURIComponent(sym)}`);
+        openStockDetail(sym, "valuation");
       } else {
         onNavigateHash("#/pt-builder");
       }
     },
-    [onNavigateHash]
+    [openStockDetail, onNavigateHash]
   );
 
   const openPlaybook = useCallback(() => {
     setSettingsSeed((prev) => ({ section: "playbook", nonce: (prev?.nonce ?? 0) + 1 }));
     onNavigateHash("#/settings?section=playbook");
   }, [onNavigateHash]);
-
-  const openStockDetail = useCallback(
-    (symbol: string) => {
-      const sym = symbol.trim().toUpperCase();
-      if (!sym) return;
-      if (activeTab !== "detail" && activeTab in TAB_TO_HASH) {
-        setPreviousTab(activeTab as Exclude<StockTab, "detail">);
-      }
-      onNavigateHash(`#/stock/${encodeURIComponent(sym)}`);
-    },
-    [activeTab, onNavigateHash]
-  );
 
   const handleRefreshPrices = async () => {
     setRefreshMode("prices");
@@ -1019,6 +1053,7 @@ export const StocksApp: React.FC<AppShellProps> = ({ activeTab, hash, onNavigate
                 initialSymbol={ptBuilderSeed?.symbol}
                 openNonce={ptBuilderSeed?.nonce}
                 onSelectStock={openStockDetail}
+                onOpenValuation={(sym) => openStockDetail(sym, "valuation")}
                 onOpenSwapSimulator={openSwapSimulator}
                 onOpenMacroHorizon={() => onNavigateHash("#/macro")}
                 onPtPublished={async () => {
@@ -1039,6 +1074,8 @@ export const StocksApp: React.FC<AppShellProps> = ({ activeTab, hash, onNavigate
               watchlist={stocks}
               refreshVersion={refreshVersion}
               priceRefreshVersion={priceRefreshVersion}
+              initialTab={detailTabSeed.tab}
+              tabNonce={detailTabSeed.nonce}
               onBack={() => navigateStockTab(previousTab)}
               onWatchlistChanged={loadWatchlistAndBenchmarks}
               onSelectStock={openStockDetail}
@@ -1046,13 +1083,16 @@ export const StocksApp: React.FC<AppShellProps> = ({ activeTab, hash, onNavigate
               onStagePreBuy={handleStagePreBuy}
               onStageAndAutoPlan={handleStageAndAutoPlan}
               onRemovePreBuy={handleRemovePreBuy}
-              onSetPreBuyTargetEntry={handleSetPreBuyTargetEntry}
               onUpdatePreBuyPlan={handleUpdatePreBuyPlan}
               onOpenPreBuyPad={() => setPrebuyOpen(true)}
               onPortfolioChanged={handlePortfolioChanged}
               onExplainMetric={(ctx) => setAcademyDrawer(ctx)}
               onOpenTickerLab={(sym) => openAcademyTarget({ subTab: "lab", symbol: sym })}
-              onEditPt={(sym) => openPtBuilder(sym)}
+              onOpenBookLedger={() => navigateStockTab("pt_builder")}
+              onPtPublished={async () => {
+                await Promise.all([loadWatchlistAndBenchmarks(), handlePortfolioChanged()]);
+                setRefreshVersion((v) => v + 1);
+              }}
             />
           )}
 

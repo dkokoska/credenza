@@ -7,12 +7,15 @@ import {
   Mic,
   Plus,
   RefreshCw,
+  Search,
   Sparkles,
   Youtube,
 } from "lucide-react";
 import { api } from "../api";
 import type {
   EarningsCallAnalysisResponse,
+  EarningsCallSearchResponse,
+  EarningsCallSearchResult,
   FilingBriefResponse,
   OfficialYouTubeChannelResponse,
   SecFilingDiffResponse,
@@ -58,6 +61,7 @@ export const SecFilingsAndCallCard: React.FC<Props> = ({
   const mountedRef = useRef(true);
   const symbolRef = useRef(symbol);
   symbolRef.current = symbol;
+  const callCardRef = useRef<HTMLDivElement | null>(null);
 
   const [filingsRes, setFilingsRes] = useState<SecFilingsResponse | null>(null);
   const [filingsLoading, setFilingsLoading] = useState(false);
@@ -75,6 +79,14 @@ export const SecFilingsAndCallCard: React.FC<Props> = ({
   const [quarterLabel, setQuarterLabel] = useState("");
   const [callLoading, setCallLoading] = useState(false);
   const [callError, setCallError] = useState<string | null>(null);
+
+  const [callSearchOpen, setCallSearchOpen] = useState(false);
+  const [callSearchQuery, setCallSearchQuery] = useState("");
+  const [callSearchLoading, setCallSearchLoading] = useState(false);
+  const [callSearchError, setCallSearchError] = useState<string | null>(null);
+  const [callSearchRes, setCallSearchRes] = useState<EarningsCallSearchResponse | null>(null);
+  const [analyzingVideoId, setAnalyzingVideoId] = useState<string | null>(null);
+  const [brokenThumbs, setBrokenThumbs] = useState<Record<string, boolean>>({});
 
   const [followingYt, setFollowingYt] = useState(false);
   const [ytRefreshLoading, setYtRefreshLoading] = useState(false);
@@ -104,6 +116,13 @@ export const SecFilingsAndCallCard: React.FC<Props> = ({
     setTranscriptText("");
     setQuarterLabel("");
     setCallError(null);
+    setCallSearchOpen(false);
+    setCallSearchQuery("");
+    setCallSearchLoading(false);
+    setCallSearchError(null);
+    setCallSearchRes(null);
+    setAnalyzingVideoId(null);
+    setBrokenThumbs({});
     setYtError(null);
     setFilingDiff(null);
     setDiffLoadingForm(null);
@@ -185,6 +204,62 @@ export const SecFilingsAndCallCard: React.FC<Props> = ({
     } finally {
       if (mountedRef.current && symbolRef.current === reqSymbol) {
         setSummarizingAcc(null);
+      }
+    }
+  };
+
+  const handleSearchCalls = async (customQuery?: string, scrollIntoView = false) => {
+    const reqSymbol = symbol;
+    setCallSearchOpen(true);
+    setCallSearchLoading(true);
+    setCallSearchError(null);
+    setCallError(null);
+    if (scrollIntoView) {
+      window.setTimeout(() => {
+        callCardRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
+      }, 40);
+    }
+    try {
+      const res = await api.searchEarningsCalls(reqSymbol, customQuery, 8);
+      if (!mountedRef.current || symbolRef.current !== reqSymbol) return;
+      setCallSearchRes(res);
+      setCallSearchQuery(res.query);
+    } catch (err) {
+      if (!mountedRef.current || symbolRef.current !== reqSymbol) return;
+      setCallSearchError(err instanceof Error ? err.message : "Failed to search YouTube calls");
+    } finally {
+      if (mountedRef.current && symbolRef.current === reqSymbol) {
+        setCallSearchLoading(false);
+      }
+    }
+  };
+
+  const handleAnalyzeSearchResult = async (item: EarningsCallSearchResult) => {
+    const reqSymbol = symbol;
+    setAnalyzingVideoId(item.video_id);
+    setCallLoading(true);
+    setCallError(null);
+    try {
+      const res = await api.analyzeEarningsCall(reqSymbol, {
+        youtube_url: item.video_url,
+        quarter_label: item.inferred_quarter || undefined,
+        force_refresh: true,
+      });
+      if (!mountedRef.current || symbolRef.current !== reqSymbol) return;
+      setCallBrief(res);
+      setCallSearchOpen(false);
+      setCallInputOpen(false);
+    } catch (err) {
+      if (!mountedRef.current || symbolRef.current !== reqSymbol) return;
+      setCallError(
+        err instanceof Error
+          ? `${err.message} — try another result or paste a transcript.`
+          : "Failed to analyze selected earnings call"
+      );
+    } finally {
+      if (mountedRef.current && symbolRef.current === reqSymbol) {
+        setAnalyzingVideoId(null);
+        setCallLoading(false);
       }
     }
   };
@@ -337,14 +412,25 @@ export const SecFilingsAndCallCard: React.FC<Props> = ({
               </button>
             </>
           )}
+          <button
+            type="button"
+            disabled={callSearchLoading}
+            onClick={() => void handleSearchCalls(undefined, true)}
+            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/40 text-amber-200 font-semibold transition disabled:opacity-50"
+            title="Search YouTube for earnings calls and analyze inline"
+          >
+            <Search className={`w-3 h-3 ${callSearchLoading ? "animate-pulse" : ""}`} />
+            {callSearchLoading ? "Searching..." : "Search Calls"}
+          </button>
           {officialYoutube?.search_url && (
             <a
               href={officialYoutube.search_url}
               target="_blank"
               rel="noopener noreferrer"
               className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-300 font-medium transition"
+              title="Open YouTube search in a new tab"
             >
-              Search Calls <ExternalLink className="w-3 h-3" />
+              YouTube <ExternalLink className="w-3 h-3" />
             </a>
           )}
           <button
@@ -675,7 +761,7 @@ export const SecFilingsAndCallCard: React.FC<Props> = ({
         </div>
 
         {/* Right: Earnings Call Transcript / YouTube Call Analyzer */}
-        <div className="bg-slate-900/70 border border-slate-800 rounded-xl p-4 space-y-3.5">
+        <div ref={callCardRef} className="bg-slate-900/70 border border-slate-800 rounded-xl p-4 space-y-3.5 scroll-mt-24">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-2">
               <Mic className="w-4 h-4 text-amber-400 shrink-0" />
@@ -684,24 +770,179 @@ export const SecFilingsAndCallCard: React.FC<Props> = ({
                   Earnings Call Transcript &amp; Q&amp;A Analyzer
                 </h3>
                 <p className="text-[11px] text-slate-400">
-                  Analyze a YouTube earnings call link or paste a call transcript with Gemini
+                  Find a YouTube earnings call in 1 click or paste a link / transcript for Gemini
                 </p>
               </div>
             </div>
 
-            <button
-              type="button"
-              onClick={() => setCallInputOpen((v) => !v)}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/40 text-amber-200 text-xs font-semibold transition"
-            >
-              <Sparkles className="w-3.5 h-3.5" />
-              {callInputOpen ? "Hide Form" : callBrief ? "Analyze New Call" : "Analyze Call"}
-            </button>
+            <div className="flex flex-wrap items-center gap-1.5">
+              <button
+                type="button"
+                disabled={callSearchLoading}
+                onClick={() => {
+                  if (callSearchOpen && callSearchRes) {
+                    setCallSearchOpen(false);
+                  } else {
+                    void handleSearchCalls(callSearchQuery || undefined, false);
+                  }
+                }}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-cyan-500/15 hover:bg-cyan-500/25 border border-cyan-500/40 text-cyan-200 text-xs font-semibold transition disabled:opacity-50"
+              >
+                <Search className={`w-3.5 h-3.5 ${callSearchLoading ? "animate-pulse" : ""}`} />
+                {callSearchLoading ? "Searching..." : callSearchOpen ? "Hide Search" : "Find Calls"}
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setCallInputOpen((v) => !v)}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/40 text-amber-200 text-xs font-semibold transition"
+              >
+                <Sparkles className="w-3.5 h-3.5" />
+                {callInputOpen ? "Hide Form" : callBrief ? "Paste URL / Text" : "Analyze Call"}
+              </button>
+            </div>
           </div>
 
           {callError && (
             <div className="p-2.5 rounded-lg bg-rose-500/10 border border-rose-500/35 text-xs text-rose-300">
               {callError}
+            </div>
+          )}
+
+          {callSearchOpen && (
+            <div className="p-3 rounded-lg bg-slate-950/85 border border-cyan-500/30 space-y-3 text-xs">
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  void handleSearchCalls(callSearchQuery, false);
+                }}
+                className="flex flex-wrap items-center gap-2"
+              >
+                <div className="relative flex-1 min-w-[180px]">
+                  <Search className="w-3.5 h-3.5 text-slate-500 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                  <input
+                    type="text"
+                    value={callSearchQuery}
+                    onChange={(e) => setCallSearchQuery(e.target.value)}
+                    placeholder={`${symbol} earnings call...`}
+                    className="w-full pl-8 pr-3 py-1.5 rounded-lg bg-slate-900 border border-slate-700 text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-cyan-500"
+                  />
+                </div>
+                <button
+                  type="submit"
+                  disabled={callSearchLoading}
+                  className="px-3 py-1.5 rounded-lg bg-cyan-500/20 hover:bg-cyan-500/30 border border-cyan-500/40 text-cyan-200 font-semibold disabled:opacity-50"
+                >
+                  {callSearchLoading ? "Searching..." : "Search"}
+                </button>
+                {(callSearchRes?.search_url || officialYoutube?.search_url) && (
+                  <a
+                    href={callSearchRes?.search_url || officialYoutube?.search_url}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700 text-slate-300 font-medium"
+                  >
+                    YouTube <ExternalLink className="w-3 h-3" />
+                  </a>
+                )}
+              </form>
+
+              {callSearchError && (
+                <div className="p-2 rounded bg-rose-500/10 border border-rose-500/35 text-rose-300">
+                  {callSearchError}
+                </div>
+              )}
+
+              {callSearchLoading && !callSearchRes && (
+                <div className="py-5 text-center text-slate-400">
+                  Searching YouTube for {symbol} earnings calls...
+                </div>
+              )}
+
+              {!callSearchLoading && callSearchRes && callSearchRes.results.length === 0 && (
+                <div className="py-4 text-center text-slate-500 border border-dashed border-slate-800 rounded-lg">
+                  No matching videos found. Try refining the query above or paste a URL manually.
+                </div>
+              )}
+
+              {callSearchRes && callSearchRes.results.length > 0 && (
+                <div className="space-y-2 max-h-80 overflow-y-auto pr-1">
+                  {callSearchRes.results.map((item) => {
+                    const isAnalyzingThis = analyzingVideoId === item.video_id;
+                    const thumbBroken = Boolean(brokenThumbs[item.video_id]);
+                    return (
+                      <div
+                        key={item.video_id}
+                        className="flex flex-col sm:flex-row sm:items-center gap-2.5 p-2 rounded-lg bg-slate-900/90 border border-slate-800 hover:border-slate-700 transition"
+                      >
+                        <div className="relative w-full sm:w-28 h-24 sm:h-16 rounded overflow-hidden bg-slate-950 shrink-0 flex items-center justify-center border border-slate-800">
+                          {thumbBroken ? (
+                            <Youtube className="w-5 h-5 text-slate-600" />
+                          ) : (
+                            <img
+                              src={item.thumbnail_url}
+                              alt=""
+                              loading="lazy"
+                              onError={() =>
+                                setBrokenThumbs((prev) => ({ ...prev, [item.video_id]: true }))
+                              }
+                              className="w-full h-full object-cover"
+                            />
+                          )}
+                          {item.duration_text && (
+                            <span className="absolute bottom-1 right-1 px-1 py-0.5 rounded bg-black/80 text-[10px] font-semibold text-slate-100 tabular-nums leading-none">
+                              {item.duration_text}
+                            </span>
+                          )}
+                        </div>
+
+                        <div className="flex-1 min-w-0 space-y-1">
+                          <div className="font-medium text-slate-100 leading-snug line-clamp-2">
+                            {item.title}
+                          </div>
+                          <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-[10.5px] text-slate-400">
+                            {item.channel_name && <span>{item.channel_name}</span>}
+                            {item.published_text && <span>• {item.published_text}</span>}
+                            {item.view_count_text && <span>• {item.view_count_text}</span>}
+                          </div>
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            {item.is_likely_call && (
+                              <span className="px-1.5 py-0.5 rounded bg-emerald-500/15 border border-emerald-500/40 text-emerald-300 text-[10px] font-bold">
+                                Likely Call
+                              </span>
+                            )}
+                            {item.inferred_quarter && (
+                              <span className="px-1.5 py-0.5 rounded bg-cyan-500/15 border border-cyan-500/40 text-cyan-300 text-[10px] font-semibold tabular-nums">
+                                {item.inferred_quarter}
+                              </span>
+                            )}
+                          </div>
+                        </div>
+
+                        <div className="flex sm:flex-col items-center sm:items-end gap-1.5 shrink-0">
+                          <button
+                            type="button"
+                            disabled={callLoading}
+                            onClick={() => void handleAnalyzeSearchResult(item)}
+                            className="inline-flex items-center justify-center gap-1 px-2.5 py-1.5 rounded-lg bg-amber-400 hover:bg-amber-300 text-slate-950 font-bold text-[11px] disabled:opacity-50 transition whitespace-nowrap"
+                          >
+                            <Sparkles className={`w-3 h-3 ${isAnalyzingThis ? "animate-spin" : ""}`} />
+                            {isAnalyzingThis ? "Analyzing..." : "Analyze"}
+                          </button>
+                          <a
+                            href={item.video_url}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="inline-flex items-center gap-1 px-2 py-1 rounded bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-300 text-[10.5px] font-medium whitespace-nowrap"
+                          >
+                            Watch <ExternalLink className="w-2.5 h-2.5" />
+                          </a>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
             </div>
           )}
 

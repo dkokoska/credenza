@@ -24,6 +24,7 @@ from ...core.llm import (
 )
 from ...core.url_safety import validate_outbound_url
 from .insider import SEC_HEADERS
+from .news import _clean_company_name
 from .youtube import _fetch_transcript_text, extract_video_id
 
 _CIK_TTL_SECONDS = 86400
@@ -48,6 +49,26 @@ _JSONLD_RE = re.compile(
     re.IGNORECASE | re.DOTALL,
 )
 _BLOCKED_YT_SEGMENTS = ("/watch", "/embed", "/shorts", "/playlist", "/results", "/redirect", "/share", "/feed")
+_YT_VIDEO_ID_RE = re.compile(r"^[A-Za-z0-9_-]{11}$")
+_YT_CALL_PHRASE_RE = re.compile(
+    r"(?:earnings\s+(?:conference\s+)?call|conference\s+call|earnings\s+webcast|results\s+call|q[1-4]\s+(?:fy\s*\d{2,4}|\d{4})\s+(?:earnings|results|call))",
+    re.IGNORECASE,
+)
+_YT_QUARTER_RE = re.compile(
+    r"\b(Q[1-4])\s*(?:FY\s*'?\s*(\d{2,4})|(\d{4}))\b|\b(FY)\s*'?\s*(\d{2,4})\b|\b(H[12])\s*(\d{4})\b",
+    re.IGNORECASE,
+)
+_YT_LIKELY_PUBLISHERS = (
+    "castify",
+    "earnmoar",
+    "benzinga",
+    "quartr",
+    "earnings",
+    "investor",
+    "seeking alpha",
+    "motley fool",
+    "yahoo finance",
+)
 
 
 def _get_cached_ai_local(conn: sqlite3.Connection, cache_key: str) -> Optional[Dict[str, Any]]:
@@ -963,6 +984,210 @@ def discover_official_youtube_channel(
     if found_url or (site and fetch_ok):
         _save_cached_ai_local(conn, cache_key, result, "discovery")
     return result
+
+
+def _extract_yt_initial_data(html_text: str) -> Optional[Dict[str, Any]]:
+    if not html_text:
+        return None
+    markers = (
+        "var ytInitialData =",
+        'window["ytInitialData"] =',
+        'ytInitialData"] =',
+    )
+    decoder = json.JSONDecoder()
+    for marker in markers:
+        idx = html_text.find(marker)
+        if idx == -1:
+            continue
+        brace_idx = html_text.find("{", idx + len(marker))
+        if brace_idx == -1:
+            continue
+        try:
+            obj, _ = decoder.raw_decode(html_text, brace_idx)
+            if isinstance(obj, dict):
+                return obj
+        except Exception:
+            continue
+    return None
+
+
+def _parse_duration_seconds(text: str) -> Optional[int]:
+    raw = (text or "").strip()
+    if not raw or not re.match(r"^\d+(?::\d{1,2}){1,2}$", raw):
+        return None
+    parts = [int(p) for p in raw.split(":")]
+    if len(parts) == 2:
+        return parts[0] * 60 + parts[1]
+    if len(parts) == 3:
+        return parts[0] * 3600 + parts[1] * 60 + parts[2]
+    return None
+
+
+def _infer_quarter_label(title: str) -> Optional[str]:
+    m = _YT_QUARTER_RE.search(title or "")
+    if not m:
+        return None
+    if m.group(1):
+        q = m.group(1).upper()
+        if m.group(2):
+            yr = m.group(2)
+            return f"{q} FY{yr}"
+        if m.group(3):
+            return f"{q} {m.group(3)}"
+    if m.group(4) and m.group(5):
+        yr = m.group(5)
+        return f"FY{yr}"
+    if m.group(6) and m.group(7):
+        return f"{m.group(6).upper()} {m.group(7)}"
+    return None
+
+
+def _extract_yt_text(node: Any) -> str:
+    if not isinstance(node, dict):
+        return ""
+    simple = node.get("simpleText")
+    if isinstance(simple, str) and simple.strip():
+        return simple.strip()
+    runs = node.get("runs")
+    if isinstance(runs, list):
+        return "".join(str(r.get("text") or "") for r in runs if isinstance(r, dict)).strip()
+    return ""
+
+
+def _parse_youtube_search_results(
+    html_text: str,
+    symbol: str,
+    company_name: Optional[str] = None,
+    limit: int = 8,
+) -> List[Dict[str, Any]]:
+    data = _extract_yt_initial_data(html_text)
+    if not data:
+        return []
+
+    sym = (symbol or "").strip().upper()
+    brand = _clean_company_name(company_name, sym) if company_name else None
+    sym_re = re.compile(rf"(?:\${re.escape(sym)}\b|\b{re.escape(sym)}\b)") if sym else None
+    brand_re = re.compile(rf"\b{re.escape(brand)}\b", re.IGNORECASE) if brand else None
+    brand_low = brand.lower() if brand else ""
+
+    seen_ids: set[str] = set()
+    candidates: List[Dict[str, Any]] = []
+
+    stack: List[Any] = [data]
+    while stack:
+        node = stack.pop()
+        if isinstance(node, dict):
+            vr = node.get("videoRenderer")
+            if isinstance(vr, dict):
+                vid = str(vr.get("videoId") or "").strip()
+                title = _extract_yt_text(vr.get("title"))
+                if vid and _YT_VIDEO_ID_RE.match(vid) and title and vid not in seen_ids:
+                    seen_ids.add(vid)
+                    channel_name = _extract_yt_text(vr.get("ownerText")) or _extract_yt_text(
+                        vr.get("longBylineText")
+                    )
+                    published_text = _extract_yt_text(vr.get("publishedTimeText"))
+                    duration_text = _extract_yt_text(vr.get("lengthText"))
+                    duration_seconds = _parse_duration_seconds(duration_text)
+                    view_count_text = _extract_yt_text(vr.get("shortViewCountText")) or _extract_yt_text(
+                        vr.get("viewCountText")
+                    )
+                    inferred_quarter = _infer_quarter_label(title)
+
+                    score = 0
+                    call_phrase_hit = bool(_YT_CALL_PHRASE_RE.search(title))
+                    if call_phrase_hit:
+                        score += 45
+                    if re.search(r"\b(?:earnings|q[1-4])\b", title, re.IGNORECASE):
+                        score += 20
+                    if (sym_re and sym_re.search(title.upper())) or (brand_re and brand_re.search(title)):
+                        score += 25
+                    if duration_seconds is not None:
+                        if 900 <= duration_seconds <= 7200:
+                            score += 15
+                        elif duration_seconds < 240:
+                            score -= 25
+                    ch_low = channel_name.lower()
+                    if (brand_low and brand_low in ch_low) or any(
+                        pub in ch_low for pub in _YT_LIKELY_PUBLISHERS
+                    ):
+                        score += 10
+
+                    is_likely_call = bool(
+                        call_phrase_hit and (duration_seconds is None or duration_seconds >= 600)
+                    )
+                    candidates.append(
+                        {
+                            "video_id": vid,
+                            "title": title,
+                            "channel_name": channel_name,
+                            "published_text": published_text,
+                            "duration_text": duration_text,
+                            "duration_seconds": duration_seconds,
+                            "view_count_text": view_count_text,
+                            "thumbnail_url": f"https://i.ytimg.com/vi/{vid}/hqdefault.jpg",
+                            "video_url": f"https://www.youtube.com/watch?v={vid}",
+                            "inferred_quarter": inferred_quarter,
+                            "is_likely_call": is_likely_call,
+                            "match_score": score,
+                        }
+                    )
+            for v in reversed(list(node.values())):
+                if isinstance(v, (dict, list)):
+                    stack.append(v)
+        elif isinstance(node, list):
+            stack.extend(reversed(node))
+
+    candidates.sort(key=lambda c: (c["match_score"], c["duration_seconds"] or 0), reverse=True)
+    return candidates[: max(1, min(limit, 15))]
+
+
+def search_earnings_call_videos(
+    conn: sqlite3.Connection,
+    symbol: str,
+    query: Optional[str] = None,
+    limit: int = 8,
+) -> Dict[str, Any]:
+    sym = symbol.strip().upper()
+    if not sym:
+        raise ValueError("Ticker symbol is required.")
+    row = conn.execute("SELECT name FROM stocks WHERE symbol = ?", (sym,)).fetchone()
+    raw_name = (row["name"] if row and row["name"] else "")
+    clean_name = _clean_company_name(raw_name, sym) if raw_name else None
+
+    explicit_q = (query or "").strip()
+    if explicit_q:
+        effective_query = explicit_q
+    elif clean_name and clean_name.upper() != sym:
+        effective_query = f"{clean_name} {sym} earnings call"
+    else:
+        effective_query = f"{sym} earnings call"
+
+    search_url = f"https://www.youtube.com/results?search_query={quote_plus(effective_query)}"
+    headers = {
+        **_WEB_HEADERS,
+        "Accept-Language": "en-US,en;q=0.9",
+    }
+    try:
+        resp = requests.get(search_url, headers=headers, timeout=10)
+        resp.encoding = "utf-8"
+    except requests.RequestException as exc:
+        raise ValueError(f"Could not reach YouTube search: {exc}") from exc
+    if resp.status_code != 200 or not resp.text:
+        raise ValueError(f"YouTube search returned HTTP {resp.status_code}")
+
+    results = _parse_youtube_search_results(
+        resp.text,
+        symbol=sym,
+        company_name=raw_name or clean_name,
+        limit=limit,
+    )
+    return {
+        "symbol": sym,
+        "query": effective_query,
+        "search_url": search_url,
+        "results": results,
+    }
 
 
 SEC_10Q_ATOM_URL = (

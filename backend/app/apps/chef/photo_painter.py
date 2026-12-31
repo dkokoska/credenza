@@ -4,17 +4,22 @@ from datetime import datetime, timezone
 import gc
 import importlib.util
 import io
+import json
 import os
+from pathlib import Path
 import sqlite3
+import subprocess
+import sys
 import threading
 import time
-from typing import Any, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional
 import uuid
 
 from PIL import Image, ImageOps
 
 from ...core.gpu_probe import probe_nvidia_gpu
 from ...core.llm import is_interactive_local_llm_busy
+from ...core.mem_guard import cap_torch_threads, trim_process_memory
 from . import db as chef_db
 from .db import (
     get_chef_connection,
@@ -121,6 +126,7 @@ def is_local_flux_available() -> Dict[str, Any]:
 
 
 def _configure_cuda_perf() -> None:
+    cap_torch_threads()
     try:
         import torch
 
@@ -187,6 +193,110 @@ def _load_raw_flux_pipeline(*, local_only_if_cached: bool = True) -> Any:
     return pipe
 
 
+_DEFAULT_LOAD_RAW_FLUX_PIPELINE = _load_raw_flux_pipeline
+
+
+def _should_use_flux_subprocess() -> bool:
+    if os.environ.get("CREDENZA_TESTING") == "1":
+        return False
+    if os.environ.get("CHEF_FLUX_IN_PROCESS") == "1":
+        return False
+    if _render_flux_pil_image is not _DEFAULT_RENDER_FLUX_PIL_IMAGE:
+        return False
+    if _load_raw_flux_pipeline is not _DEFAULT_LOAD_RAW_FLUX_PIPELINE:
+        return False
+    return True
+
+
+def _spawn_flux_worker_subprocess(
+    payload: Dict[str, Any],
+    *,
+    on_event: Optional[Callable[[Dict[str, Any]], None]] = None,
+    should_stop: Optional[Callable[[], bool]] = None,
+) -> Dict[str, Any]:
+    from .flux_worker import EVENT_PREFIX
+
+    backend_dir = str(Path(__file__).resolve().parents[3])
+    creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+    proc = subprocess.Popen(
+        [sys.executable, "-m", "app.apps.chef.flux_worker"],
+        cwd=backend_dir,
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        creationflags=creationflags,
+    )
+    summary: Dict[str, Any] = {
+        "completed": 0,
+        "failed": 0,
+        "deferred": False,
+        "error": "",
+        "avg_sec_per_image": 0.0,
+        "execution_mode": "gpu_pinned_4bit",
+        "gpu_batch_size": max(1, min(4, int(payload.get("gpu_batch_size") or 2))),
+    }
+    stopped_early = False
+    try:
+        if proc.stdin is not None:
+            proc.stdin.write(json.dumps(payload))
+            proc.stdin.close()
+        if proc.stdout is not None:
+            for line in proc.stdout:
+                if should_stop and should_stop():
+                    stopped_early = True
+                    summary["deferred"] = True
+                    proc.terminate()
+                    break
+                if not line.startswith(EVENT_PREFIX):
+                    continue
+                raw_json = line[len(EVENT_PREFIX) :].strip()
+                if not raw_json:
+                    continue
+                try:
+                    evt = json.loads(raw_json)
+                except Exception:
+                    continue
+                if isinstance(evt, dict):
+                    if evt.get("event") == "done":
+                        summary.update(
+                            {
+                                "completed": int(evt.get("completed") or summary["completed"]),
+                                "failed": int(evt.get("failed") or summary["failed"]),
+                                "execution_mode": str(evt.get("execution_mode") or summary["execution_mode"]),
+                                "gpu_batch_size": int(evt.get("gpu_batch_size") or summary["gpu_batch_size"]),
+                                "avg_sec_per_image": float(evt.get("avg_sec_per_image") or summary["avg_sec_per_image"]),
+                                "error": str(evt.get("error") or summary["error"]),
+                            }
+                        )
+                    if on_event:
+                        on_event(evt)
+        try:
+            proc.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.wait(timeout=5)
+    except Exception:
+        try:
+            proc.kill()
+        except Exception:
+            pass
+        raise
+    stderr_text = ""
+    if proc.stderr is not None:
+        try:
+            stderr_text = proc.stderr.read()
+        except Exception:
+            stderr_text = ""
+    if proc.returncode and not stopped_early and not summary["error"]:
+        tail = stderr_text.strip().splitlines()[-1:] if stderr_text else []
+        summary["failed"] = max(1, int(summary["failed"]))
+        summary["error"] = (tail[0] if tail else f"FLUX worker exited with code {proc.returncode}")[:280]
+    return summary
+
+
 def _load_flux_pipeline() -> Any:
     global _FLUX_PIPE
     if _FLUX_PIPE is not None:
@@ -214,6 +324,7 @@ def unload_flux_pipeline() -> None:
                 torch.cuda.empty_cache()
         except Exception:
             pass
+        trim_process_memory()
 
 
 def build_food_photo_prompt(rec: Dict[str, Any]) -> str:
@@ -290,8 +401,35 @@ def generate_dish_photo_local_flux(
     try:
         if os.environ.get("CREDENZA_TESTING") != "1" and not is_interactive_local_llm_busy():
             _release_ollama_vram_if_needed()
-        img = _render_flux_pil_image(prompt)
-        _save_generated_dish_webp(chef_conn, recipe_id, img)
+        if unload_after and _should_use_flux_subprocess():
+            saved_url: Dict[str, str] = {"url": ""}
+            worker_err: Dict[str, str] = {"msg": ""}
+
+            def _on_evt(evt: Dict[str, Any]) -> None:
+                kind = evt.get("event")
+                if kind == "saved" and evt.get("fname"):
+                    image_url = f"/api/chef/media/{evt['fname']}"
+                    update_recipe(chef_conn, recipe_id, {"image_url": image_url})
+                    saved_url["url"] = image_url
+                elif kind == "item_error" and evt.get("error"):
+                    worker_err["msg"] = str(evt["error"])
+
+            media_dir = chef_db.CHEF_MEDIA_DIR
+            media_dir.mkdir(parents=True, exist_ok=True)
+            res = _spawn_flux_worker_subprocess(
+                {
+                    "items": [[recipe_id, rec["title"], prompt]],
+                    "gpu_batch_size": 1,
+                    "media_dir": str(media_dir),
+                    "single_shot": True,
+                },
+                on_event=_on_evt,
+            )
+            if not saved_url["url"]:
+                raise RuntimeError(worker_err["msg"] or res.get("error") or "FLUX worker failed to generate photo.")
+        else:
+            img = _render_flux_pil_image(prompt)
+            _save_generated_dish_webp(chef_conn, recipe_id, img)
 
         updated = get_recipe(chef_conn, recipe_id)
         if updated is None:
@@ -714,7 +852,70 @@ def run_local_flux_photo_batch(
             if rec is not None:
                 items.append((rid, rec["title"], build_food_photo_prompt(rec)))
 
-        if items and _render_flux_pil_image is _DEFAULT_RENDER_FLUX_PIL_IMAGE:
+        if items and _should_use_flux_subprocess():
+            if respect_contention and is_interactive_local_llm_busy():
+                deferred = True
+            else:
+                _release_ollama_vram_if_needed()
+                media_dir = chef_db.CHEF_MEDIA_DIR
+                media_dir.mkdir(parents=True, exist_ok=True)
+                sub_completed = 0
+                sub_failed = 0
+
+                def _on_batch_evt(evt: Dict[str, Any]) -> None:
+                    nonlocal sub_completed, sub_failed, last_error, execution_mode, eff_gpu_bs
+                    kind = evt.get("event")
+                    if kind == "mode":
+                        execution_mode = str(evt.get("execution_mode") or execution_mode)
+                        eff_gpu_bs = int(evt.get("gpu_batch_size") or eff_gpu_bs)
+                        with _BATCH_LOCK:
+                            _BATCH_STATE["execution_mode"] = execution_mode
+                            _BATCH_STATE["gpu_batch_size"] = eff_gpu_bs
+                    elif kind == "current":
+                        with _BATCH_LOCK:
+                            _BATCH_STATE["current_title"] = str(evt.get("title") or "")
+                    elif kind == "saved" and evt.get("fname"):
+                        rid_saved = int(evt["recipe_id"])
+                        url = f"/api/chef/media/{evt['fname']}"
+                        update_recipe(chef_conn, rid_saved, {"image_url": url})
+                        sub_completed += 1
+                        with _BATCH_LOCK:
+                            _BATCH_STATE["completed"] = sub_completed
+                            _BATCH_STATE["last_image_url"] = url
+                            _BATCH_STATE["avg_sec_per_image"] = float(evt.get("avg_sec_per_image") or 0.0)
+                    elif kind == "item_error":
+                        sub_failed += 1
+                        msg = str(evt.get("error") or "")
+                        if msg:
+                            last_error = msg
+                        with _BATCH_LOCK:
+                            _BATCH_STATE["failed"] = sub_failed
+                            _BATCH_STATE["error"] = last_error
+
+                def _should_abort_batch() -> bool:
+                    with _BATCH_LOCK:
+                        if _BATCH_STATE["stop_requested"]:
+                            return True
+                    return bool(respect_contention and is_interactive_local_llm_busy())
+
+                res = _spawn_flux_worker_subprocess(
+                    {
+                        "items": [[rid, title_v, prompt_v] for rid, title_v, prompt_v in items],
+                        "gpu_batch_size": eff_gpu_bs,
+                        "media_dir": str(media_dir),
+                        "single_shot": False,
+                    },
+                    on_event=_on_batch_evt,
+                    should_stop=_should_abort_batch,
+                )
+                completed = max(sub_completed, int(res.get("completed") or 0))
+                failed = max(sub_failed, int(res.get("failed") or 0))
+                deferred = bool(res.get("deferred"))
+                last_error = str(res.get("error") or last_error)
+                render_sec_total = float(res.get("avg_sec_per_image") or 0.0) * completed
+                execution_mode = str(res.get("execution_mode") or execution_mode)
+                eff_gpu_bs = int(res.get("gpu_batch_size") or eff_gpu_bs)
+        elif items and _render_flux_pil_image is _DEFAULT_RENDER_FLUX_PIL_IMAGE:
             res = _run_two_phase_flux_batch(
                 chef_conn,
                 items,

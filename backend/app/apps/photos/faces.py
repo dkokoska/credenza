@@ -67,6 +67,9 @@ def _get_face_models() -> Tuple[Any, Any, str]:
     with _FACE_MODEL_LOCK:
         if _FACE_MODELS is not None:
             return _FACE_MODELS
+        from ...core.mem_guard import cap_torch_threads
+
+        cap_torch_threads()
         import torch
         from facenet_pytorch import InceptionResnetV1, MTCNN
 
@@ -86,6 +89,8 @@ def _get_face_models() -> Tuple[Any, Any, str]:
 def unload_face_models() -> None:
     """Release cached MTCNN + InceptionResnetV1 models and free CUDA VRAM."""
     global _FACE_MODELS
+    from ...core.mem_guard import trim_process_memory
+
     with _FACE_MODEL_LOCK:
         if _FACE_MODELS is None:
             return
@@ -98,6 +103,7 @@ def unload_face_models() -> None:
             torch.cuda.empty_cache()
     except Exception:
         pass
+    trim_process_memory()
 
 
 def _is_gpu_contended() -> bool:

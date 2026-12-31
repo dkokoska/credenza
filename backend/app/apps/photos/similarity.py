@@ -114,6 +114,9 @@ def _get_visual_model() -> Tuple[Any, Any, str, str]:
     with _VISUAL_MODEL_LOCK:
         if _VISUAL_MODEL_BUNDLE is not None:
             return _VISUAL_MODEL_BUNDLE
+        from ...core.mem_guard import cap_torch_threads
+
+        cap_torch_threads()
         import torch
 
         device = "cuda" if torch.cuda.is_available() else "cpu"
@@ -158,6 +161,9 @@ def _get_text_model() -> Tuple[Any, Any]:
     with _TEXT_MODEL_LOCK:
         if _TEXT_MODEL_BUNDLE is not None:
             return _TEXT_MODEL_BUNDLE
+        from ...core.mem_guard import cap_torch_threads
+
+        cap_torch_threads()
         from transformers import AutoModel, AutoProcessor
 
         processor = AutoProcessor.from_pretrained(HF_SIGLIP_MODEL_ID)
@@ -168,11 +174,13 @@ def _get_text_model() -> Tuple[Any, Any]:
 
 def unload_text_model() -> None:
     global _TEXT_MODEL_BUNDLE
+    from ...core.mem_guard import trim_process_memory
+
     with _TEXT_MODEL_LOCK:
         if _TEXT_MODEL_BUNDLE is None:
             return
         _TEXT_MODEL_BUNDLE = None
-    gc.collect()
+    trim_process_memory()
 
 
 def encode_text_query(query: str) -> np.ndarray:
@@ -215,6 +223,8 @@ def _encode_image_pil_batch(model: Any, processor: Any, device: str, kind: str, 
 
 def unload_visual_model() -> None:
     global _VISUAL_MODEL_BUNDLE
+    from ...core.mem_guard import trim_process_memory
+
     with _VISUAL_MODEL_LOCK:
         if _VISUAL_MODEL_BUNDLE is None:
             return
@@ -227,6 +237,7 @@ def unload_visual_model() -> None:
             torch.cuda.empty_cache()
     except Exception:
         pass
+    trim_process_memory()
 
 
 def _load_preview_rgb(root: Path, row: sqlite3.Row) -> Optional[Image.Image]:

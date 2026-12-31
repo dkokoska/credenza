@@ -2281,6 +2281,28 @@ export interface EarningsCallAnalysisResponse {
   generated_at: string;
 }
 
+export interface EarningsCallSearchResult {
+  video_id: string;
+  title: string;
+  channel_name: string;
+  published_text: string;
+  duration_text: string;
+  duration_seconds?: number | null;
+  view_count_text: string;
+  thumbnail_url: string;
+  video_url: string;
+  inferred_quarter?: string | null;
+  is_likely_call: boolean;
+  match_score: number;
+}
+
+export interface EarningsCallSearchResponse {
+  symbol: string;
+  query: string;
+  search_url: string;
+  results: EarningsCallSearchResult[];
+}
+
 export interface OfficialYouTubeChannelResponse {
   symbol: string;
   channel_url?: string | null;

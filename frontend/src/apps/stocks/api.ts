@@ -9,6 +9,7 @@ import type {
   CopilotMessage,
   CopilotResponse,
   EarningsCallAnalysisResponse,
+  EarningsCallSearchResponse,
   EndgameAiReviewResponse,
   EndgamePlan,
   EndgameProjectionResponse,
@@ -700,6 +701,14 @@ export const api = {
     }),
   getCachedEarningsCall: (symbol: string) =>
     request<EarningsCallAnalysisResponse | null>(`/api/stocks/${encodeURIComponent(symbol)}/earnings-call`),
+  searchEarningsCalls: (symbol: string, query?: string, limit = 8) => {
+    const params = new URLSearchParams();
+    if (query && query.trim()) params.set("q", query.trim());
+    params.set("limit", String(limit));
+    return request<EarningsCallSearchResponse>(
+      `/api/stocks/${encodeURIComponent(symbol)}/earnings-call/search?${params.toString()}`
+    );
+  },
   analyzeEarningsCall: (
     symbol: string,
     payload: {

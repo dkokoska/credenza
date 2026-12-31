@@ -1480,6 +1480,7 @@ def _run_refresh_pipeline(
     include_market: bool = True,
     include_gdelt: bool = False,
     gdelt_pace_seconds: float = 5.5,
+    gdelt_budget_seconds: float = 180.0,
 ) -> Dict[str, Any]:
     """Execute the shared RSS -> Market -> (optional GDELT) refresh pipeline."""
     all_theaters = get_all_theaters(conn)
@@ -1574,7 +1575,11 @@ def _run_refresh_pipeline(
             except Exception:
                 geo_deg = True
 
+            t_gdelt_start = time.monotonic()
             for th in all_theaters:
+                if gdelt_budget_seconds > 0 and (time.monotonic() - t_gdelt_start) >= gdelt_budget_seconds:
+                    summary["gdelt_budget_exhausted"] = True
+                    break
                 if _is_gdelt_in_cooldown(datetime.now(timezone.utc)):
                     break
                 if gdelt_pace_seconds > 0:

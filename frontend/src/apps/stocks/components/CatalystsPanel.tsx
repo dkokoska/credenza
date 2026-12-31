@@ -124,7 +124,7 @@ export const CatalystsPanel: React.FC<Props> = ({ catalysts, loading }) => {
           <Newspaper className="w-4 h-4 text-cyan-400" />
           <div>
             <h3 className="text-sm font-semibold text-slate-100">Latest Ticker Headlines</h3>
-            <p className="text-[11px] text-slate-400">Live WSJ, Seeking Alpha, CNBC, MarketWatch, FT, Fed, SEC & Yahoo news</p>
+            <p className="text-[11px] text-slate-400">Ticker-matched WSJ, Seeking Alpha, CNBC, MarketWatch, FT, SEC & Yahoo news</p>
           </div>
         </div>
 

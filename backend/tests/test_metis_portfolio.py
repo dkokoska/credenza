@@ -266,3 +266,22 @@ def test_metis_portfolio_router_and_season_reset(tmp_path, monkeypatch):
     finally:
         alpha_conn.close()
         core_conn.close()
+
+
+def test_metis_portfolio_route_precedes_stocks_symbol_catchall(tmp_path, monkeypatch):
+    from app import alpha_main, main
+
+    alpha_db = tmp_path / "alpha_route.db"
+    core_db = tmp_path / "core_route.db"
+    monkeypatch.setattr(database, "DB_PATH", core_db)
+    monkeypatch.setenv("ALPHA_DB_PATH", str(alpha_db))
+    monkeypatch.setenv("CREDENZA_TESTING", "1")
+    reset_alpha_db_state()
+    database.init_db()
+
+    for label, app_obj in (("main", main.app), ("alpha_main", alpha_main.app)):
+        client = TestClient(app_obj)
+        resp = client.get("/api/stocks/metis-portfolio")
+        assert resp.status_code == 200, f"{label}: got {resp.status_code} {resp.text}"
+        assert resp.json()["season"]["name"] == "Season 1"
+

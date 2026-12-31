@@ -3,9 +3,9 @@ import {
   Activity,
   AlertTriangle,
   ArrowLeft,
+  Award,
   BarChart3,
   Briefcase,
-  Calculator,
   Calendar,
   CheckCircle2,
   ChevronDown,
@@ -48,15 +48,14 @@ import { CandlestickChart } from "../components/CandlestickChart";
 import { CatalystsPanel, daysUntil } from "../components/CatalystsPanel";
 import { CompanyProfileCard } from "../components/CompanyProfileCard";
 import { DurabilityCycleCard } from "../components/DurabilityCycleCard";
-import { FairValueCalculator } from "../components/FairValueCalculator";
 import { FundamentalChartWorkbench } from "../components/FundamentalChartWorkbench";
-import { PriceTargetCard } from "../components/PriceTargetCard";
 import { QuickHoldingModal } from "../components/QuickHoldingModal";
 import { ScoreBreakdown } from "../components/ScoreBreakdown";
 import { ScoreHistoryCard } from "../components/ScoreHistoryCard";
 import { SecFilingsAndCallCard } from "../components/SecFilingsAndCallCard";
 import { SectorPeersCard } from "../components/SectorPeersCard";
 import { StockInsiderCard } from "../components/StockInsiderCard";
+import { StockValuationStudio } from "../components/StockValuationStudio";
 import { StockYouTubeMentionsCard } from "../components/StockYouTubeMentionsCard";
 import { TechnicalLevelsGrid } from "../components/TechnicalLevelsGrid";
 import { TechnicalOverviewCard } from "../components/TechnicalOverviewCard";
@@ -122,10 +121,20 @@ interface Props {
   onPortfolioChanged?: () => Promise<void> | void;
   onExplainMetric?: (ctx: AcademyMetricContext) => void;
   onOpenTickerLab?: (symbol: string) => void;
-  onEditPt?: (symbol: string) => void;
+  initialTab?: DetailTab;
+  tabNonce?: number;
+  onOpenBookLedger?: () => void;
+  onPtPublished?: () => Promise<void> | void;
 }
 
-type DetailTab = "overview" | "technicals" | "valuation" | "fundamentals" | "catalysts";
+export type DetailTab =
+  | "overview"
+  | "technicals"
+  | "valuation"
+  | "quality"
+  | "fundamentals"
+  | "catalysts"
+  | "intel";
 
 export const StockDetailPage: React.FC<Props> = ({
   symbol,
@@ -142,20 +151,22 @@ export const StockDetailPage: React.FC<Props> = ({
   onStagePreBuy,
   onStageAndAutoPlan,
   onRemovePreBuy,
-  onSetPreBuyTargetEntry,
   onUpdatePreBuyPlan,
   onOpenPreBuyPad,
   onPortfolioChanged,
   onExplainMetric,
   onOpenTickerLab,
-  onEditPt,
+  initialTab,
+  tabNonce = 0,
+  onOpenBookLedger,
+  onPtPublished,
 }) => {
   const mountedRef = useRef(true);
   const detailReqIdRef = useRef(0);
   const prevRefreshVerRef = useRef(refreshVersion);
   const prevPriceRefreshVerRef = useRef(priceRefreshVersion);
   const [guardExpanded, setGuardExpanded] = useState(true);
-  const [detailTab, setDetailTab] = useState<DetailTab>("overview");
+  const [detailTab, setDetailTab] = useState<DetailTab>(initialTab ?? "overview");
   const [period, setPeriod] = useState("1Y");
   const [detail, setDetail] = useState<StockDetailResponse | null>(null);
   const [loading, setLoading] = useState(true);
@@ -166,7 +177,6 @@ export const StockDetailPage: React.FC<Props> = ({
   const [notesSaved, setNotesSaved] = useState(false);
   const [notesError, setNotesError] = useState<string | null>(null);
   const [togglingWatchlist, setTogglingWatchlist] = useState(false);
-  const [fairValuePrice, setFairValuePrice] = useState<number | null>(null);
   const [catalysts, setCatalysts] = useState<CatalystsResponse | null>(null);
   const [catalystsLoading, setCatalystsLoading] = useState(false);
   const [catalystsSettled, setCatalystsSettled] = useState(false);
@@ -240,15 +250,40 @@ export const StockDetailPage: React.FC<Props> = ({
   };
 
   useEffect(() => {
-    setDetailTab("overview");
-    setFairValuePrice(null);
+    setDetailTab(initialTab ?? "overview");
     setCachedMemo(null);
     setEditingPreBuy(false);
     setOfficialYoutube(null);
     setSymbolGuard(null);
     setFinraShort(null);
     setRetailBuzz(null);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [symbol]);
+
+  useEffect(() => {
+    if (tabNonce > 0 && initialTab) {
+      setDetailTab(initialTab);
+    }
+  }, [tabNonce, initialTab]);
+
+  useEffect(() => {
+    if (detail?.stock?.is_benchmark === 1) {
+      setFinraShort(null);
+      return;
+    }
+    let active = true;
+    api
+      .getFinraShortFlow(symbol, false)
+      .then((res) => {
+        if (active && mountedRef.current) setFinraShort(res);
+      })
+      .catch(() => {
+        if (active && mountedRef.current) setFinraShort(null);
+      });
+    return () => {
+      active = false;
+    };
+  }, [symbol, detail?.stock?.is_benchmark]);
 
   useEffect(() => {
     const isBench = detail?.stock?.is_benchmark === 1;
@@ -861,7 +896,7 @@ export const StockDetailPage: React.FC<Props> = ({
                           prebuyItem,
                           cachedMemo,
                           notes,
-                          fairValuePrice,
+                          fairValuePrice: durability?.price_target?.base_target ?? null,
                           durability,
                           catalysts,
                         });
@@ -882,7 +917,7 @@ export const StockDetailPage: React.FC<Props> = ({
                           prebuyItem,
                           cachedMemo,
                           notes,
-                          fairValuePrice,
+                          fairValuePrice: durability?.price_target?.base_target ?? null,
                           durability,
                           catalysts,
                         });
@@ -908,7 +943,7 @@ export const StockDetailPage: React.FC<Props> = ({
                           prebuyItem,
                           cachedMemo,
                           notes,
-                          fairValuePrice,
+                          fairValuePrice: durability?.price_target?.base_target ?? null,
                           durability,
                           catalysts,
                         });
@@ -1077,9 +1112,11 @@ export const StockDetailPage: React.FC<Props> = ({
               [
                 { id: "overview", label: "Overview", icon: <BarChart3 className="w-3.5 h-3.5" /> },
                 { id: "technicals", label: "Technicals", icon: <Activity className="w-3.5 h-3.5" /> },
-                { id: "valuation", label: "Valuation & Score", icon: <Calculator className="w-3.5 h-3.5" /> },
+                { id: "valuation", label: "Valuation", icon: <Target className="w-3.5 h-3.5" /> },
+                { id: "quality", label: "Quality & Score", icon: <Award className="w-3.5 h-3.5" /> },
                 { id: "fundamentals", label: "Fundamentals", icon: <TrendingUp className="w-3.5 h-3.5" /> },
                 { id: "catalysts", label: "Earnings & News", icon: <Calendar className="w-3.5 h-3.5" /> },
+                { id: "intel", label: "Intel & Flow", icon: <Radar className="w-3.5 h-3.5" /> },
               ] as const
             ).map((tab) => {
               const active = detailTab === tab.id;
@@ -1089,7 +1126,7 @@ export const StockDetailPage: React.FC<Props> = ({
                   role="tab"
                   aria-selected={active}
                   onClick={() => setDetailTab(tab.id)}
-                  className={`inline-flex items-center gap-2 px-4 py-2 rounded-t-lg text-xs font-semibold border-t border-x border-b-2 -mb-px transition ${
+                  className={`inline-flex items-center gap-2 px-3.5 py-2 rounded-t-lg text-xs font-semibold border-t border-x border-b-2 -mb-px transition ${
                     active
                       ? "bg-slate-900 border-t-slate-700/90 border-x-slate-700/90 border-b-cyan-400 text-cyan-300 shadow-sm"
                       : "bg-transparent border-t-transparent border-x-transparent border-b-transparent text-slate-400 hover:text-slate-200 hover:bg-slate-800/45"
@@ -1111,7 +1148,7 @@ export const StockDetailPage: React.FC<Props> = ({
                       {recent7dVideoCount} video{recent7dVideoCount > 1 ? "s" : ""} (7d)
                     </span>
                   )}
-                  {tab.id === "catalysts" && s.has_recent_form4 && (
+                  {tab.id === "intel" && s.has_recent_form4 && (
                     <span className="px-1.5 py-0.5 rounded bg-violet-500/20 border border-violet-500/35 text-violet-300 text-[10px] font-bold leading-none">
                       Form 4
                     </span>
@@ -1660,7 +1697,6 @@ export const StockDetailPage: React.FC<Props> = ({
             period={period}
             onPeriodChange={setPeriod}
             loading={loading && !!detail}
-            fairValuePrice={fairValuePrice}
             modelTargets={
               plotModelTargets && durability?.price_target
                 ? {
@@ -1700,12 +1736,6 @@ export const StockDetailPage: React.FC<Props> = ({
           </div>
 
           <InvestmentThesisCard symbol={s.symbol} />
-
-          <FinraShortFlowCard
-            symbol={s.symbol}
-            isBenchmark={s.is_benchmark === 1}
-            onLoaded={setFinraShort}
-          />
 
           <div className="grid grid-cols-1 xl:grid-cols-2 gap-5">
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
@@ -1751,15 +1781,7 @@ export const StockDetailPage: React.FC<Props> = ({
             </div>
 
             <div className="space-y-5">
-              <AnalystTargetsCard
-                targets={catalysts?.analyst_targets}
-                currentPrice={s.price}
-                fairValuePrice={fairValuePrice}
-              />
-
-              <FinnhubPulseCard symbol={s.symbol} isBenchmark={s.is_benchmark === 1} />
-
-              <div className="bg-slate-900/70 border border-slate-800 rounded-xl p-4 space-y-3">
+              <div className="bg-slate-900/70 border border-slate-800 rounded-xl p-4 space-y-3 h-full">
                 <div className="flex items-center justify-between">
                   <h3 className="text-xs font-semibold uppercase tracking-wider text-slate-300">
                     Personal Thesis & Buy Notes
@@ -1779,7 +1801,7 @@ export const StockDetailPage: React.FC<Props> = ({
                   </div>
                 )}
                 <textarea
-                  rows={4}
+                  rows={8}
                   value={notes}
                   onChange={(e) => setNotes(e.target.value)}
                   placeholder="Write your bull/bear thesis, target entry price, or catalysts..."
@@ -1867,7 +1889,7 @@ export const StockDetailPage: React.FC<Props> = ({
 
             <button
               type="button"
-              onClick={() => setDetailTab("catalysts")}
+              onClick={() => setDetailTab("intel")}
               className="text-left bg-slate-900/70 hover:bg-slate-800/70 border border-slate-800 hover:border-violet-500/40 rounded-xl p-3.5 space-y-1 transition"
             >
               <div className="text-[11px] text-slate-400">SEC EDGAR Form 4 Filings</div>
@@ -1875,7 +1897,7 @@ export const StockDetailPage: React.FC<Props> = ({
                 {s.has_recent_form4 ? "Recent Filing" : "None in Feed"}
               </div>
               <div className="text-[10px] text-violet-300/80">
-                View in Earnings &amp; News &rarr;
+                View in Intel &amp; Flow &rarr;
               </div>
             </button>
           </div>
@@ -1893,7 +1915,6 @@ export const StockDetailPage: React.FC<Props> = ({
             period={period}
             onPeriodChange={setPeriod}
             loading={loading && !!detail}
-            fairValuePrice={fairValuePrice}
             modelTargets={
               plotModelTargets && durability?.price_target
                 ? {
@@ -1917,20 +1938,21 @@ export const StockDetailPage: React.FC<Props> = ({
         </div>
       )}
 
-      {/* TAB 3: Valuation & Score */}
+      {/* TAB 3: Valuation (Unified Single-Stock Studio) */}
       {detailTab === "valuation" && (
         <div className="space-y-5">
           <div id="model-price-target">
-            <PriceTargetCard
+            <StockValuationStudio
               symbol={s.symbol}
+              stock={s}
               priceTarget={durability?.price_target}
               targetHistory={durability?.target_history}
-              loading={durabilityLoading}
+              durabilityLoading={durabilityLoading}
               wallStreetTargetFallback={catalysts?.analyst_targets?.target_mean}
               plottedOnChart={plotModelTargets}
               onTogglePlotOnChart={() => setPlotModelTargets((v) => !v)}
               onViewOnChart={() => setDetailTab("overview")}
-              onEditPt={onEditPt ? () => onEditPt(s.symbol) : undefined}
+              onOpenBookLedger={onOpenBookLedger}
               synthesizing={synthesizingPt}
               onSynthesizeEvidence={async (force = false) => {
                 setSynthesizingPt(true);
@@ -1963,26 +1985,27 @@ export const StockDetailPage: React.FC<Props> = ({
               onStageFromModel={
                 onUpdatePreBuyPlan ? (patch) => onUpdatePreBuyPlan(s.symbol, patch) : undefined
               }
+              onPtPublished={async () => {
+                await handleRefreshDurability();
+                if (onPtPublished) await onPtPublished();
+              }}
             />
           </div>
 
-          <div className="grid grid-cols-1 xl:grid-cols-2 gap-5">
-            <div className="space-y-5">
-              <ScoreBreakdown stock={s} />
-              <ScoreHistoryCard history={detail.score_history ?? []} />
-            </div>
+          <AnalystTargetsCard
+            targets={catalysts?.analyst_targets}
+            currentPrice={s.price}
+            fairValuePrice={durability?.price_target?.base_target ?? null}
+          />
+        </div>
+      )}
 
-            <div className="space-y-5">
-              <FairValueCalculator
-                stock={s}
-                initialFairValue={fairValuePrice}
-                onFairValueChange={setFairValuePrice}
-                onSetPreBuyEntry={
-                  onSetPreBuyTargetEntry ? (val) => onSetPreBuyTargetEntry(s.symbol, val) : undefined
-                }
-                currentPreBuyEntry={prebuyItem?.target_entry}
-              />
-            </div>
+      {/* TAB 4: Quality & Score */}
+      {detailTab === "quality" && (
+        <div className="space-y-5">
+          <div className="grid grid-cols-1 xl:grid-cols-2 gap-5">
+            <ScoreBreakdown stock={s} />
+            <ScoreHistoryCard history={detail.score_history ?? []} />
           </div>
 
           <DurabilityCycleCard
@@ -1994,7 +2017,7 @@ export const StockDetailPage: React.FC<Props> = ({
         </div>
       )}
 
-      {/* TAB 4: Fundamentals */}
+      {/* TAB 5: Fundamentals */}
       {detailTab === "fundamentals" && (
         <div className="space-y-4">
           <FundamentalChartWorkbench
@@ -2004,11 +2027,9 @@ export const StockDetailPage: React.FC<Props> = ({
         </div>
       )}
 
-      {/* TAB 5: Earnings & News */}
+      {/* TAB 6: Earnings & News (Primary Sources) */}
       {detailTab === "catalysts" && (
         <div className="space-y-5">
-          <CatalystsPanel catalysts={catalysts} loading={catalystsLoading} />
-
           <SecFilingsAndCallCard
             symbol={s.symbol}
             companyWebsite={catalysts?.company_profile?.website}
@@ -2016,13 +2037,28 @@ export const StockDetailPage: React.FC<Props> = ({
             onOfficialYoutubeUpdated={setOfficialYoutube}
           />
 
+          <StockYouTubeMentionsCard symbol={s.symbol} mentions={ytMentions} />
+
+          <CatalystsPanel catalysts={catalysts} loading={catalystsLoading} />
+        </div>
+      )}
+
+      {/* TAB 7: Intel & Flow */}
+      {detailTab === "intel" && (
+        <div className="space-y-5">
           <StockInsiderCard symbol={s.symbol} hasRecentForm4={s.has_recent_form4} />
 
           <AlexandriaAltDataCard symbol={s.symbol} />
 
           <FederalContractsCard symbol={s.symbol} />
 
-          <StockYouTubeMentionsCard symbol={s.symbol} mentions={ytMentions} />
+          <FinraShortFlowCard
+            symbol={s.symbol}
+            isBenchmark={s.is_benchmark === 1}
+            onLoaded={setFinraShort}
+          />
+
+          <FinnhubPulseCard symbol={s.symbol} isBenchmark={s.is_benchmark === 1} />
         </div>
       )}
 

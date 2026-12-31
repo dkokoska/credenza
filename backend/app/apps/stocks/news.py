@@ -387,6 +387,7 @@ def get_wsj_news_for_stock(
     sector: Optional[str] = None,
     conn: Optional[sqlite3.Connection] = None,
     limit: int = 8,
+    direct_only: bool = False,
 ) -> List[Dict[str, Any]]:
     sym = symbol.strip().upper()
     if not sym:
@@ -431,6 +432,9 @@ def get_wsj_news_for_stock(
             direct_hits.append(item)
             continue
 
+        if direct_only:
+            continue
+
         if target_sector:
             matched_sectors, in_title = _match_sectors(title, summary)
             if any(s.lower() == target_sector for s in matched_sectors):
@@ -449,6 +453,9 @@ def get_wsj_news_for_stock(
     # Sort each bucket newest first, then strictly direct > sector > macro.
     # Drop macro filler whenever direct company news exists.
     direct_hits.sort(key=lambda a: (a["relevance_score"], a.get("published_at") or ""), reverse=True)
+    if direct_only:
+        return direct_hits[:limit]
+
     sector_hits.sort(key=lambda a: (a["relevance_score"], a.get("published_at") or ""), reverse=True)
     macro_hits.sort(key=lambda a: (a["relevance_score"], a.get("published_at") or ""), reverse=True)
 

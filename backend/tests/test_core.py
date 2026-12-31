@@ -237,7 +237,7 @@ def test_catalysts_endpoint(temp_db, monkeypatch):
     monkeypatch.setattr(
         stocks_router,
         "get_wsj_news_for_stock",
-        lambda sym, name=None, conn=None, limit=6: [
+        lambda sym, name=None, conn=None, limit=6, direct_only=False: [
             {
                 "title": "Apple Eyes Custom Silicon Milestone",
                 "publisher": "WSJ",
