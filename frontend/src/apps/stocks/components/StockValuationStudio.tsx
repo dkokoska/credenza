@@ -958,96 +958,219 @@ export const StockValuationStudio: React.FC<Props> = ({
                   </div>
                 )}
 
-                <div className="overflow-x-auto rounded-lg border border-slate-800 bg-slate-950/60">
-                  <table className="w-full text-xs">
-                    <thead className="bg-slate-950 text-[10px] uppercase tracking-wider text-slate-400 border-b border-slate-800">
-                      <tr>
-                        <th className="py-2 px-2.5 text-left">Method</th>
-                        <th className="py-2 px-2 text-right">Weight %</th>
-                        <th className="py-2 px-2 text-right">Target Mult</th>
-                        <th className="py-2 px-2 text-right">Implied</th>
-                        <th className="py-2 px-2.5 text-left">Basis</th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-slate-800/60">
-                      {inputs.methods.map((m, idx) => {
-                        const res = draftPreview?.methods.find((r) => r.id === m.id);
-                        return (
-                          <tr key={m.id} className={m.enabled ? "" : "opacity-55"}>
-                            <td className="py-1.5 px-2.5">
-                              <label className="inline-flex items-center gap-2 cursor-pointer">
-                                <input
-                                  type="checkbox"
-                                  checked={m.enabled}
-                                  onChange={(e) =>
-                                    setInputs((prev) => {
-                                      if (!prev) return prev;
-                                      const next = [...prev.methods];
-                                      next[idx] = { ...next[idx], enabled: e.target.checked };
-                                      return { ...prev, methods: next };
-                                    })
-                                  }
-                                  className="rounded border-slate-700 bg-slate-900 accent-indigo-500"
-                                />
-                                <span className="font-semibold text-slate-200">{m.label}</span>
-                              </label>
-                            </td>
-                            <td className="py-1.5 px-2 text-right">
-                              <input
-                                type="number"
-                                min="0"
-                                max="100"
-                                step="5"
-                                value={m.weight}
-                                onChange={(e) =>
-                                  setInputs((prev) => {
-                                    if (!prev) return prev;
-                                    const next = [...prev.methods];
-                                    next[idx] = { ...next[idx], weight: Number(e.target.value) || 0 };
-                                    return { ...prev, methods: next };
-                                  })
+                {(() => {
+                  const evPerShare = currentPrice + (inputs.net_debt_per_share ?? 0);
+                  const activeMethods = (draftPreview?.methods ?? []).filter(
+                    (r) => r.enabled && r.available && r.raw_weight > 0 && r.implied_price != null
+                  );
+                  const rawWeightSum = inputs.methods.reduce(
+                    (acc, m) => acc + (m.enabled ? Number(m.weight) || 0 : 0),
+                    0
+                  );
+                  let minM: (typeof activeMethods)[number] | null = null;
+                  let maxM: (typeof activeMethods)[number] | null = null;
+                  for (const am of activeMethods) {
+                    if (!minM || (am.implied_price ?? 0) < (minM.implied_price ?? 0)) minM = am;
+                    if (!maxM || (am.implied_price ?? 0) > (maxM.implied_price ?? 0)) maxM = am;
+                  }
+                  const spreadRatio =
+                    minM && maxM && (minM.implied_price ?? 0) > 0
+                      ? (maxM.implied_price ?? 0) / (minM.implied_price ?? 1)
+                      : 1;
+                  const finalPt = draftPreview?.final_base_pt ?? null;
+                  const finalUpsidePct =
+                    finalPt != null && currentPrice > 0
+                      ? ((finalPt - currentPrice) / currentPrice) * 100
+                      : null;
+
+                  return (
+                    <>
+                      <div className="overflow-x-auto rounded-lg border border-slate-800 bg-slate-950/60">
+                        <table className="w-full text-xs">
+                          <thead className="bg-slate-950 text-[10px] uppercase tracking-wider text-slate-400 border-b border-slate-800">
+                            <tr>
+                              <th className="py-2 px-2.5 text-left">Method</th>
+                              <th className="py-2 px-2 text-right">Weight %</th>
+                              <th className="py-2 px-2 text-right">Target Mult</th>
+                              <th className="py-2 px-2 text-right">Current</th>
+                              <th className="py-2 px-2 text-right">Implied</th>
+                              <th className="py-2 px-2 text-right">Contrib</th>
+                              <th className="py-2 px-2.5 text-left">Basis</th>
+                            </tr>
+                          </thead>
+                          <tbody className="divide-y divide-slate-800/60">
+                            {inputs.methods.map((m, idx) => {
+                              const res = draftPreview?.methods.find((r) => r.id === m.id);
+                              const basisVal = res?.input_value ?? null;
+                              let curMult: number | null = null;
+                              if (currentPrice > 0 && basisVal != null && basisVal > 0) {
+                                if (m.id === "ev_ebitda" || m.id === "ev_sales") {
+                                  curMult = evPerShare > 0 ? evPerShare / basisVal : null;
+                                } else if (m.id !== "street_anchor") {
+                                  curMult = currentPrice / basisVal;
                                 }
-                                className="w-16 px-1.5 py-1 rounded bg-slate-900 border border-slate-700 text-right tabular-nums text-slate-100"
-                              />
-                            </td>
-                            <td className="py-1.5 px-2 text-right">
-                              {m.id === "street_anchor" ? (
-                                <span className="text-slate-500">—</span>
-                              ) : (
-                                <input
-                                  type="number"
-                                  min="0.5"
-                                  max="120"
-                                  step="0.5"
-                                  value={m.target_multiple ?? ""}
-                                  onChange={(e) =>
-                                    setInputs((prev) => {
-                                      if (!prev) return prev;
-                                      const next = [...prev.methods];
-                                      const raw = e.target.value.trim();
-                                      next[idx] = {
-                                        ...next[idx],
-                                        target_multiple: raw ? Number(raw) : null,
-                                      };
-                                      return { ...prev, methods: next };
-                                    })
-                                  }
-                                  className="w-16 px-1.5 py-1 rounded bg-slate-900 border border-slate-700 text-right tabular-nums text-slate-100"
-                                />
-                              )}
-                            </td>
-                            <td className="py-1.5 px-2 text-right tabular-nums font-bold text-slate-100">
-                              {res?.implied_price != null ? fmtPrice(res.implied_price) : "—"}
-                            </td>
-                            <td className="py-1.5 px-2.5 text-[11px] text-slate-400">
-                              {res?.available ? res.formula_text : res?.unavailable_reason || "—"}
-                            </td>
-                          </tr>
-                        );
-                      })}
-                    </tbody>
-                  </table>
-                </div>
+                              }
+                              const rowVsNow =
+                                res?.implied_price != null && currentPrice > 0
+                                  ? ((res.implied_price - currentPrice) / currentPrice) * 100
+                                  : null;
+                              const isActiveRow = Boolean(
+                                res?.enabled && res.available && res.effective_weight_pct > 0 && res.implied_price != null
+                              );
+                              const contribUsd = isActiveRow
+                                ? ((res?.implied_price ?? 0) * (res?.effective_weight_pct ?? 0)) / 100
+                                : null;
+
+                              return (
+                                <tr key={m.id} className={m.enabled ? "" : "opacity-55"}>
+                                  <td className="py-1.5 px-2.5">
+                                    <label className="inline-flex items-center gap-2 cursor-pointer">
+                                      <input
+                                        type="checkbox"
+                                        checked={m.enabled}
+                                        onChange={(e) =>
+                                          setInputs((prev) => {
+                                            if (!prev) return prev;
+                                            const next = [...prev.methods];
+                                            next[idx] = { ...next[idx], enabled: e.target.checked };
+                                            return { ...prev, methods: next };
+                                          })
+                                        }
+                                        className="rounded border-slate-700 bg-slate-900 accent-indigo-500"
+                                      />
+                                      <span className="font-semibold text-slate-200">{m.label}</span>
+                                    </label>
+                                  </td>
+                                  <td className="py-1.5 px-2 text-right">
+                                    <input
+                                      type="number"
+                                      min="0"
+                                      max="100"
+                                      step="5"
+                                      value={m.weight}
+                                      onChange={(e) =>
+                                        setInputs((prev) => {
+                                          if (!prev) return prev;
+                                          const next = [...prev.methods];
+                                          next[idx] = { ...next[idx], weight: Number(e.target.value) || 0 };
+                                          return { ...prev, methods: next };
+                                        })
+                                      }
+                                      className="w-16 px-1.5 py-1 rounded bg-slate-900 border border-slate-700 text-right tabular-nums text-slate-100"
+                                    />
+                                  </td>
+                                  <td className="py-1.5 px-2 text-right">
+                                    {m.id === "street_anchor" ? (
+                                      <span className="text-slate-500">—</span>
+                                    ) : (
+                                      <input
+                                        type="number"
+                                        min="0.5"
+                                        max="120"
+                                        step="0.5"
+                                        value={m.target_multiple ?? ""}
+                                        onChange={(e) =>
+                                          setInputs((prev) => {
+                                            if (!prev) return prev;
+                                            const next = [...prev.methods];
+                                            const raw = e.target.value.trim();
+                                            next[idx] = {
+                                              ...next[idx],
+                                              target_multiple: raw ? Number(raw) : null,
+                                            };
+                                            return { ...prev, methods: next };
+                                          })
+                                        }
+                                        className="w-16 px-1.5 py-1 rounded bg-slate-900 border border-slate-700 text-right tabular-nums text-slate-100"
+                                      />
+                                    )}
+                                  </td>
+                                  <td className="py-1.5 px-2 text-right tabular-nums text-slate-400">
+                                    {curMult != null ? `${curMult.toFixed(1)}x` : "—"}
+                                  </td>
+                                  <td className="py-1.5 px-2 text-right tabular-nums">
+                                    <div className="font-bold text-slate-100">
+                                      {res?.implied_price != null ? fmtPrice(res.implied_price) : "—"}
+                                    </div>
+                                    {rowVsNow != null && (
+                                      <div className={`text-[10px] ${rowVsNow >= 0 ? "text-emerald-400" : "text-rose-400"}`}>
+                                        {rowVsNow >= 0 ? "+" : ""}{rowVsNow.toFixed(0)}%
+                                      </div>
+                                    )}
+                                  </td>
+                                  <td className="py-1.5 px-2 text-right tabular-nums">
+                                    {contribUsd != null ? (
+                                      <div>
+                                        <div className="font-semibold text-cyan-200">{fmtPrice(contribUsd)}</div>
+                                        <div className="text-[10px] text-slate-500">{res?.effective_weight_pct.toFixed(0)}% wt</div>
+                                      </div>
+                                    ) : (
+                                      <span className="text-slate-600">—</span>
+                                    )}
+                                  </td>
+                                  <td className="py-1.5 px-2.5 text-[11px] text-slate-400">
+                                    {res?.available ? res.formula_text : res?.unavailable_reason || "—"}
+                                  </td>
+                                </tr>
+                              );
+                            })}
+                          </tbody>
+                          <tfoot className="bg-slate-950 border-t border-slate-700/80 text-xs">
+                            <tr>
+                              <td className="py-2 px-2.5 font-bold text-slate-200">
+                                Blended Multiples PT
+                              </td>
+                              <td className="py-2 px-2 text-right tabular-nums">
+                                <span className={`font-bold ${Math.abs(rawWeightSum - 100) < 0.1 ? "text-emerald-300" : "text-amber-300"}`}>
+                                  {rawWeightSum.toFixed(0)}%
+                                </span>
+                                {Math.abs(rawWeightSum - 100) >= 0.1 && (
+                                  <div className="text-[9.5px] text-amber-300/90">Auto-norm</div>
+                                )}
+                              </td>
+                              <td colSpan={2} className="py-2 px-2 text-right text-[11px] text-slate-400">
+                                {draftPreview?.raw_blended_pt != null && (inputs.cyclical_haircut_pct > 0 || inputs.mos_discount_pct > 0) ? (
+                                  <span>Raw <strong className="text-slate-200 tabular-nums">{fmtPrice(draftPreview.raw_blended_pt)}</strong> →</span>
+                                ) : (
+                                  <span>Base PT</span>
+                                )}
+                              </td>
+                              <td className="py-2 px-2 text-right tabular-nums">
+                                <div className="text-sm font-bold text-emerald-300">
+                                  {finalPt != null ? fmtPrice(finalPt) : "—"}
+                                </div>
+                                {finalUpsidePct != null && (
+                                  <div className={`text-[10px] font-semibold ${finalUpsidePct >= 0 ? "text-emerald-400" : "text-rose-400"}`}>
+                                    {finalUpsidePct >= 0 ? "+" : ""}{finalUpsidePct.toFixed(1)}%
+                                  </div>
+                                )}
+                              </td>
+                              <td colSpan={2} className="py-2 px-2.5 text-[11px] text-slate-300 tabular-nums">
+                                {draftPreview?.bear_pt != null && draftPreview?.bull_pt != null ? (
+                                  <span>
+                                    Bear <strong className="text-rose-300">{fmtPrice(draftPreview.bear_pt)}</strong>
+                                    {" · "}Base <strong className="text-emerald-300">{fmtPrice(finalPt)}</strong>
+                                    {" · "}Bull <strong className="text-cyan-300">{fmtPrice(draftPreview.bull_pt)}</strong>
+                                  </span>
+                                ) : (
+                                  <span className="text-slate-500">—</span>
+                                )}
+                              </td>
+                            </tr>
+                          </tfoot>
+                        </table>
+                      </div>
+
+                      {spreadRatio >= 2.2 && minM && maxM && (
+                        <div className="rounded-lg border border-amber-500/35 bg-amber-950/25 px-3 py-2 text-[11px] text-amber-200">
+                          <strong>Wide method spread ({spreadRatio.toFixed(1)}×):</strong>{" "}
+                          {minM.label} ({fmtPrice(minM.implied_price)}) vs. {maxM.label} ({fmtPrice(maxM.implied_price)}).
+                          Heavy CapEx, cyclical margins, or balance-sheet shifts can skew one multiple sharply—review weights or cross-check with DCF / SOTP.
+                        </div>
+                      )}
+                    </>
+                  );
+                })()}
 
                 <div className="flex flex-wrap items-end gap-3">
                   <label className="inline-flex items-center gap-2 text-slate-300 pb-1.5 cursor-pointer">

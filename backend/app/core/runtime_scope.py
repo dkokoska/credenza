@@ -175,6 +175,7 @@ BRIEFCASE_ALLOWED_JOB_IDS: frozenset[str] = frozenset(
     {
         "sitroom_intel_refresh",
         "sitroom_local_triage",
+        "sitroom_wire_synthesis",
         "sitroom_video_summaries",
         "metis_proactive_pulse",
     }

@@ -143,6 +143,18 @@ APP_DEFINITIONS: List[AppDefinition] = [
                 max_interval_sec=14400,
             ),
             BackgroundJobDefinition(
+                id="sitroom_wire_synthesis",
+                app_id="sitroom",
+                name="Briefcase Intel Wire Auto-Synthesis",
+                description="Automatically clusters and synthesizes top Intel Wire stories (including US Domestic / infrastructure alerts) on your local model to feed Theaters, Homeland, and Local Safety Watch.",
+                default_enabled=False,
+                requires_local_llm=True,
+                lane="batch_gpu",
+                default_interval_sec=1800,
+                min_interval_sec=300,
+                max_interval_sec=14400,
+            ),
+            BackgroundJobDefinition(
                 id="sitroom_video_summaries",
                 app_id="sitroom",
                 name="Briefcase Local Video Summaries",

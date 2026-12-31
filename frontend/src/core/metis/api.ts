@@ -28,6 +28,7 @@ import type {
   MetisLocalAudioResponse,
   MetisListenPin,
   MetisMemory,
+  MetisNudge,
   MetisNoonerEdition,
   MetisNoonerLatestResponse,
   MetisPendingAction,
@@ -405,6 +406,24 @@ export const metisApi = {
         read_only: Boolean(payload?.read_only),
       }),
     }),
+
+  rateNudge: (nudgeId: number, rating: 1 | -1) =>
+    request<{ ok: boolean; nudge_id: number; category: string; rating: number }>(
+      `/api/metis/nudges/${nudgeId}/feedback`,
+      {
+        method: "POST",
+        body: JSON.stringify({ rating }),
+      }
+    ),
+
+  generateSpark: (flavor?: string) =>
+    request<{ ok: boolean; nudge: MetisNudge | null }>(
+      "/api/metis/sparks/generate",
+      {
+        method: "POST",
+        body: JSON.stringify({ flavor: flavor ?? null }),
+      }
+    ),
 
   runBriefing: (briefType?: "morning" | "day_wrap" | "nooner") =>
     request<{ created: number; quiet_hours: boolean }>(

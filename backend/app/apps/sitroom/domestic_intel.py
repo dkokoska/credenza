@@ -2057,11 +2057,274 @@ def fetch_us_chatter_vs_reality(
     return dict(result)
 
 
+def collect_domestic_wire_alerts(
+    conn: sqlite3.Connection,
+    *,
+    state_code: str = "",
+    locations: Optional[List[str]] = None,
+) -> Dict[str, Any]:
+    """Collect cached US domestic wire syntheses + unsynthesized infra-emergency clusters.
+
+    Flags any alert touching the user's Local Safety Watch state/locations (`local_state_match`).
+    Strictly offline/cache-only (zero HTTP or LLM calls).
+    """
+    from .ai_brief import cluster_osint_articles, get_cached_wire_syntheses
+    from .theaters import US_STATE_NAME_TO_CODE, extract_us_states, is_infra_emergency_text
+
+    st_code = str(state_code or "").strip().upper()
+    st_name = next((k for k, v in US_STATE_NAME_TO_CODE.items() if v == st_code), "")
+    loc_terms = [str(loc or "").split(",")[0].strip().lower() for loc in (locations or []) if str(loc or "").strip()]
+
+    def _matches_local(states: List[str], blob: str) -> bool:
+        if not st_code and not loc_terms:
+            return False
+        if st_code and st_code in states:
+            return True
+        low = blob.lower()
+        has_state_name = bool(st_name and re.search(rf"\b{re.escape(st_name)}\b", low))
+        if has_state_name:
+            return True
+        has_state_postal = bool(st_code and re.search(rf",\s+{re.escape(st_code)}\b", blob))
+        for lt in loc_terms:
+            if len(lt) >= 4 and re.search(rf"\b{re.escape(lt)}\b", low):
+                # Require state corroboration when matching a city/location token from a "City, ST" watch
+                if not st_code or has_state_postal or has_state_name:
+                    return True
+        return False
+
+    items: List[Dict[str, Any]] = []
+    seen_keys: set[str] = set()
+
+    # 1. Cached synthesized briefs for us_domestic (or any brief with matching state/infra emergency)
+    try:
+        for ws in get_cached_wire_syntheses(conn, theater="us_domestic", max_age_hours=72, limit=16):
+            ck = str(ws.get("cluster_key") or "").strip()
+            if not ck or ck in seen_keys:
+                continue
+            seen_keys.add(ck)
+            states = [str(s).upper() for s in (ws.get("affected_states") or [])]
+            blob = " ".join(
+                [
+                    str(ws.get("headline") or ""),
+                    str(ws.get("what_happened") or ""),
+                    " ".join(str(p) for p in (ws.get("confirmed_points") or [])),
+                ]
+            )
+            matched = _matches_local(states, blob)
+            entry = dict(ws)
+            entry["local_state_match"] = matched
+            items.append(entry)
+    except Exception:
+        pass
+
+    # 2. Scan cached us_domestic RSS articles so fresh corroborated infra emergencies appear immediately
+    try:
+        rss_snap = _load_snapshot(conn, "rss_articles")
+        arts: List[Dict[str, Any]] = []
+        if rss_snap is not None:
+            raw = rss_snap[1]
+            if isinstance(raw, dict):
+                arts = list(raw.get("articles") or [])
+            elif isinstance(raw, list):
+                arts = list(raw)
+        us_arts = [a for a in arts if isinstance(a, dict) and str(a.get("theater") or "") == "us_domestic"]
+        if us_arts:
+            for cl in cluster_osint_articles(us_arts):
+                ck = str(cl.get("cluster_key") or "")
+                if not ck or ck in seen_keys:
+                    continue
+                if not cl.get("is_infra_emergency") and not (
+                    int(cl.get("source_count") or 1) >= 2 and int(cl.get("max_severity_score") or 0) >= 60
+                ):
+                    continue
+                lead = cl["lead"]
+                blob = " ".join(
+                    f"{a.get('title') or ''} {a.get('summary') or ''}" for a in cl["articles"][:6]
+                )
+                states = list(cl.get("affected_states") or extract_us_states(blob))
+                matched = _matches_local(states, blob)
+                infra = bool(cl.get("is_infra_emergency") or is_infra_emergency_text(blob))
+                pubs = list(cl.get("publishers") or [])
+                sc = max(1, int(cl.get("source_count") or 1))
+                seen_keys.add(ck)
+                items.append(
+                    {
+                        "cluster_key": ck,
+                        "headline": str(lead.get("title") or "").strip(),
+                        "theater": "us_domestic",
+                        "category": "energy_infra" if infra else str(lead.get("category") or "general"),
+                        "severity": "high" if (infra and sc >= 2) else str(lead.get("severity") or "elevated"),
+                        "corroboration_grade": "HIGH" if sc >= 4 else ("MODERATE" if sc >= 2 else "LOW"),
+                        "source_count": sc,
+                        "what_happened": f"{sc} outlet(s) reporting: {str(lead.get('title') or '').strip()}.",
+                        "confirmed_points": [
+                            f"{a.get('publisher') or 'Wire'}: {a.get('title') or ''}"
+                            for a in cl["articles"][:3]
+                        ],
+                        "disputed_or_unclear": ["Pending local auto-synthesis cycle for full cross-source breakdown."],
+                        "market_angle": "",
+                        "affected_states": states,
+                        "infra_emergency": infra,
+                        "local_state_match": matched,
+                        "auto_synthesized": False,
+                        "lead_url": str(lead.get("link") or lead.get("url") or "").strip(),
+                        "lead_published_at": str(lead.get("published_at") or "").strip(),
+                        "publishers": pubs,
+                        "model_used": "cluster-preview",
+                        "cached": True,
+                        "generated_at": str(lead.get("published_at") or datetime.now(timezone.utc).isoformat()),
+                    }
+                )
+    except Exception:
+        pass
+
+    sev_rank = {"critical": 4, "high": 3, "elevated": 2, "moderate": 1}
+    items.sort(
+        key=lambda x: (
+            1 if x.get("local_state_match") else 0,
+            1 if x.get("infra_emergency") else 0,
+            sev_rank.get(str(x.get("severity") or "moderate").lower(), 1),
+            int(x.get("source_count") or 1),
+            str(x.get("generated_at") or ""),
+        ),
+        reverse=True,
+    )
+    items = items[:10]
+    return {
+        "items": items,
+        "infra_emergency_count": sum(1 for i in items if i.get("infra_emergency")),
+        "local_state_match_count": sum(1 for i in items if i.get("local_state_match")),
+        "state_code": st_code,
+    }
+
+
+def _score_to_homeland_level(score: int) -> str:
+    if score >= 78:
+        return "CRITICAL"
+    if score >= 58:
+        return "HIGH"
+    if score >= 38:
+        return "ELEVATED"
+    return "WATCH"
+
+
+def _apply_wire_alerts_to_ground_truth(
+    gt_out: Dict[str, Any],
+    wire_bundle: Dict[str, Any],
+) -> Tuple[Dict[str, Any], List[Dict[str, Any]]]:
+    """Fold domestic wire syntheses & infra emergencies into Ground Truth Index v2 & Directives."""
+    items = list(wire_bundle.get("items") or [])
+    st_code = str(wire_bundle.get("state_code") or "")
+
+    ntas = gt_out.get("ntas_status") or {}
+    ntas_comp = 80 if ntas.get("status") == "imminent" else (55 if ntas.get("status") == "elevated" else 14)
+    fema_cnt = int((gt_out.get("fema_summary") or {}).get("count_30d") or 0)
+    fema_comp = min(78, 16 + fema_cnt * 4)
+    ics_sum = gt_out.get("cisa_ics_summary") or {}
+    ics_cnt = int(ics_sum.get("count_14d") or 0)
+    ics_grid = int(ics_sum.get("grid_energy_14d") or 0)
+    ics_comp = min(72, 18 + ics_cnt * 4 + ics_grid * 3)
+
+    total_unrest = int(gt_out.get("peaceful_count") or 0) + int(gt_out.get("intervention_count") or 0) + int(gt_out.get("violent_count") or 0)
+    violent_share = ((int(gt_out.get("violent_count") or 0) * 2 + int(gt_out.get("intervention_count") or 0)) / max(1, total_unrest)) * 100.0
+    surge_bonus = max(0.0, min(28.0, float(gt_out.get("vs_baseline_pct") or 0.0) * 0.28))
+    unrest_comp = min(88.0, 14.0 + violent_share * 0.65 + surge_bonus)
+
+    # 5th pillar: Infrastructure / Domestic Wire Emergencies
+    infra_wire_comp = 14.0
+    has_corrob_infra = False
+    has_local_infra = False
+    extra_hi_cnt = 0
+    for it in items:
+        sc = max(1, int(it.get("source_count") or 1))
+        if it.get("infra_emergency"):
+            if sc >= 2:
+                has_corrob_infra = True
+                infra_wire_comp = max(infra_wire_comp, 40.0)
+            else:
+                infra_wire_comp = max(infra_wire_comp, 30.0)
+            if it.get("local_state_match"):
+                has_local_infra = True
+                infra_wire_comp += 16.0
+        elif str(it.get("severity") or "").lower() in ("high", "critical") and sc >= 2:
+            extra_hi_cnt += 1
+    infra_wire_comp = min(88.0, infra_wire_comp + min(20.0, extra_hi_cnt * 10.0))
+
+    weighted = (
+        ntas_comp * 0.20
+        + fema_comp * 0.20
+        + ics_comp * 0.15
+        + unrest_comp * 0.25
+        + infra_wire_comp * 0.20
+    )
+    max_pillar = max(ntas_comp, fema_comp, ics_comp, unrest_comp, infra_wire_comp)
+    floor_val = 0.0
+    floor_reason = ""
+    if max_pillar >= 55:
+        floor_val = max_pillar * 0.72
+        floor_reason = "Single-domain high-water floor"
+    if has_local_infra or has_corrob_infra:
+        infra_floor = 52.0 if has_local_infra else 46.0
+        if infra_floor > floor_val:
+            floor_val = infra_floor
+            floor_reason = (
+                f"Active infrastructure emergency matching {st_code}"
+                if has_local_infra and st_code
+                else "Corroborated multi-state infrastructure emergency"
+            )
+
+    final_idx = int(round(max(8.0, min(100.0, max(weighted, floor_val)))))
+    if not items and gt_out.get("ground_truth_index") is not None:
+        final_idx = int(gt_out["ground_truth_index"])
+    breakdown: List[Dict[str, Any]] = [
+        {"label": "DHS NTAS (20%)", "points": round(ntas_comp * 0.20, 1), "detail": f"Status: {ntas.get('status', 'quiet')} ({ntas_comp}/100)"},
+        {"label": "OpenFEMA (20%)", "points": round(fema_comp * 0.20, 1), "detail": f"{fema_cnt} declarations / 30d ({fema_comp}/100)"},
+        {"label": "CISA ICS (15%)", "points": round(ics_comp * 0.15, 1), "detail": f"{ics_cnt} advisories / 14d ({ics_comp}/100)"},
+        {"label": "Unrest GT (25%)", "points": round(unrest_comp * 0.25, 1), "detail": f"Index {unrest_comp:.0f}/100"},
+        {"label": "Infra / Wire (20%)", "points": round(infra_wire_comp * 0.20, 1), "detail": f"{len(items)} brief(s), {int(wire_bundle.get('infra_emergency_count') or 0)} infra ({infra_wire_comp:.0f}/100)"},
+    ]
+    if floor_val > weighted and floor_reason:
+        breakdown.append({"label": "Acute Floor", "points": round(floor_val - weighted, 1), "detail": floor_reason})
+
+    gt_out["ground_truth_index"] = final_idx
+    gt_out["alert_level"] = _score_to_homeland_level(final_idx)
+    gt_out["score_breakdown"] = breakdown
+    gt_out["wire_syntheses"] = items
+    gt_out["infra_emergency_count"] = int(wire_bundle.get("infra_emergency_count") or 0)
+
+    extra_directives: List[Dict[str, Any]] = []
+    for it in items:
+        if not it.get("infra_emergency"):
+            continue
+        sc = max(1, int(it.get("source_count") or 1))
+        st_lbl = f" [States: {', '.join(it['affected_states'])}]" if it.get("affected_states") else ""
+        extra_directives.append(
+            {
+                "id": f"dir_wire_{it.get('cluster_key', 'infra')}",
+                "title": f"{it.get('headline', 'Infrastructure Emergency')}{st_lbl}",
+                "agency_or_source": f"Wire Synthesis ({sc} src)",
+                "source_tier": "wire_synthesis",
+                "tier": "acute_order" if sc >= 2 else "elevated_advisory",
+                "threat_vector": "grid_energy",
+                "published_at": str(it.get("generated_at") or ""),
+                "url": str(it.get("lead_url") or ""),
+                "summary": str(it.get("what_happened") or ""),
+                "is_recycled_guidance": False,
+                "provenance_note": (
+                    f"Corroborated across {sc} source(s)"
+                    + (f" — affects your Local Watch state ({st_code})." if it.get("local_state_match") and st_code else ".")
+                ),
+            }
+        )
+    return gt_out, extra_directives
+
+
 def _assemble_domestic_overview(
     gt: Dict[str, Any],
     directives: List[Dict[str, Any]],
     chatter: Dict[str, Any],
     *,
+    conn: Optional[sqlite3.Connection] = None,
     window: str = "90d",
     stale_refreshing: bool = False,
 ) -> Dict[str, Any]:
@@ -2081,9 +2344,29 @@ def _assemble_domestic_overview(
     gt_out = dict(gt)
     gt_out["daily_series"] = series
 
+    directives_out = list(directives)
+    if conn is not None:
+        try:
+            cfg = get_local_safety_watch_config(conn)
+            wire_bundle = collect_domestic_wire_alerts(
+                conn,
+                state_code=str(cfg.get("state_code") or ""),
+                locations=list(cfg.get("locations") or []),
+            )
+            gt_out, extra_dirs = _apply_wire_alerts_to_ground_truth(gt_out, wire_bundle)
+            existing_ids = {str(d.get("id") or "") for d in directives_out}
+            directives_out = [d for d in extra_dirs if d["id"] not in existing_ids] + directives_out
+        except Exception as exc:
+            logger.debug("Domestic wire alert enrichment skipped: %s", exc)
+    else:
+        gt_out.setdefault("alert_level", _score_to_homeland_level(int(gt_out.get("ground_truth_index") or 19)))
+        gt_out.setdefault("score_breakdown", [])
+        gt_out.setdefault("wire_syntheses", [])
+        gt_out.setdefault("infra_emergency_count", 0)
+
     return {
         "ground_truth": gt_out,
-        "directives": directives,
+        "directives": directives_out,
         "chatter": chatter,
         "updated_at": str(gt.get("updated_at") or datetime.now(timezone.utc).isoformat()),
         "stale_refreshing": bool(stale_refreshing),
@@ -2156,6 +2439,7 @@ def get_domestic_intel_overview(
                 dict(gt_snap[1]),
                 [dict(d) for d in dir_snap[1]],
                 dict(ch_snap[1]),
+                conn=conn,
                 window=win,
                 stale_refreshing=is_stale,
             )
@@ -2163,7 +2447,7 @@ def get_domestic_intel_overview(
     gt = fetch_us_domestic_ground_truth(conn, window=win, force=force)
     directives = fetch_civil_directives(conn, ground_truth=gt, force=force)
     chatter = fetch_us_chatter_vs_reality(conn, ground_truth=gt, directives=directives, force=force)
-    return _assemble_domestic_overview(gt, directives, chatter, window=win, stale_refreshing=False)
+    return _assemble_domestic_overview(gt, directives, chatter, conn=conn, window=win, stale_refreshing=False)
 
 
 # ---------------------------------------------------------------------------
@@ -2200,6 +2484,15 @@ _LOCAL_HIGH_TERMS = (
     "tornado warning",
     "flash flood warning",
     "police emergency",
+    "power grid emergency",
+    "grid emergency",
+    "rolling blackout",
+    "blackout warning",
+    "mass power outage",
+    "energy emergency",
+    "doe 202",
+    "miso emergency",
+    "pjm emergency",
     "emergency alert",
 )
 _NWS_CIVIL_EMERGENCY_EVENTS = {
@@ -2417,8 +2710,63 @@ def _fetch_nws_cap_alerts(state_code: str, now: datetime) -> Tuple[List[Dict[str
         return [], True
 
 
+_LOCAL_NON_EMERGENCY_FALSE_POSITIVE_RE = re.compile(
+    r"\b(fisherfolk|fishermen|fisheries|fishing community|fishing harbour|fishing harbor|covid-?19 lockdown|coronavirus lockdown|pandemic lockdown|sustaining livelihood)\b",
+    re.IGNORECASE,
+)
+LOCAL_WIRE_MAX_AGE_SECONDS = 48 * 3600
+
+
+def _parse_location_city_state(location_query: str, fallback_state: str = "") -> Tuple[str, str, str]:
+    """Return (city_or_place, state_code, state_name) for a Local Safety Watch location."""
+    from .theaters import US_STATE_NAME_TO_CODE
+
+    code_to_name = {v: k.title() for k, v in US_STATE_NAME_TO_CODE.items()}
+    clean = str(location_query or "").strip()
+    if not clean:
+        st_fb = str(fallback_state or "").strip().upper()
+        return "", st_fb, code_to_name.get(st_fb, "")
+
+    m = re.match(r"^([^,]+),\s*([A-Za-z]{2})$", clean)
+    if m:
+        city = m.group(1).strip()
+        st = m.group(2).strip().upper()
+        if st in code_to_name:
+            return city, st, code_to_name[st]
+    st_fb = str(fallback_state or "").strip().upper()
+    return clean, st_fb, code_to_name.get(st_fb, "")
+
+
+def _matches_local_watch_location(
+    title: str,
+    summary: str,
+    *,
+    city: str,
+    state_code: str,
+    state_name: str,
+) -> bool:
+    """Strictly verify a Local Wire item actually refers to the watched city/state."""
+    combo = f"{title} {summary}"
+    low = combo.lower()
+    if _LOCAL_NON_EMERGENCY_FALSE_POSITIVE_RE.search(combo):
+        return False
+    # Guard against Google matching "IN" as "India" instead of "Indiana"
+    if state_code == "IN" and re.search(r"\bindia\b", low) and not re.search(r"\bindiana\b", low):
+        return False
+    if city and not re.search(rf"\b{re.escape(city.lower())}\b", low):
+        return False
+    if state_name or state_code:
+        has_state_name = bool(state_name and re.search(rf"\b{re.escape(state_name.lower())}\b", low))
+        has_state_postal = bool(state_code and re.search(rf",\s+{re.escape(state_code)}\b", combo))
+        if not (has_state_name or has_state_postal):
+            return False
+    return True
+
+
 def _classify_local_breaking_item(title: str, summary: str) -> Optional[Tuple[str, str]]:
     combo = f"{title} {summary}".lower()
+    if _LOCAL_NON_EMERGENCY_FALSE_POSITIVE_RE.search(combo):
+        return None
     if any(k in combo for k in _LOCAL_CRITICAL_TERMS):
         return "public_safety", "critical"
     if _LOCAL_SPORTS_FALSE_POSITIVE_RE.search(combo):
@@ -2427,19 +2775,44 @@ def _classify_local_breaking_item(title: str, summary: str) -> Optional[Tuple[st
         if kw in combo:
             if kw in ("tornado warning", "flash flood warning"):
                 return "weather", "high"
-            if kw in ("gas leak", "boil water"):
+            if kw in (
+                "gas leak",
+                "boil water",
+                "power grid emergency",
+                "grid emergency",
+                "rolling blackout",
+                "blackout warning",
+                "mass power outage",
+                "energy emergency",
+                "doe 202",
+                "miso emergency",
+                "pjm emergency",
+            ):
                 return "infrastructure", "high"
             return "public_safety", "high"
     return None
 
 
-def _fetch_local_location_rss(location_query: str, now: datetime) -> Tuple[List[Dict[str, Any]], bool]:
+def _fetch_local_location_rss(
+    location_query: str,
+    now: datetime,
+    fallback_state: str = "",
+) -> Tuple[List[Dict[str, Any]], bool]:
     clean_loc = str(location_query or "").strip()
     if not clean_loc:
         return [], False
+    city, st_code, st_name = _parse_location_city_state(clean_loc, fallback_state=fallback_state)
+    if city and st_name and st_name.lower() not in city.lower():
+        loc_clause = f'"{city}" "{st_name}"'
+    elif city:
+        loc_clause = f'"{city}"'
+    else:
+        loc_clause = f'"{clean_loc}"'
     q = (
-        f'"{clean_loc}" ("active shooter" OR "shooting" OR "shots fired" OR "shelter in place" '
-        f'OR "lockdown" OR "evacuation" OR "campus alert" OR "emergency alert" OR "hazmat" OR "boil water") when:24h'
+        f'{loc_clause} ("active shooter" OR "shooting" OR "shots fired" OR "shelter in place" '
+        f'OR "lockdown" OR "evacuation" OR "campus alert" OR "emergency alert" OR "hazmat" '
+        f'OR "boil water" OR "power grid emergency" OR "grid emergency" OR "rolling blackout") '
+        f'-fisherfolk -fisheries -"covid-19 lockdown" when:2d'
     )
     url = f"{GOOGLE_NEWS_RSS_SEARCH_URL}?q={quote_plus(q)}&hl=en-US&gl=US&ceid=US:en"
     try:
@@ -2454,11 +2827,25 @@ def _fetch_local_location_rss(location_query: str, now: datetime) -> Tuple[List[
             summary = _clean_html(it.get("summary") or "")[:260]
             if not title or not link:
                 continue
+            # Hard 48h freshness guard so Google News archives (2020/2025/early-2026) never leak into live watch
+            pub_dt = _parse_dt(it.get("published_at"))
+            if pub_dt is None:
+                continue
+            age_sec = (now - pub_dt).total_seconds()
+            if age_sec > LOCAL_WIRE_MAX_AGE_SECONDS or pub_dt > now + timedelta(hours=6):
+                continue
+            if not _matches_local_watch_location(
+                title,
+                summary,
+                city=city,
+                state_code=st_code,
+                state_name=st_name,
+            ):
+                continue
             cls = _classify_local_breaking_item(title, summary)
             if cls is None:
                 continue
             cat, sev = cls
-            pub_dt = _parse_dt(it.get("published_at"))
             items.append(
                 {
                     "id": _stable_id("lsw", link or title),
@@ -2467,7 +2854,7 @@ def _fetch_local_location_rss(location_query: str, now: datetime) -> Tuple[List[
                     "matched_location": clean_loc,
                     "category": cat,
                     "severity": sev,
-                    "published_at": pub_dt.isoformat() if pub_dt else now.isoformat(),
+                    "published_at": pub_dt.isoformat(),
                     "url": link,
                     "summary": summary or title,
                 }
@@ -2515,6 +2902,55 @@ def _trigger_background_local_watch_refresh() -> None:
     threading.Thread(target=_worker, name="sitroom-local-watch-refresh", daemon=True).start()
 
 
+def _merge_wire_items_into_local_watch(
+    conn: sqlite3.Connection,
+    payload: Dict[str, Any],
+    cfg: Dict[str, Any],
+) -> Dict[str, Any]:
+    """Attach state-matched domestic wire / infra emergency alerts into Local Safety Watch."""
+    state_code = str(cfg.get("state_code") or "").strip().upper()
+    locs = list(cfg.get("locations") or [])
+    wire_items_out: List[Dict[str, Any]] = []
+    try:
+        wb = collect_domestic_wire_alerts(conn, state_code=state_code, locations=locs)
+        for it in wb.get("items") or []:
+            if not it.get("local_state_match"):
+                continue
+            if not it.get("infra_emergency") and str(it.get("severity") or "").lower() not in ("high", "critical"):
+                continue
+            wire_items_out.append(
+                {
+                    "id": f"lsw_wire_{it.get('cluster_key', 'alert')}",
+                    "title": str(it.get("headline") or "").strip()[:220],
+                    "source": f"Wire Synthesis ({int(it.get('source_count') or 1)} src)",
+                    "matched_location": f"{state_code} (State Match)" if state_code else "Local Watch",
+                    "category": "infrastructure" if it.get("infra_emergency") else "public_safety",
+                    "severity": str(it.get("severity") or "high").lower(),
+                    "published_at": str(it.get("generated_at") or datetime.now(timezone.utc).isoformat()),
+                    "url": _safe_http_url(str(it.get("lead_url") or "")),
+                    "summary": str(it.get("what_happened") or "")[:320],
+                }
+            )
+    except Exception:
+        wire_items_out = []
+
+    if not wire_items_out:
+        return payload
+
+    existing = list(payload.get("breaking_items") or [])
+    seen = {str(x.get("id") or "") for x in existing}
+    merged = [w for w in wire_items_out if w["id"] not in seen] + existing
+    sev_order = {"critical": 0, "high": 1, "elevated": 2}
+    merged.sort(key=lambda x: str(x.get("published_at") or ""), reverse=True)
+    merged.sort(key=lambda x: sev_order.get(str(x.get("severity") or "high"), 3))
+    out = dict(payload)
+    out["breaking_items"] = merged[:24]
+    out["active_critical_count"] = sum(
+        1 for a in (out.get("nws_alerts") or []) if a.get("category") == "civil_emergency"
+    ) + sum(1 for b in out["breaking_items"] if b.get("severity") == "critical")
+    return out
+
+
 def fetch_local_safety_watch(
     conn: sqlite3.Connection,
     *,
@@ -2535,7 +2971,8 @@ def fetch_local_safety_watch(
                 and cached_sig == sig
                 and (now - ts).total_seconds() < LOCAL_WATCH_TTL_SECONDS
             ):
-                return {**cached, "stale_refreshing": False}
+                clean_cached = {k: v for k, v in cached.items() if k != "_sig"}
+                return _merge_wire_items_into_local_watch(conn, {**clean_cached, "stale_refreshing": False}, cfg)
 
         snap = _load_snapshot(conn, "domestic_local_watch_v1")
         if snap is not None and isinstance(snap[1], dict):
@@ -2545,12 +2982,17 @@ def fetch_local_safety_watch(
                 is_stale = age >= LOCAL_WATCH_TTL_SECONDS
                 if is_stale:
                     _trigger_background_local_watch_refresh()
-                return {
-                    **snap_data,
-                    "config": cfg,
-                    "authority_links": cfg["authority_links"],
-                    "stale_refreshing": is_stale,
-                }
+                clean_snap = {k: v for k, v in snap_data.items() if k != "_sig"}
+                return _merge_wire_items_into_local_watch(
+                    conn,
+                    {
+                        **clean_snap,
+                        "config": cfg,
+                        "authority_links": cfg["authority_links"],
+                        "stale_refreshing": is_stale,
+                    },
+                    cfg,
+                )
 
     state_code = str(cfg.get("state_code") or "")
     locs = list(cfg.get("locations") or [])[:4]
@@ -2562,7 +3004,7 @@ def fetch_local_safety_watch(
 
     with ThreadPoolExecutor(max_workers=5) as pool:
         f_nws = pool.submit(_fetch_nws_cap_alerts, state_code, now) if state_code else None
-        f_locs = [pool.submit(_fetch_local_location_rss, loc, now) for loc in locs]
+        f_locs = [pool.submit(_fetch_local_location_rss, loc, now, state_code) for loc in locs]
 
         if f_nws is not None:
             nws_alerts, nws_deg = f_nws.result()
@@ -2608,4 +3050,4 @@ def fetch_local_safety_watch(
     _save_snapshot(conn, "domestic_local_watch_v1", result, now)
     with _DOMESTIC_LOCK:
         _LOCAL_WATCH_CACHE.update({"ts": now, "data": result, "sig": sig})
-    return {k: v for k, v in result.items() if k != "_sig"}
+    return _merge_wire_items_into_local_watch(conn, {k: v for k, v in result.items() if k != "_sig"}, cfg)

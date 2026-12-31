@@ -23,6 +23,7 @@ _CATEGORY_LABELS: Dict[str, Tuple[str, str]] = {
     "holding_guard": ("🛡️", "Holding Guard"),
     "prebuy": ("🎯", "Pre-Buy Zone"),
     "sitroom_watch": ("🌍", "Briefcase Watch"),
+    "sitroom_homeland": ("🏛️", "Homeland Alert"),
     "sitroom_flashpoint": ("🚨", "Confirmed Escalation"),
     "sitroom_odds_shock": ("⚡", "Odds Shock"),
     "sitroom_convergence": ("📡", "Stream Convergence"),
@@ -44,11 +45,13 @@ _ALWAYS_PUSH_CATEGORIES = {
     "timer",
     "reminder",
     "holding_guard",
+    "sitroom_homeland",
     "sitroom_flashpoint",
     "sitroom_odds_shock",
     "sitroom_convergence",
 }
 _FLASH_ESCALATION_CATEGORIES = {
+    "sitroom_homeland",
     "sitroom_flashpoint",
     "sitroom_odds_shock",
     "sitroom_convergence",
@@ -112,6 +115,10 @@ def select_telegram_nudges(
         return []
     if quiet:
         return []
+    # Sparks are strictly in-app brain candy — never push to Telegram even on "all"
+    nudges = [n for n in nudges if not str(n.get("category") or "").strip().lower().startswith("spark_")]
+    if not nudges:
+        return []
     if tg_filter == "all":
         return list(nudges)
 
@@ -137,6 +144,10 @@ def select_telegram_nudges_with_mode(
         return [], False
     tg_filter = str(cfg.get("telegram_nudge_filter") or "streamlined").strip().lower()
     if tg_filter == "off":
+        return [], False
+    # Sparks stay strictly in-app regardless of mode
+    nudges = [n for n in nudges if not str(n.get("category") or "").strip().lower().startswith("spark_")]
+    if not nudges:
         return [], False
     if not quiet:
         return select_telegram_nudges(nudges, cfg, quiet=False), False

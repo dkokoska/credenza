@@ -267,9 +267,11 @@ function evaluateMethodsForScale(
         if (eqPs > 0) {
           implied = round2(eqPs);
           available = true;
-          const ndSign =
-            netDebt >= 0 ? `- $${Math.abs(netDebt).toFixed(2)}` : `+ $${Math.abs(netDebt).toFixed(2)}`;
-          formulaText = `$${ebitda.toFixed(2)} EBITDA/sh × ${mult.toFixed(1)}x ${ndSign} NetDebt`;
+          const ndLabel =
+            netDebt >= 0
+              ? `- $${Math.abs(netDebt).toFixed(2)} Net Debt`
+              : `+ $${Math.abs(netDebt).toFixed(2)} Net Cash`;
+          formulaText = `$${ebitda.toFixed(2)} EBITDA/sh × ${mult.toFixed(1)}x ${ndLabel}`;
         } else {
           reason = "Implied equity value <= 0 after net debt";
         }
@@ -284,9 +286,11 @@ function evaluateMethodsForScale(
         if (eqPs > 0) {
           implied = round2(eqPs);
           available = true;
-          const ndSign =
-            netDebt >= 0 ? `- $${Math.abs(netDebt).toFixed(2)}` : `+ $${Math.abs(netDebt).toFixed(2)}`;
-          formulaText = `$${rev.toFixed(2)} Rev/sh × ${mult.toFixed(2)}x ${ndSign} NetDebt`;
+          const ndLabel =
+            netDebt >= 0
+              ? `- $${Math.abs(netDebt).toFixed(2)} Net Debt`
+              : `+ $${Math.abs(netDebt).toFixed(2)} Net Cash`;
+          formulaText = `$${rev.toFixed(2)} Rev/sh × ${mult.toFixed(2)}x ${ndLabel}`;
         } else {
           reason = "Implied equity value <= 0 after net debt";
         }

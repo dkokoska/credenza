@@ -134,7 +134,14 @@ export const HomePage: React.FC<Props> = ({
   const [macroHorizon, setMacroHorizon] = useState<MacroHorizonResponse | null>(null);
   const [localDigest, setLocalDigest] = useState<LocalWatchlistDigestResponse | null>(null);
   const [metisBook, setMetisBook] = useState<MetisPortfolioHomeSummary | null>(null);
-  const [morningBriefCollapsed, setMorningBriefCollapsed] = useState(false);
+  const [morningBriefCollapsed, setMorningBriefCollapsed] = useState<boolean>(() => {
+    try {
+      const raw = localStorage.getItem("alpha_home_brief_collapsed_v1");
+      return raw === null ? true : raw === "1";
+    } catch {
+      return true;
+    }
+  });
   const [localDigestLoading, setLocalDigestLoading] = useState(false);
   const [localDigestErr, setLocalDigestErr] = useState<string | null>(null);
   const [onboardingDismissed, setOnboardingDismissed] = useState<boolean>(() => {
@@ -274,6 +281,26 @@ export const HomePage: React.FC<Props> = ({
   };
 
   const tacOutlook = tacticalSignals?.tactical_outlook ?? null;
+
+  const ratesMacroSubline = useMemo(() => {
+    const parts: string[] = [];
+    const probs = macroHorizon?.fedwatch?.selected_meeting?.probabilities_pct;
+    if (probs) {
+      const top = [
+        { label: "Hold", pct: probs.no_change },
+        { label: "Cut", pct: probs.ease },
+        { label: "Hike", pct: probs.hike },
+      ].sort((a, b) => (b.pct ?? 0) - (a.pct ?? 0))[0];
+      if (top && typeof top.pct === "number" && Number.isFinite(top.pct)) {
+        parts.push(`FOMC ${top.label} ${Math.round(top.pct)}%`);
+      }
+    }
+    const eurUsd = macroHorizon?.fx_ecb?.pairs?.find((p) => p.pair === "EUR/USD");
+    if (eurUsd && typeof eurUsd.rate === "number" && Number.isFinite(eurUsd.rate)) {
+      parts.push(`EUR/USD ${eurUsd.rate.toFixed(3)}`);
+    }
+    return parts.join(" · ");
+  }, [macroHorizon]);
 
   return (
     <div className="space-y-4">
@@ -561,36 +588,43 @@ export const HomePage: React.FC<Props> = ({
           </div>
 
           {ratesAndVol.vix || ratesAndVol.us10y ? (
-            <div className="flex items-baseline justify-between gap-3 tabular-nums">
-              {ratesAndVol.vix ? (
-                <div className="min-w-0">
-                  <span className="text-[10px] text-slate-400 mr-1">VIX</span>
-                  <span className="text-base font-bold text-slate-100 leading-tight">
-                    {ratesAndVol.vix.price != null ? ratesAndVol.vix.price.toFixed(1) : "—"}
-                  </span>
-                  {ratesAndVol.vix.change_pct != null && (
-                    <span
-                      className={`ml-1 text-[10.5px] font-semibold ${
-                        ratesAndVol.vix.change_pct >= 0 ? "text-rose-400" : "text-emerald-400"
-                      }`}
-                    >
-                      {fmtPct(ratesAndVol.vix.change_pct, true)}
+            <div className="space-y-0.5 min-w-0">
+              <div className="flex items-baseline justify-between gap-3 tabular-nums">
+                {ratesAndVol.vix ? (
+                  <div className="min-w-0">
+                    <span className="text-[10px] text-slate-400 mr-1">VIX</span>
+                    <span className="text-base font-bold text-slate-100 leading-tight">
+                      {ratesAndVol.vix.price != null ? ratesAndVol.vix.price.toFixed(1) : "—"}
                     </span>
-                  )}
-                </div>
-              ) : (
-                <span className="text-[11px] text-slate-500">VIX —</span>
-              )}
+                    {ratesAndVol.vix.change_pct != null && (
+                      <span
+                        className={`ml-1 text-[10.5px] font-semibold ${
+                          ratesAndVol.vix.change_pct >= 0 ? "text-rose-400" : "text-emerald-400"
+                        }`}
+                      >
+                        {fmtPct(ratesAndVol.vix.change_pct, true)}
+                      </span>
+                    )}
+                  </div>
+                ) : (
+                  <span className="text-[11px] text-slate-500">VIX —</span>
+                )}
 
-              {ratesAndVol.us10y ? (
-                <div className="min-w-0 text-right">
-                  <span className="text-[10px] text-slate-400 mr-1">10Y</span>
-                  <span className="text-base font-bold text-slate-100 leading-tight">
-                    {ratesAndVol.us10y.price != null ? `${ratesAndVol.us10y.price.toFixed(2)}%` : "—"}
-                  </span>
+                {ratesAndVol.us10y ? (
+                  <div className="min-w-0 text-right">
+                    <span className="text-[10px] text-slate-400 mr-1">10Y</span>
+                    <span className="text-base font-bold text-slate-100 leading-tight">
+                      {ratesAndVol.us10y.price != null ? `${ratesAndVol.us10y.price.toFixed(2)}%` : "—"}
+                    </span>
+                  </div>
+                ) : (
+                  <span className="text-[11px] text-slate-500">10Y —</span>
+                )}
+              </div>
+              {ratesMacroSubline && (
+                <div className="text-[10px] text-slate-400 tabular-nums truncate">
+                  {ratesMacroSubline}
                 </div>
-              ) : (
-                <span className="text-[11px] text-slate-500">10Y —</span>
               )}
             </div>
           ) : (
@@ -602,12 +636,30 @@ export const HomePage: React.FC<Props> = ({
 
         {/* Cell 4: Pipeline (Antechamber + Screener) */}
         <div className="px-3.5 py-2.5 flex flex-col justify-between gap-1.5 min-w-0">
-          <div className="flex items-center justify-between gap-2 text-[10px] text-slate-400">
-            <span className="inline-flex items-center gap-1 font-semibold uppercase tracking-wider text-slate-300 shrink-0">
-              <Bookmark className="w-3 h-3 text-cyan-400 shrink-0" />
-              Pipeline
-            </span>
-            <span className="tabular-nums text-slate-400">{screenerPulse.total} tracked</span>
+          <div className="flex items-center justify-between gap-1.5 text-[10px] text-slate-400">
+            <div className="flex items-center gap-1.5 min-w-0">
+              <span className="inline-flex items-center gap-1 font-semibold uppercase tracking-wider text-slate-300 shrink-0">
+                <Bookmark className="w-3 h-3 text-cyan-400 shrink-0" />
+                Pipeline
+              </span>
+              <button
+                type="button"
+                onClick={() => onNavigate("stocks_agent")}
+                title="Open Alpha Quant Workbench"
+                className="px-1.5 py-0.5 rounded bg-slate-800/80 hover:bg-cyan-500/20 border border-slate-700/80 hover:border-cyan-500/50 text-[9.5px] font-semibold text-slate-300 hover:text-cyan-200 transition normal-case tracking-normal whitespace-nowrap shrink-0"
+              >
+                Quant
+              </button>
+              <button
+                type="button"
+                onClick={() => onNavigate("pt_builder")}
+                title="Open Target Lock PT Builder"
+                className="px-1.5 py-0.5 rounded bg-slate-800/80 hover:bg-cyan-500/20 border border-slate-700/80 hover:border-cyan-500/50 text-[9.5px] font-semibold text-slate-300 hover:text-cyan-200 transition normal-case tracking-normal whitespace-nowrap shrink-0"
+              >
+                Target Lock
+              </button>
+            </div>
+            <span className="tabular-nums text-slate-400 shrink-0">{screenerPulse.total} tracked</span>
           </div>
 
           <div className="flex items-baseline justify-between gap-2 text-[11px] tabular-nums">
@@ -1045,7 +1097,17 @@ export const HomePage: React.FC<Props> = ({
         localDigestError={localDigestErr}
         onRunLocalDigest={() => void handleRunLocalDigest()}
         collapsed={morningBriefCollapsed}
-        onToggleCollapsed={() => setMorningBriefCollapsed((c) => !c)}
+        onToggleCollapsed={() =>
+          setMorningBriefCollapsed((c) => {
+            const next = !c;
+            try {
+              localStorage.setItem("alpha_home_brief_collapsed_v1", next ? "1" : "0");
+            } catch {
+              // ignore storage errors
+            }
+            return next;
+          })
+        }
       />
     </div>
   );

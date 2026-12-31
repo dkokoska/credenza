@@ -613,8 +613,8 @@ def _evaluate_methods_for_scale(
                 if eq_ps > 0:
                     implied = round(eq_ps, 2)
                     available = True
-                    nd_sign = f"- ${abs(net_debt):.2f}" if net_debt >= 0 else f"+ ${abs(net_debt):.2f}"
-                    formula_text = f"${ebitda:.2f} EBITDA/sh × {mult:.1f}x {nd_sign} NetDebt"
+                    nd_label = f"- ${abs(net_debt):.2f} Net Debt" if net_debt >= 0 else f"+ ${abs(net_debt):.2f} Net Cash"
+                    formula_text = f"${ebitda:.2f} EBITDA/sh × {mult:.1f}x {nd_label}"
                 else:
                     reason = "Implied equity value <= 0 after net debt"
             else:
@@ -627,8 +627,8 @@ def _evaluate_methods_for_scale(
                 if eq_ps > 0:
                     implied = round(eq_ps, 2)
                     available = True
-                    nd_sign = f"- ${abs(net_debt):.2f}" if net_debt >= 0 else f"+ ${abs(net_debt):.2f}"
-                    formula_text = f"${rev:.2f} Rev/sh × {mult:.2f}x {nd_sign} NetDebt"
+                    nd_label = f"- ${abs(net_debt):.2f} Net Debt" if net_debt >= 0 else f"+ ${abs(net_debt):.2f} Net Cash"
+                    formula_text = f"${rev:.2f} Rev/sh × {mult:.2f}x {nd_label}"
                 else:
                     reason = "Implied equity value <= 0 after net debt"
             else:

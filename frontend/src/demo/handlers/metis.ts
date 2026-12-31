@@ -44,6 +44,7 @@ interface MetisDemoState {
     dismissed: boolean;
     thread_id: number | null;
     delivered_channels: string;
+    user_rating?: number | null;
     created_at: string;
   }>;
   memories: MetisMemory[];
@@ -1520,6 +1521,51 @@ export function handleMetisDemoRequest(req: DemoParsedRequest): unknown | undefi
 
   if (path.startsWith("/api/metis/gmail") || path.startsWith("/api/metis/telegram")) {
     return { ok: false, mode: "demo", gmail_address: "", sample_count: 0, auth_url: "#", redirect_uri: "", state: "", username: "", first_name: "", chat_id: "", chat_label: "", sent_chunks: 0 };
+  }
+
+  const fbMatch = path.match(/^\/api\/metis\/nudges\/(\d+)\/feedback$/);
+  if (fbMatch && method === "POST") {
+    const nid = Number(fbMatch[1]);
+    const rating = Number((body as { rating?: number })?.rating ?? 1);
+    const n = st.nudges.find((x) => x.id === nid);
+    if (n) n.user_rating = rating;
+    saveMetisState(st);
+    return { ok: true, nudge_id: nid, category: n?.category || "spark_debate", rating, prefs: {} };
+  }
+
+  if (path === "/api/metis/sparks/prefs" && method === "GET") {
+    return {
+      prefs: {
+        spark_debate: { flavor: "spark_debate", label: "Debate Spark", weight: 1.35, upvotes: 1, downvotes: 0 },
+        spark_hidden_gem: { flavor: "spark_hidden_gem", label: "Hidden Gem", weight: 1.0, upvotes: 0, downvotes: 0 },
+        spark_history: { flavor: "spark_history", label: "On This Day", weight: 1.0, upvotes: 0, downvotes: 0 },
+        spark_riddle: { flavor: "spark_riddle", label: "Brain Teaser", weight: 1.0, upvotes: 0, downvotes: 0 },
+        spark_curiosity: { flavor: "spark_curiosity", label: "Wildcard", weight: 1.0, upvotes: 0, downvotes: 0 },
+      },
+    };
+  }
+
+  if (path === "/api/metis/sparks/generate" && method === "POST") {
+    const id = Date.now();
+    const nudge = {
+      id,
+      dedup_key: `spark:demo:${id}`,
+      category: "spark_debate",
+      severity: "info",
+      title: "Debate Curveball: Challenge Metis on AVGO (LONG)",
+      body: "Metis holds AVGO LONG in her paper book. Steelman the opposite side and find the flaw.",
+      action_hash: "#/metis?tab=debate&mode=stock&symbol=AVGO&foil=contrarian&topic=Challenge%20Metis%20on%20AVGO%20long%20conviction",
+      read: false,
+      spoken: false,
+      dismissed: false,
+      thread_id: null,
+      delivered_channels: "ui",
+      user_rating: null,
+      created_at: nowIso(),
+    };
+    st.nudges = [nudge, ...st.nudges];
+    saveMetisState(st);
+    return { ok: true, nudge, prefs: {} };
   }
 
   if (path === "/api/live/save-transcript") {

@@ -9,7 +9,7 @@ import {
   XAxis,
   YAxis,
 } from "recharts";
-import { AlertTriangle, Briefcase, ExternalLink, MapPin, Scale, ShieldCheck } from "lucide-react";
+import { AlertTriangle, Briefcase, ExternalLink, MapPin, Scale, ShieldCheck, Sparkles } from "lucide-react";
 import { FolderTabShell } from "../../../core/components/FolderTabBar";
 import {
   CATEGORY_LABELS,
@@ -61,6 +61,7 @@ export const TheatersPage: React.FC<Props> = ({
   const [loadError, setLoadError] = useState<string | null>(null);
   const [genLoading, setGenLoading] = useState(false);
   const [genError, setGenError] = useState<string | null>(null);
+  const [showScoreBreakdown, setShowScoreBreakdown] = useState(false);
   const reqIdRef = useRef(0);
   const genReqRef = useRef(0);
   const prevRevisionRef = useRef(refresh.revision);
@@ -251,13 +252,21 @@ export const TheatersPage: React.FC<Props> = ({
                     {summary.alert_level}
                   </span>
                 </div>
-                <div className="px-3.5 py-2 flex items-center justify-between gap-2">
+                <button
+                  type="button"
+                  onClick={() => setShowScoreBreakdown((v) => !v)}
+                  title="Toggle alert score breakdown"
+                  className="px-3.5 py-2 flex items-center justify-between gap-2 hover:bg-slate-900/60 transition cursor-pointer text-left"
+                >
                   <span className="text-[10.5px] uppercase tracking-wider text-slate-400">Escalation</span>
                   <span className="font-bold tabular-nums text-slate-100">
                     {summary.escalation_score}
                     <span className="text-[10px] font-normal text-slate-500">/100</span>
+                    {(summary.score_breakdown ?? []).length > 0 && (
+                      <span className="ml-1 text-[9.5px] text-cyan-400">{showScoreBreakdown ? "▾" : "▸"}</span>
+                    )}
                   </span>
-                </div>
+                </button>
                 <div className="px-3.5 py-2 flex items-center justify-between gap-2">
                   <span className="text-[10.5px] uppercase tracking-wider text-slate-400">24h Surge</span>
                   <span
@@ -282,6 +291,25 @@ export const TheatersPage: React.FC<Props> = ({
                     </span>
                   </span>
                 </div>
+              </div>
+            )}
+            {summary && showScoreBreakdown && (summary.score_breakdown ?? []).length > 0 && (
+              <div className="px-3.5 py-2 border-t border-slate-800/80 bg-slate-950/60 flex flex-wrap gap-2 text-[11px]">
+                {(summary.score_breakdown ?? []).map((comp) => (
+                  <div
+                    key={comp.label}
+                    className={`inline-flex items-center gap-1.5 px-2 py-1 rounded border ${
+                      comp.label === "Acute Floor"
+                        ? "bg-amber-500/15 border-amber-500/40 text-amber-200"
+                        : "bg-slate-900 border-slate-800 text-slate-300"
+                    }`}
+                    title={comp.detail || comp.label}
+                  >
+                    <span className="text-slate-400">{comp.label}</span>
+                    <span className="font-bold tabular-nums text-slate-100">+{comp.points.toFixed(1)}</span>
+                    {comp.detail && <span className="text-[10px] text-slate-500 hidden sm:inline">({comp.detail})</span>}
+                  </div>
+                ))}
               </div>
             )}
           </div>
@@ -342,6 +370,71 @@ export const TheatersPage: React.FC<Props> = ({
               intelUpdatedAt={refresh.status?.last_rss_at ?? detail?.updated_at}
               onGenerate={handleGenerateSitRep}
             />
+
+            {(detail?.wire_syntheses ?? []).length > 0 && (
+              <div className="bg-[#0d1424] border border-cyan-500/25 rounded-xl p-4 space-y-2.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-cyan-300">
+                    <Sparkles className="w-4 h-4" />
+                    Auto-Synthesized Wire Briefs ({detail?.wire_syntheses?.length})
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => onNavigateHash?.(`#/sitroom/news?theater=${encodeURIComponent(theater)}`)}
+                    className="text-[11px] text-cyan-300 hover:underline cursor-pointer"
+                  >
+                    Open Intel Wire →
+                  </button>
+                </div>
+                <div className="grid grid-cols-1 lg:grid-cols-2 gap-2.5">
+                  {(detail?.wire_syntheses ?? []).map((ws) => (
+                    <div
+                      key={ws.cluster_key}
+                      className={`rounded-lg border p-3 space-y-1.5 text-xs ${
+                        ws.infra_emergency
+                          ? "bg-amber-950/20 border-amber-500/40"
+                          : "bg-slate-950/60 border-slate-800"
+                      }`}
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-1.5">
+                        <div className="flex flex-wrap items-center gap-1.5 min-w-0">
+                          <span className={`px-1.5 py-0.5 rounded border text-[9.5px] font-bold uppercase ${severityBadgeStyle(ws.severity || "elevated")}`}>
+                            {ws.severity || "elevated"}
+                          </span>
+                          {ws.infra_emergency && (
+                            <span className="px-1.5 py-0.5 rounded bg-amber-500/20 border border-amber-500/40 text-[9.5px] font-bold text-amber-200 uppercase">
+                              Infra
+                            </span>
+                          )}
+                          {(ws.affected_states ?? []).map((st) => (
+                            <span key={st} className="px-1 py-0.5 rounded bg-rose-500/15 border border-rose-500/35 text-[9.5px] font-bold text-rose-200">
+                              {st}
+                            </span>
+                          ))}
+                        </div>
+                        <span className="text-[10px] font-mono text-slate-400">
+                          {ws.corroboration_grade} · {ws.source_count} src
+                        </span>
+                      </div>
+                      <div className="font-semibold text-slate-100">{ws.headline}</div>
+                      <p className="text-[11.5px] text-slate-300 leading-relaxed">{ws.what_happened}</p>
+                      {ws.confirmed_points.length > 0 && (
+                        <ul className="list-disc pl-4 text-[11px] text-slate-400 space-y-0.5">
+                          {ws.confirmed_points.slice(0, 2).map((pt, i) => (
+                            <li key={i}>{pt}</li>
+                          ))}
+                        </ul>
+                      )}
+                      {ws.market_angle && (
+                        <div className="text-[10.5px] text-cyan-200/90 pt-0.5">
+                          <span className="font-semibold">Market angle:</span> {ws.market_angle}
+                        </div>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
 
             {import.meta.env.VITE_BRIEFCASE_STANDALONE !== "true" &&
               !detail?.alpha_locked &&

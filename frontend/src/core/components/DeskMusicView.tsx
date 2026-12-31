@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Loader2 } from "lucide-react";
+import { Disc3, Loader2, Radio } from "lucide-react";
 import { coreApi } from "../api";
 import type {
   SpotifyAlbumItem,
@@ -18,17 +18,22 @@ import { SpotifyCenterStage } from "../desk/music/SpotifyCenterStage";
 import { SpotifyLeftRail } from "../desk/music/SpotifyLeftRail";
 import { SpotifyPlayerPanel, SpotifyTopStrip } from "../desk/music/SpotifyPlayerPanel";
 import { SpotifySetupCard } from "../desk/music/SpotifySetupCard";
+import { HiFiRadioPanel, type HiFiRadioPlaybackState } from "../desk/music/HiFiRadioPanel";
 import {
   type CenterPanelTab,
   type LibraryCollection,
   findDefaultPreferredDevice,
 } from "../desk/music/musicUtils";
 
+const MUSIC_SOURCE_STORAGE_KEY = "credenza_desk_music_source";
+type DeskMusicSource = "spotify" | "radio";
+
 export interface DeskMusicViewProps {
   theme: DeskSurfaceTheme;
   isVisible: boolean;
   refreshToken?: number;
   pauseSignal?: number;
+  duckAudio?: boolean;
   onPlaybackStart?: (info: { title: string; subtitle?: string }) => void;
   onPlaybackStateChange?: (state: {
     connected: boolean;
@@ -43,9 +48,36 @@ export const DeskMusicView: React.FC<DeskMusicViewProps> = ({
   isVisible,
   refreshToken = 0,
   pauseSignal = 0,
+  duckAudio = false,
   onPlaybackStart,
   onPlaybackStateChange,
 }) => {
+  const [musicSource, setMusicSource] = useState<DeskMusicSource>(() => {
+    try {
+      const saved = localStorage.getItem(MUSIC_SOURCE_STORAGE_KEY);
+      return saved === "radio" ? "radio" : "spotify";
+    } catch {
+      return "spotify";
+    }
+  });
+  const [radioPauseSignal, setRadioPauseSignal] = useState(0);
+  const [radioPlayback, setRadioPlayback] = useState<HiFiRadioPlaybackState>({
+    isPlaying: false,
+    stationId: "rp-main",
+    stationName: "Radio Paradise — Main Mix",
+    shortName: "RP Main",
+    title: "",
+    subtitle: "",
+  });
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(MUSIC_SOURCE_STORAGE_KEY, musicSource);
+    } catch {
+      // ignore storage errors
+    }
+  }, [musicSource]);
+
   const [status, setStatus] = useState<SpotifyStatusResponse | null>(null);
   const [statusLoading, setStatusLoading] = useState(true);
   const [authBusy, setAuthBusy] = useState(false);
@@ -155,13 +187,34 @@ export const DeskMusicView: React.FC<DeskMusicViewProps> = ({
   }, [player?.is_playing]);
 
   useEffect(() => {
+    if (radioPlayback.isPlaying) {
+      onPlaybackStateChange?.({
+        connected: true,
+        isPlaying: true,
+        title: radioPlayback.title || radioPlayback.stationName,
+        subtitle: radioPlayback.subtitle || radioPlayback.shortName,
+      });
+      return;
+    }
     onPlaybackStateChange?.({
       connected,
       isPlaying: Boolean(player?.is_playing),
       title: player?.item?.name || "",
       subtitle: player?.item?.artists || player?.device?.name || "",
     });
-  }, [connected, player?.is_playing, player?.item?.name, player?.item?.artists, player?.device?.name, onPlaybackStateChange]);
+  }, [
+    radioPlayback.isPlaying,
+    radioPlayback.title,
+    radioPlayback.stationName,
+    radioPlayback.subtitle,
+    radioPlayback.shortName,
+    connected,
+    player?.is_playing,
+    player?.item?.name,
+    player?.item?.artists,
+    player?.device?.name,
+    onPlaybackStateChange,
+  ]);
 
   const loadPlayerState = useCallback(async (force = false) => {
     try {
@@ -176,6 +229,7 @@ export const DeskMusicView: React.FC<DeskMusicViewProps> = ({
         !wasPlayingRef.current &&
         Date.now() > suppressStartDetectUntilRef.current
       ) {
+        setRadioPauseSignal((n) => n + 1);
         onPlaybackStart?.({
           title: state.item?.name || "Spotify",
           subtitle: state.item?.artists || state.device?.name || "",
@@ -606,10 +660,11 @@ export const DeskMusicView: React.FC<DeskMusicViewProps> = ({
     }
   }, [refreshToken, connected, loadPlayerState, loadDevices, loadLibrary, loadQueue]);
 
-  // Mutual exclusion: pause Spotify (and silence unmuted music video) when Desk Video starts playing
+  // Mutual exclusion: pause Spotify, silence unmuted music video, and pause Hi-Fi Radio when Desk Video starts or Control Bar pauses
   useEffect(() => {
     if (pauseSignal === prevPauseSignalRef.current) return;
     prevPauseSignalRef.current = pauseSignal;
+    setRadioPauseSignal((n) => n + 1);
     if (!videoMutedRef.current) {
       setVideoMuted(true);
       setCenterPanel("lyrics");
@@ -628,6 +683,34 @@ export const DeskMusicView: React.FC<DeskMusicViewProps> = ({
         // Non-fatal if device went idle
       });
   }, [pauseSignal, connected, loadPlayerState]);
+
+  const handleRadioPlaybackStart = useCallback(
+    (info: { title: string; subtitle?: string }) => {
+      if (!videoMutedRef.current) {
+        setVideoMuted(true);
+        setCenterPanel("lyrics");
+      }
+      if (connected && isPlayingRef.current) {
+        suppressStartDetectUntilRef.current = Date.now() + 4500;
+        wasPlayingRef.current = false;
+        setPlayer((prev) => (prev ? { ...prev, is_playing: false } : prev));
+        void coreApi
+          .spotifyPlayerControl({ action: "pause" })
+          .then(() => {
+            window.setTimeout(() => void loadPlayerState(true), 400);
+          })
+          .catch(() => {
+            // Non-fatal if device went idle
+          });
+      }
+      onPlaybackStart?.(info);
+    },
+    [connected, loadPlayerState, onPlaybackStart]
+  );
+
+  const handleRadioPlaybackStateChange = useCallback((st: HiFiRadioPlaybackState) => {
+    setRadioPlayback(st);
+  }, []);
 
   const handleSaveAndConnect = async (e?: React.FormEvent) => {
     if (e) e.preventDefault();
@@ -735,6 +818,7 @@ export const DeskMusicView: React.FC<DeskMusicViewProps> = ({
     setPlayerError(null);
     setControlBusy(true);
     if (options?.startingPlayback) {
+      setRadioPauseSignal((n) => n + 1);
       if (!videoMutedRef.current) {
         setVideoMuted(true);
         setVideoReloadKey((k) => k + 1);
@@ -1034,41 +1118,7 @@ export const DeskMusicView: React.FC<DeskMusicViewProps> = ({
       ? Math.min(100, Math.max(0, (localProgressMs / player.duration_ms) * 100))
       : 0;
 
-  if (statusLoading) {
-    return (
-      <div className="flex-1 min-h-0 flex items-center justify-center gap-3 text-base">
-        <Loader2 className={`w-6 h-6 animate-spin ${theme.accentText}`} />
-        <span className={theme.textSecondary}>Checking Spotify connection...</span>
-      </div>
-    );
-  }
-
-  if (!connected) {
-    return (
-      <SpotifySetupCard
-        theme={theme}
-        status={status}
-        redirectUri={redirectUri}
-        copiedUri={copiedUri}
-        onCopyUri={() => {
-          navigator.clipboard?.writeText(redirectUri);
-          setCopiedUri(true);
-          window.setTimeout(() => setCopiedUri(false), 1600);
-        }}
-        clientIdInput={clientIdInput}
-        onChangeClientId={setClientIdInput}
-        clientSecretInput={clientSecretInput}
-        onChangeClientSecret={setClientSecretInput}
-        showAdvancedSecret={showAdvancedSecret}
-        onToggleAdvancedSecret={() => setShowAdvancedSecret((v) => !v)}
-        setupError={setupError}
-        authBusy={authBusy}
-        onSaveAndConnect={(e) => void handleSaveAndConnect(e)}
-        onResetConfig={() => void handleDisconnect(true)}
-      />
-    );
-  }
-
+  const spotifyPlaying = Boolean(connected && player?.is_playing);
   const videoCandidates = videoData?.candidates && videoData.candidates.length > 0 ? videoData.candidates : [];
   const activeVideo =
     videoCandidates.length > 0
@@ -1096,7 +1146,113 @@ export const DeskMusicView: React.FC<DeskMusicViewProps> = ({
     : "";
 
   return (
-    <div className="flex-1 min-h-0 flex overflow-hidden">
+    <div className="flex-1 min-h-0 flex flex-col overflow-hidden">
+      {/* Unified Source Switcher: Spotify | Hi-Fi Radio */}
+      <div className={`shrink-0 flex items-center justify-between gap-3 px-3.5 py-2 border-b ${theme.borderCls} ${theme.cardBg}`}>
+        <div className={`inline-flex items-center p-0.5 rounded-xl border ${theme.borderCls} ${theme.subCardBg}`}>
+          <button
+            type="button"
+            onClick={() => setMusicSource("spotify")}
+            className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
+              musicSource === "spotify"
+                ? `${theme.accentSoft} border`
+                : `${theme.textMuted} border border-transparent hover:${theme.textPrimary}`
+            }`}
+          >
+            <Disc3 className={`w-3.5 h-3.5 ${spotifyPlaying ? "animate-spin [animation-duration:4s]" : ""}`} />
+            <span>Spotify</span>
+            {spotifyPlaying && <span className="w-1.5 h-1.5 rounded-full bg-emerald-400" />}
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setMusicSource("radio")}
+            className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
+              musicSource === "radio"
+                ? `${theme.accentSoft} border`
+                : `${theme.textMuted} border border-transparent hover:${theme.textPrimary}`
+            }`}
+          >
+            <Radio className="w-3.5 h-3.5" />
+            <span>Hi-Fi Radio</span>
+            {radioPlayback.isPlaying && <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />}
+            {radioPlayback.isPlaying && (
+              <span className={`hidden sm:inline text-[10px] font-medium opacity-85`}>
+                · {radioPlayback.shortName}
+              </span>
+            )}
+          </button>
+        </div>
+
+        <div className={`text-xs truncate ${theme.textMuted}`}>
+          {musicSource === "spotify" && radioPlayback.isPlaying ? (
+            <button
+              type="button"
+              onClick={() => setMusicSource("radio")}
+              className={`hover:underline cursor-pointer ${theme.accentText}`}
+            >
+              Live: {radioPlayback.shortName} — {radioPlayback.title || "Streaming"}
+            </button>
+          ) : musicSource === "radio" && spotifyPlaying ? (
+            <button
+              type="button"
+              onClick={() => setMusicSource("spotify")}
+              className={`hover:underline cursor-pointer ${theme.accentText}`}
+            >
+              Spotify playing: {activeTrackName || "Track"}
+            </button>
+          ) : musicSource === "radio" ? (
+            <span>15 ad-free audiophile streams · FLAC / 320k AAC</span>
+          ) : !connected && !statusLoading ? (
+            <span>No Spotify? Switch to Hi-Fi Radio for instant ad-free audio</span>
+          ) : null}
+        </div>
+      </div>
+
+      {/* Persistent Hi-Fi Radio panel (stays mounted so audio continues across sub-tab switches) */}
+      <div className={musicSource === "radio" ? "flex-1 min-h-0 flex flex-col overflow-hidden" : "hidden"}>
+        <HiFiRadioPanel
+          theme={theme}
+          isVisible={isVisible && musicSource === "radio"}
+          refreshToken={refreshToken}
+          pauseSignal={radioPauseSignal}
+          duckAudio={duckAudio}
+          onPlaybackStart={handleRadioPlaybackStart}
+          onPlaybackStateChange={handleRadioPlaybackStateChange}
+        />
+      </div>
+
+      {/* Spotify workspace / setup branch */}
+      <div className={musicSource === "spotify" ? "flex-1 min-h-0 flex overflow-hidden" : "hidden"}>
+        {statusLoading ? (
+          <div className="flex-1 min-h-0 flex items-center justify-center gap-3 text-base">
+            <Loader2 className={`w-6 h-6 animate-spin ${theme.accentText}`} />
+            <span className={theme.textSecondary}>Checking Spotify connection...</span>
+          </div>
+        ) : !connected ? (
+          <SpotifySetupCard
+            theme={theme}
+            status={status}
+            redirectUri={redirectUri}
+            copiedUri={copiedUri}
+            onCopyUri={() => {
+              navigator.clipboard?.writeText(redirectUri);
+              setCopiedUri(true);
+              window.setTimeout(() => setCopiedUri(false), 1600);
+            }}
+            clientIdInput={clientIdInput}
+            onChangeClientId={setClientIdInput}
+            clientSecretInput={clientSecretInput}
+            onChangeClientSecret={setClientSecretInput}
+            showAdvancedSecret={showAdvancedSecret}
+            onToggleAdvancedSecret={() => setShowAdvancedSecret((v) => !v)}
+            setupError={setupError}
+            authBusy={authBusy}
+            onSaveAndConnect={(e) => void handleSaveAndConnect(e)}
+            onResetConfig={() => void handleDisconnect(true)}
+          />
+        ) : (
+          <div className="flex-1 min-h-0 flex overflow-hidden">
       <SpotifyLeftRail
         theme={theme}
         searchQuery={searchQuery}
@@ -1268,6 +1424,9 @@ export const DeskMusicView: React.FC<DeskMusicViewProps> = ({
         likeBusyUri={likeBusyUri}
         onToggleLike={(tr) => void handleToggleLike(tr)}
       />
+          </div>
+        )}
+      </div>
     </div>
   );
 };

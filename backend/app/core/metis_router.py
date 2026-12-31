@@ -1259,6 +1259,61 @@ def metis_snooze_single_nudge(nudge_id: int, payload: Optional[MetisNudgeSnoozeR
         conn.close()
 
 
+class _NudgeFeedbackBody(BaseModel):
+    rating: int
+
+
+class _SparkGenerateBody(BaseModel):
+    flavor: Optional[str] = None
+
+
+@router.post("/nudges/{nudge_id}/feedback")
+def metis_nudge_feedback(nudge_id: int, payload: _NudgeFeedbackBody):
+    from .metis_sparks import record_nudge_feedback
+
+    conn = get_connection()
+    try:
+        res = record_nudge_feedback(conn, nudge_id, int(payload.rating))
+        return {"ok": True, **res}
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    finally:
+        conn.close()
+
+
+@router.get("/sparks/prefs")
+def metis_get_spark_prefs():
+    from .metis_sparks import get_spark_prefs
+
+    conn = get_connection()
+    try:
+        return {"prefs": get_spark_prefs(conn)}
+    finally:
+        conn.close()
+
+
+@router.post("/sparks/generate")
+def metis_generate_spark(payload: Optional[_SparkGenerateBody] = None):
+    from datetime import datetime, timezone
+    import time as _t
+    from .metis_sparks import _et_now, generate_spark_nudge, get_spark_prefs
+
+    conn = get_connection()
+    try:
+        et = _et_now(datetime.now(timezone.utc))
+        dedup = f"spark:{et.date().isoformat()}:manual:{int(_t.time() * 1000)}"
+        nudge = generate_spark_nudge(
+            conn,
+            dedup_key=dedup,
+            flavor=(payload.flavor if payload else None),
+        )
+        return {"ok": bool(nudge), "nudge": nudge, "prefs": get_spark_prefs(conn)}
+    finally:
+        conn.close()
+
+
 @router.get("/timer")
 def metis_get_timer():
     conn = get_connection()

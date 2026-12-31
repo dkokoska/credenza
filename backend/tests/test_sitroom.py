@@ -265,15 +265,18 @@ def test_sitroom_flashpoints_and_market_impact(sitroom_client, monkeypatch):
         if "geo/geo" in url:
             resp.json.return_value = _mock_gdelt_geo_response()
         elif "doc/doc" in url:
+            from datetime import datetime, timedelta, timezone
+
             q = (params or {}).get("query", "")
             val_today = 45 if "Pyongyang" in q else 12
+            _now = datetime.now(timezone.utc)
             resp.json.return_value = {
                 "timeline": [
                     {
                         "data": [
-                            {"date": "20261205T000000Z", "value": 8},
-                            {"date": "20261206T000000Z", "value": 9},
-                            {"date": "20261207T000000Z", "value": val_today},
+                            {"date": (_now - timedelta(days=3)).strftime("%Y%m%dT000000Z"), "value": 8},
+                            {"date": (_now - timedelta(days=2)).strftime("%Y%m%dT000000Z"), "value": 9},
+                            {"date": (_now - timedelta(days=1)).strftime("%Y%m%dT000000Z"), "value": val_today},
                         ]
                     }
                 ]
@@ -2125,19 +2128,24 @@ def test_domestic_stale_while_revalidate_and_local_safety_watch(sitroom_client, 
             },
         ]
     }
-    local_rss_xml = """<?xml version="1.0" encoding="UTF-8"?>
+    from email.utils import format_datetime
+
+    _now_rss = datetime.now(timezone.utc)
+    _pub_1 = format_datetime(_now_rss - timedelta(hours=2))
+    _pub_2 = format_datetime(_now_rss - timedelta(hours=1))
+    local_rss_xml = f"""<?xml version="1.0" encoding="UTF-8"?>
     <rss version="2.0"><channel><title>Google News</title>
       <item>
         <title>Indiana shooting percentage surges past Big Ten rival</title>
         <link>https://example.org/sports-false-pos</link>
-        <pubDate>Sun, 13 Dec 2026 17:00:00 GMT</pubDate>
+        <pubDate>{_pub_1}</pubDate>
         <source>Sports Desk</source>
         <description>Hoosiers shot 54% field-goal shooting in win.</description>
       </item>
       <item>
         <title>Active shooter alert issued at Indiana University Bloomington; shelter in place</title>
         <link>https://indianapublicmedia.org/news/iu-alert-2026</link>
-        <pubDate>Sun, 13 Dec 2026 18:15:00 GMT</pubDate>
+        <pubDate>{_pub_2}</pubDate>
         <source>Indiana Public Media</source>
         <description>IU Notify issued shelter-in-place and lockdown guidance for campus.</description>
       </item>

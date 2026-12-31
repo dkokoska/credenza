@@ -39,6 +39,12 @@ export interface ConflictEvent {
   related_links: { title: string; url: string }[];
 }
 
+export interface AlertScoreComponent {
+  label: string;
+  points: number;
+  detail?: string;
+}
+
 export interface TheaterSummary {
   id: string;
   name: string;
@@ -55,6 +61,7 @@ export interface TheaterSummary {
   avg_tone?: number | null;
   market_channels: string[];
   is_custom?: boolean;
+  score_breakdown?: AlertScoreComponent[];
 }
 
 export interface MapResponse {
@@ -157,6 +164,7 @@ export interface TheaterDetailResponse {
   has_gemini_key: boolean;
   exposed_holdings?: PortfolioExposureItem[];
   alpha_locked?: boolean;
+  wire_syntheses?: ClusterBriefResponse[];
   updated_at: string;
 }
 
@@ -176,6 +184,7 @@ export interface FlashpointAlert {
   market_channels: string[];
   top_headlines: string[];
   is_custom?: boolean;
+  score_breakdown?: AlertScoreComponent[];
 }
 
 export interface CustomTheaterItem {
@@ -280,6 +289,7 @@ export interface NewsResponse {
   articles: SitRoomArticle[];
   feeds: RssFeedItem[];
   total: number;
+  cluster_briefs?: Record<string, ClusterBriefResponse>;
   updated_at: string;
 }
 
@@ -596,6 +606,10 @@ export interface DomesticFemaDeclaration {
 
 export interface DomesticGroundTruthPayload {
   ground_truth_index: number;
+  alert_level?: "CRITICAL" | "HIGH" | "ELEVATED" | "WATCH" | string;
+  score_breakdown?: AlertScoreComponent[];
+  wire_syntheses?: ClusterBriefResponse[];
+  infra_emergency_count?: number;
   events_7d: number;
   events_30d: number;
   baseline_weekly_avg_90d: number;
@@ -1027,6 +1041,16 @@ export interface ClusterBriefResponse {
   confirmed_points: string[];
   disputed_or_unclear: string[];
   market_angle: string;
+  theater?: string;
+  category?: string;
+  severity?: string;
+  affected_states?: string[];
+  infra_emergency?: boolean;
+  local_state_match?: boolean;
+  auto_synthesized?: boolean;
+  lead_url?: string;
+  lead_published_at?: string;
+  publishers?: string[];
   model_used: string;
   cached: boolean;
   generated_at: string;

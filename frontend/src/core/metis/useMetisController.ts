@@ -2483,6 +2483,26 @@ export function useMetisController({
     await metisApi.dismissNudges({ nudge_ids: [nudgeId] });
   }, []);
 
+  const rateNudge = useCallback(async (nudgeId: number, rating: 1 | -1) => {
+    setNudges((prev) =>
+      prev.map((n) => (n.id === nudgeId ? { ...n, user_rating: rating } : n))
+    );
+    await metisApi.rateNudge(nudgeId, rating).catch(() => undefined);
+  }, []);
+
+  const generateSpark = useCallback(async (flavor?: string) => {
+    const res = await metisApi.generateSpark(flavor);
+    if (res.nudge) {
+      const created = res.nudge;
+      setNudges((prev) => {
+        const next = [created, ...prev.filter((n) => n.id !== created.id)];
+        setUnreadNudgeCount(next.filter((n) => !n.read).length);
+        return next;
+      });
+    }
+    return res.nudge;
+  }, []);
+
   const clearReadNudges = useCallback(async () => {
     setNudges((prev) => {
       const next = prev.filter((n) => !n.read);
@@ -2769,6 +2789,8 @@ export function useMetisController({
     markAllNudgesRead,
     markNudgeRead,
     dismissNudge,
+    rateNudge,
+    generateSpark,
     snoozeNudge,
     clearReadNudges,
     clearAllNudges,

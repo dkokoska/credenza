@@ -853,17 +853,70 @@ _CONFLICT_RELEVANT_RE = re.compile(
 )
 
 _CRITICAL_KW_RE = re.compile(
-    r"\b(?:nuclear|icbm|ballistic missile|missile strike|drone swarm|invasion|major strike|mass casualty|massive barrage|declaration of war|blockade|strait closed|strait of hormuz|tanker hit|tanker attacked|warship hit|sunk|mobilization|retaliatory strike|killed in strike)\b",
+    r"\b(?:nuclear|icbm|ballistic missile|missile strike|drone swarm|invasion|major strike|mass casualty|massive barrage|declaration of war|blockade|strait closed|strait of hormuz|tanker hit|tanker attacked|warship hit|sunk|mobilization|retaliatory strike|killed in strike|widespread grid collapse|nationwide blackout|grid cyberattack|civil emergency declared|mass casualty event)\b",
     re.IGNORECASE,
 )
 _HIGH_KW_RE = re.compile(
-    r"\b(?:airstrike|missile|drone strike|shelling|artillery|offensive|clash|killed|casualties|warship|incursion|air defense|sabotage|assassination)\b",
+    r"\b(?:airstrike|missile|drone strike|shelling|artillery|offensive|clash|killed|casualties|warship|incursion|air defense|sabotage|assassination|power grid emergency|grid emergency|energy emergency|rolling blackout|widespread blackout|mass power outage|power outage emergency|emergency power order|critical infrastructure attack|pipeline shutdown|water contamination|state of emergency|grid alert)\b|\b(?:doe|section)\s+202\(c\)(?=\W|$)",
     re.IGNORECASE,
 )
 _ELEVATED_KW_RE = re.compile(
-    r"\b(?:drill|exercise|warning|sanction|deployment|patrol|build-?up|tension|alert|intercept|enrichment)\b",
+    r"\b(?:drill|exercise|warning|sanction|deployment|patrol|build-?up|tension|alert|intercept|enrichment|blackout risk|blackout concern|power plant|grid strain|electric grid|kev catalog|active exploitation|substation outage)\b",
     re.IGNORECASE,
 )
+
+INFRA_EMERGENCY_RE = re.compile(
+    r"\b(?:power grid emergency|grid emergency|energy emergency|emergency power order|rolling blackout|widespread blackout|mass power outage|power outage emergency|grid collapse|pipeline shutdown|water emergency|boil water|critical infrastructure emergency|power grid.{0,40}blackout)\b|\b(?:doe|section)\s+202\(c\)(?=\W|$)",
+    re.IGNORECASE,
+)
+
+US_STATE_NAME_TO_CODE: Dict[str, str] = {
+    "alabama": "AL", "alaska": "AK", "arizona": "AZ", "arkansas": "AR",
+    "california": "CA", "colorado": "CO", "connecticut": "CT", "delaware": "DE",
+    "district of columbia": "DC", "florida": "FL", "georgia": "GA", "hawaii": "HI",
+    "idaho": "ID", "illinois": "IL", "indiana": "IN", "iowa": "IA",
+    "kansas": "KS", "kentucky": "KY", "louisiana": "LA", "maine": "ME",
+    "maryland": "MD", "massachusetts": "MA", "michigan": "MI", "minnesota": "MN",
+    "mississippi": "MS", "missouri": "MO", "montana": "MT", "nebraska": "NE",
+    "nevada": "NV", "new hampshire": "NH", "new jersey": "NJ", "new mexico": "NM",
+    "new york": "NY", "north carolina": "NC", "north dakota": "ND", "ohio": "OH",
+    "oklahoma": "OK", "oregon": "OR", "pennsylvania": "PA", "rhode island": "RI",
+    "south carolina": "SC", "south dakota": "SD", "tennessee": "TN", "texas": "TX",
+    "utah": "UT", "vermont": "VT", "virginia": "VA", "washington": "WA",
+    "west virginia": "WV", "wisconsin": "WI", "wyoming": "WY",
+}
+US_STATE_CODES = frozenset(US_STATE_NAME_TO_CODE.values())
+_US_STATE_NAME_RE = re.compile(
+    r"\b(" + "|".join(sorted((re.escape(k) for k in US_STATE_NAME_TO_CODE), key=len, reverse=True)) + r")\b",
+    re.IGNORECASE,
+)
+_US_STATE_POSTAL_RE = re.compile(r",\s+([A-Z]{2})\b")
+
+
+def extract_us_states(text: str) -> List[str]:
+    """Extract sorted unique 2-letter US state codes without matching lowercase prose."""
+    raw = str(text or "")
+    if not raw.strip():
+        return []
+    found: set[str] = set()
+    for m in _US_STATE_NAME_RE.finditer(raw):
+        name_low = m.group(1).lower()
+        code = US_STATE_NAME_TO_CODE.get(name_low)
+        if code:
+            found.add(code)
+    for m in _US_STATE_POSTAL_RE.finditer(raw):
+        code = m.group(1)
+        if code in US_STATE_CODES:
+            found.add(code)
+    return sorted(found)
+
+
+def is_infra_emergency_text(text: str) -> bool:
+    """Return True when text signals an active grid, blackout, pipeline, or water emergency."""
+    raw = str(text or "").strip()
+    if not raw:
+        return False
+    return bool(INFRA_EMERGENCY_RE.search(raw))
 
 
 def _row_to_custom_theater(r: sqlite3.Row) -> Dict[str, Any]:

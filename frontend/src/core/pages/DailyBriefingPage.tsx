@@ -30,6 +30,8 @@ import {
   ShieldAlert,
   Sparkles,
   Star,
+  ThumbsDown,
+  ThumbsUp,
   Trophy,
   Tv,
   Utensils,
@@ -40,6 +42,7 @@ import {
 import { coreApi } from "../api";
 import { CredenzaLogo } from "../components/CredenzaLogo";
 import { GreatReadReaderModal } from "../components/GreatReadReaderModal";
+import { openQuickTodoSheet } from "../components/QuickTodoSheet";
 import { metisApi } from "../metis/api";
 import { OPTIONAL_APP_PLUGINS } from "../plugins";
 import type {
@@ -276,6 +279,8 @@ export const DailyBriefingPage: React.FC<Props> = ({ onNavigateHash }) => {
   const [loading, setLoading] = useState(() => loadCachedFrontPage() === null);
   const [liveSports, setLiveSports] = useState(false);
   const [pushingTg, setPushingTg] = useState(false);
+  const [nudgeFilter, setNudgeFilter] = useState<"all" | "alerts" | "sparks">("all");
+  const [sparkRatings, setSparkRatings] = useState<Record<number, number>>({});
   const [generatingNote, setGeneratingNote] = useState(false);
   const [photoActionBusy, setPhotoActionBusy] = useState<"" | "skip" | "reject">("");
   const [greatReadBusy, setGreatReadBusy] = useState<"" | "cycle" | "refresh">("");
@@ -499,6 +504,11 @@ export const DailyBriefingPage: React.FC<Props> = ({ onNavigateHash }) => {
       .catch(() => {
         // Optional weather readout; omit cleanly if unavailable
       });
+    const onTasksChanged = () => {
+      void loadBriefing(false, false);
+    };
+    window.addEventListener("credenza:tasks-changed", onTasksChanged);
+    return () => window.removeEventListener("credenza:tasks-changed", onTasksChanged);
   }, []);
 
   const stopAudioPlayback = useCallback((clearLoaded = false) => {
@@ -1169,6 +1179,15 @@ export const DailyBriefingPage: React.FC<Props> = ({ onNavigateHash }) => {
         </div>
 
         <div className="flex flex-wrap items-center gap-1.5 no-print">
+          <button
+            type="button"
+            onClick={() => openQuickTodoSheet()}
+            title="Quick-add a To-Do"
+            className="inline-flex items-center gap-1 border border-emerald-500/40 bg-emerald-950/30 hover:bg-emerald-900/40 px-2 py-0.5 text-emerald-200 font-semibold transition"
+          >
+            <Plus className="h-3 w-3 text-emerald-300" />
+            <span>Todo</span>
+          </button>
           <button
             type="button"
             onClick={() =>
@@ -1981,41 +2000,98 @@ export const DailyBriefingPage: React.FC<Props> = ({ onNavigateHash }) => {
             {/* What's News (Metis Nudges + Reminders & To-Dos) */}
             <section className={`${familyMode ? "" : "md:pl-6"} space-y-4`}>
               <div className="space-y-3">
-                <div className="flex items-center justify-between border-b border-slate-800 pb-1.5">
+                <div className="flex items-center justify-between gap-2 border-b border-slate-800 pb-1.5">
                   <div className="flex items-center gap-1.5 text-[10.5px] font-bold uppercase tracking-[0.16em] text-indigo-300">
                     <Bell className="h-3.5 w-3.5" />
                     <span>What&apos;s News · Metis</span>
                   </div>
-                  <button
-                    type="button"
-                    onClick={() => onNavigateHash("#/system")}
-                    className="text-[11px] text-slate-400 hover:text-indigo-300 inline-flex items-center gap-0.5"
-                  >
-                    System <ArrowUpRight className="h-3 w-3" />
-                  </button>
+                  <div className="flex items-center gap-2">
+                    <div className="inline-flex items-center rounded border border-slate-800 bg-slate-950/80 p-0.5 text-[9.5px] font-semibold">
+                      {(["all", "alerts", "sparks"] as const).map((f) => (
+                        <button
+                          key={f}
+                          type="button"
+                          onClick={() => setNudgeFilter(f)}
+                          className={`px-1.5 py-0.5 rounded capitalize transition ${
+                            nudgeFilter === f
+                              ? f === "sparks"
+                                ? "bg-violet-500/25 text-violet-200"
+                                : "bg-cyan-500/20 text-cyan-200"
+                              : "text-slate-400 hover:text-slate-200"
+                          }`}
+                        >
+                          {f}
+                        </button>
+                      ))}
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => onNavigateHash("#/system")}
+                      className="text-[11px] text-slate-400 hover:text-indigo-300 inline-flex items-center gap-0.5"
+                    >
+                      System <ArrowUpRight className="h-3 w-3" />
+                    </button>
+                  </div>
                 </div>
 
                 {suite?.nudges && suite.nudges.length > 0 ? (
                   <ul className="divide-y divide-slate-800/80 text-xs">
-                    {suite.nudges.map((n) => (
-                      <li key={n.id} className="py-2 first:pt-0">
-                        <button
-                          type="button"
-                          onClick={() => n.action_hash && onNavigateHash(n.action_hash)}
-                          className="w-full text-left group"
-                        >
-                          <div className="flex items-center justify-between gap-2">
-                            <span className="font-semibold text-slate-100 group-hover:text-amber-200 transition">
-                              {n.title}
-                            </span>
-                            <span className="text-[9.5px] uppercase tracking-wider text-indigo-300 shrink-0">
-                              {n.category}
-                            </span>
-                          </div>
-                          {n.body && <p className="mt-0.5 text-[11px] text-slate-400 line-clamp-2">{n.body}</p>}
-                        </button>
-                      </li>
-                    ))}
+                    {suite.nudges
+                      .filter((n) => {
+                        const isSp = String(n.category || "").startsWith("spark_");
+                        if (nudgeFilter === "sparks") return isSp;
+                        if (nudgeFilter === "alerts") return !isSp;
+                        return true;
+                      })
+                      .map((n) => {
+                        const isSp = String(n.category || "").startsWith("spark_");
+                        const curRating = sparkRatings[n.id];
+                        return (
+                          <li key={n.id} className="py-2 first:pt-0">
+                            <div className="flex items-start justify-between gap-2">
+                              <button
+                                type="button"
+                                onClick={() => n.action_hash && onNavigateHash(n.action_hash)}
+                                className="flex-1 min-w-0 text-left group"
+                              >
+                                <div className="flex items-center justify-between gap-2">
+                                  <span className="font-semibold text-slate-100 group-hover:text-amber-200 transition">
+                                    {n.title}
+                                  </span>
+                                  <span className={`text-[9.5px] uppercase tracking-wider shrink-0 ${isSp ? "text-violet-300" : "text-indigo-300"}`}>
+                                    {n.category.replace("spark_", "")}
+                                  </span>
+                                </div>
+                                {n.body && <p className="mt-0.5 text-[11px] text-slate-400 line-clamp-2">{n.body}</p>}
+                              </button>
+                              {isSp && (
+                                <div className="flex items-center gap-1 shrink-0 pt-0.5">
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setSparkRatings((p) => ({ ...p, [n.id]: 1 }));
+                                      void metisApi.rateNudge(n.id, 1).catch(() => undefined);
+                                    }}
+                                    className={`p-0.5 rounded ${curRating === 1 ? "text-emerald-300 bg-emerald-500/20" : "text-slate-500 hover:text-emerald-300"}`}
+                                  >
+                                    <ThumbsUp className="w-3 h-3" />
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setSparkRatings((p) => ({ ...p, [n.id]: -1 }));
+                                      void metisApi.rateNudge(n.id, -1).catch(() => undefined);
+                                    }}
+                                    className={`p-0.5 rounded ${curRating === -1 ? "text-rose-300 bg-rose-500/20" : "text-slate-500 hover:text-rose-300"}`}
+                                  >
+                                    <ThumbsDown className="w-3 h-3" />
+                                  </button>
+                                </div>
+                              )}
+                            </div>
+                          </li>
+                        );
+                      })}
                   </ul>
                 ) : (
                   <div className="text-xs text-slate-400 leading-relaxed">

@@ -1316,6 +1316,11 @@ export const CredenzaCompanionDeck: React.FC<Props> = ({ hash, onNavigateHash })
             isVisible={viewMode === "music"}
             refreshToken={musicRefreshToken}
             pauseSignal={pauseMusicSignal}
+            duckAudio={
+              metisController.ttsSpeaking ||
+              metisController.liveStatus === "speaking" ||
+              metisController.liveStatus === "listening"
+            }
             onPlaybackStart={handleMusicPlaybackStart}
             onPlaybackStateChange={handleMusicStateChange}
           />

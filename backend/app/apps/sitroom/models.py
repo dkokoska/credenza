@@ -43,6 +43,12 @@ class ConflictEvent(BaseModel):
     related_links: List[dict] = Field(default_factory=list)
 
 
+class AlertScoreComponent(BaseModel):
+    label: str
+    points: float
+    detail: str = ""
+
+
 class TheaterSummary(BaseModel):
     id: str
     name: str
@@ -59,6 +65,7 @@ class TheaterSummary(BaseModel):
     avg_tone: Optional[float] = None
     market_channels: List[str] = Field(default_factory=list)
     is_custom: bool = False
+    score_breakdown: List[AlertScoreComponent] = Field(default_factory=list)
 
 
 class MapResponse(BaseModel):
@@ -173,6 +180,7 @@ class TheaterDetailResponse(BaseModel):
     has_gemini_key: bool = False
     exposed_holdings: List[PortfolioExposureItem] = Field(default_factory=list)
     alpha_locked: bool = False
+    wire_syntheses: List["ClusterBriefResponse"] = Field(default_factory=list)
     updated_at: str
 
 
@@ -192,6 +200,7 @@ class FlashpointAlert(BaseModel):
     market_channels: List[str] = Field(default_factory=list)
     top_headlines: List[str] = Field(default_factory=list)
     is_custom: bool = False
+    score_breakdown: List[AlertScoreComponent] = Field(default_factory=list)
 
 
 class CustomTheaterCreate(BaseModel):
@@ -287,6 +296,7 @@ class NewsResponse(BaseModel):
     articles: List[SitRoomArticle]
     feeds: List[RssFeedItem]
     total: int
+    cluster_briefs: Dict[str, "ClusterBriefResponse"] = Field(default_factory=dict)
     updated_at: str
 
 
@@ -642,6 +652,10 @@ class SpaceWeatherStatus(BaseModel):
 
 class DomesticGroundTruthPayload(BaseModel):
     ground_truth_index: int
+    alert_level: str = "WATCH"
+    score_breakdown: List[AlertScoreComponent] = Field(default_factory=list)
+    wire_syntheses: List["ClusterBriefResponse"] = Field(default_factory=list)
+    infra_emergency_count: int = 0
     events_7d: int
     events_30d: int
     baseline_weekly_avg_90d: float
@@ -1074,6 +1088,16 @@ class ClusterBriefResponse(BaseModel):
     confirmed_points: List[str] = Field(default_factory=list)
     disputed_or_unclear: List[str] = Field(default_factory=list)
     market_angle: str = ""
+    theater: str = "global"
+    category: str = "general"
+    severity: str = "elevated"
+    affected_states: List[str] = Field(default_factory=list)
+    infra_emergency: bool = False
+    local_state_match: bool = False
+    auto_synthesized: bool = False
+    lead_url: str = ""
+    lead_published_at: str = ""
+    publishers: List[str] = Field(default_factory=list)
     model_used: str = ""
     cached: bool = False
     generated_at: str

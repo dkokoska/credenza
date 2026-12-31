@@ -12,6 +12,7 @@ import type {
   DeskWindowDockResponse,
   FirecrawlScrapeResponse,
   FirecrawlStatusResponse,
+  HiFiRadioNowPlayingMap,
   LocalLlmProbeResponse,
   SchedulerControlResponse,
   ServerActionResponse,
@@ -94,6 +95,10 @@ export const coreApi = {
       body: JSON.stringify(payload),
       timeoutMs: 15_000,
     }),
+  getHiFiRadioNowPlaying: (force = false) =>
+    request<HiFiRadioNowPlayingMap>(
+      `/api/system/hifi-radio/now-playing${force ? "?force=true" : ""}`
+    ),
   getSpotifyStatus: () =>
     request<SpotifyStatusResponse>("/api/system/spotify/status"),
   saveSpotifyConfig: (payload: SpotifyConfigRequest) =>

@@ -12,6 +12,8 @@ import {
   Scale,
   ShieldAlert,
   Sparkles,
+  ThumbsDown,
+  ThumbsUp,
   Volume2,
   VolumeX,
   Waves,
@@ -19,7 +21,7 @@ import {
 } from "lucide-react";
 import type { DeskTheme } from "../desk/deskThemes";
 import type { CalmSoundscapeMode } from "../metis/calmSoundscape";
-import type { MetisAmbientMood, MetisMoodDrop } from "../metis/types";
+import type { MetisAmbientMood, MetisMoodDrop, MetisNudge } from "../metis/types";
 import type { MetisMoodEngine } from "../metis/useMetisMoodEngine";
 
 interface Props {
@@ -30,6 +32,8 @@ interface Props {
   compact?: boolean;
   dropdownMood?: boolean;
   hideMoodSelector?: boolean;
+  latestSpark?: MetisNudge | null;
+  onRateSpark?: (nudgeId: number, rating: 1 | -1) => void;
 }
 
 const MOOD_ITEMS: Array<{
@@ -261,6 +265,8 @@ export const MetisMoodBar: React.FC<Props> = ({
   compact = false,
   dropdownMood = false,
   hideMoodSelector = false,
+  latestSpark = null,
+  onRateSpark,
 }) => {
   const [expanded, setExpanded] = useState(false);
   const [moodMenuOpen, setMoodMenuOpen] = useState(false);
@@ -316,6 +322,48 @@ export const MetisMoodBar: React.FC<Props> = ({
       } ${compact ? "px-2 py-1.5 space-y-1.5" : "px-2.5 py-2 space-y-1.5"}`}
     >
       {/* Inner Monologue Ribbon */}
+      {latestSpark && (
+        <div className="flex items-center justify-between gap-2 rounded-lg border border-violet-500/35 bg-violet-950/30 px-2 py-1 text-[10.5px]">
+          <button
+            type="button"
+            onClick={() => latestSpark.action_hash && onNavigateHash?.(latestSpark.action_hash)}
+            className="flex items-center gap-1.5 min-w-0 text-left text-violet-100 hover:text-white transition"
+            title={latestSpark.body}
+          >
+            <Sparkles className="w-3 h-3 text-violet-300 shrink-0" />
+            <span className="truncate font-semibold">{latestSpark.title}</span>
+          </button>
+          {onRateSpark && (
+            <div className="flex items-center gap-1 shrink-0">
+              <button
+                type="button"
+                onClick={() => onRateSpark(latestSpark.id, 1)}
+                title="More Sparks like this"
+                className={`p-0.5 rounded transition ${
+                  latestSpark.user_rating === 1
+                    ? "text-emerald-300 bg-emerald-500/20"
+                    : "text-slate-400 hover:text-emerald-300"
+                }`}
+              >
+                <ThumbsUp className="w-2.5 h-2.5" />
+              </button>
+              <button
+                type="button"
+                onClick={() => onRateSpark(latestSpark.id, -1)}
+                title="Fewer Sparks like this"
+                className={`p-0.5 rounded transition ${
+                  latestSpark.user_rating === -1
+                    ? "text-rose-300 bg-rose-500/20"
+                    : "text-slate-400 hover:text-rose-300"
+                }`}
+              >
+                <ThumbsDown className="w-2.5 h-2.5" />
+              </button>
+            </div>
+          )}
+        </div>
+      )}
+
       <div
         className={`rounded-lg border ${activeMeta.borderCls} ${
           theme?.subCardBg ?? "bg-[#060a14]/90"

@@ -9,10 +9,20 @@ export interface StandaloneRouteSpec {
   >;
 }
 
+export interface PluginQuickAction {
+  id: string;
+  title: string;
+  subtitle: string;
+  badge: string;
+  hash: string;
+  icon?: React.ReactNode;
+}
+
 export interface SuiteAppPlugin {
   id: string;
   manifest: AppManifest;
   standaloneRoutes?: StandaloneRouteSpec[];
+  quickActions?: PluginQuickAction[];
   readOnlyPostPrefixes?: string[];
   apiSegment?: string;
   getBriefingFallbackHeadline?: (

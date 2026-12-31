@@ -6,9 +6,11 @@ import {
   Mic,
   MicOff,
   Minimize2,
+  Plus,
   Square,
   Sun,
 } from "lucide-react";
+import { openQuickTodoSheet } from "../components/QuickTodoSheet";
 import { MetisMoodBar, MetisMoodDropdown } from "../components/MetisMoodBar";
 import { MetisAstrolabeOrb, MetisPortraitStage, type MetisMood } from "../components/MetisPresence";
 import { useActiveDeskTheme } from "../desk/useActiveDeskTheme";
@@ -323,6 +325,16 @@ export const MetisTotemPage: React.FC<Props> = ({ onNavigateHash }) => {
 
           <button
             type="button"
+            onClick={() => openQuickTodoSheet()}
+            title="Quick-add a To-Do"
+            className="pointer-events-auto inline-flex items-center gap-1 rounded-full border border-emerald-400/45 bg-[#09101d]/85 hover:bg-emerald-500/20 px-3 py-1.5 text-[11px] font-bold text-emerald-200 backdrop-blur-md shadow-lg transition touch-manipulation"
+          >
+            <Plus className="w-3.5 h-3.5 text-emerald-300" />
+            Todo
+          </button>
+
+          <button
+            type="button"
             onClick={handleToggleTalk}
             className={`pointer-events-auto inline-flex items-center gap-1.5 rounded-full border px-3 py-1.5 text-[11px] font-bold backdrop-blur-md shadow-lg transition ${
               controller.liveStatus !== "idle"
@@ -364,6 +376,8 @@ export const MetisTotemPage: React.FC<Props> = ({ onNavigateHash }) => {
         compact
         hideMoodSelector
         onNavigateHash={onNavigateHash}
+        latestSpark={controller.nudges.find((n) => !n.dismissed && n.category.startsWith("spark_")) || null}
+        onRateSpark={(id, rating) => void controller.rateNudge(id, rating)}
       />
     </div>
   );

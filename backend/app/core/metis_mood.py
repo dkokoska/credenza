@@ -690,7 +690,7 @@ def _pick_lively_drop(
 ) -> Optional[Dict[str, Any]]:
     # 1. Fresh high-signal unread nudges (Briefcase / Sports / Alpha) take top priority
     if _safe_table_exists(conn, "metis_nudges"):
-        allowed_cats = ("sitroom_odds_shock", "sitroom_watch", "sitroom_flashpoint", "sports_live")
+        allowed_cats = ("sitroom_homeland", "sitroom_odds_shock", "sitroom_watch", "sitroom_flashpoint", "sports_live")
         if alpha_unlocked:
             allowed_cats = (*allowed_cats, "prebuy", "news_pulse", "holding_guard", "holding_video", "bargain_radar")
         ph = ",".join("?" for _ in allowed_cats)
@@ -820,7 +820,7 @@ def _pick_war_room_drop(
                 SELECT id, category, severity, title, action_hash
                 FROM metis_nudges
                 WHERE dismissed = 0 AND severity IN ('critical', 'high')
-                  AND category IN ('sitroom_watch', 'sitroom_flashpoint', 'sitroom_odds_shock')
+                  AND category IN ('sitroom_homeland', 'sitroom_watch', 'sitroom_flashpoint', 'sitroom_odds_shock')
                 ORDER BY id DESC LIMIT 5
                 """
             ).fetchall()

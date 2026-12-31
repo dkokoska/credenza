@@ -1784,5 +1784,55 @@ export function handleCoreDemoRequest(req: DemoParsedRequest): unknown | undefin
     };
   }
 
+  if (path === "/api/system/hifi-radio/now-playing" && method === "GET") {
+    return {
+      "rp-main": {
+        artist: "Khruangbin",
+        title: "Time (You and I)",
+        album: "Mordechai",
+      },
+      "rp-mellow": {
+        artist: "Ólafur Arnalds",
+        title: "Saman",
+        album: "re:member",
+      },
+      "rp-rock": {
+        artist: "Queens of the Stone Age",
+        title: "No One Knows",
+        album: "Songs for the Deaf",
+      },
+      "rp-global": {
+        artist: "Fela Kuti",
+        title: "Water No Get Enemy",
+        album: "Expensive Shit",
+      },
+      "somafm-groovesalad": {
+        artist: "Tycho",
+        title: "Awake",
+        listeners: 1248,
+      },
+      "somafm-dronezone": {
+        artist: "Steve Roach",
+        title: "Structures from Silence",
+        listeners: 612,
+      },
+      "somafm-lush": {
+        artist: "Cocteau Twins",
+        title: "Cherry-Coloured Funk",
+        listeners: 418,
+      },
+      "somafm-secretagent": {
+        artist: "Combustible Edison",
+        title: "Millionaire's Holiday",
+        listeners: 389,
+      },
+      "somafm-defcon": {
+        artist: "Com Truise",
+        title: "Brokendate",
+        listeners: 504,
+      },
+    };
+  }
+
   return undefined;
 }

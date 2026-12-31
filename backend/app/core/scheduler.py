@@ -29,6 +29,7 @@ _STARTUP_DELAYS_SEC: Dict[str, float] = {
     "metis_proactive_pulse": 30.0,
     "stocks_watchlist_refresh": 35.0,
     "sitroom_local_triage": 45.0,
+    "sitroom_wire_synthesis": 52.0,
     "sitroom_video_summaries": 60.0,
     "stocks_local_digest": 75.0,
     "stocks_local_filings": 85.0,
@@ -737,6 +738,19 @@ def _execute_job_handler(
         cnt = len(res.get("sitreps_refreshed") or [])
         pb = " + Global Brief" if res.get("global_brief_refreshed") else ""
         return f"OSINT triage + {cnt} SitRep(s){pb} refreshed locally"
+
+    if job_id == "sitroom_wire_synthesis":
+        from ..apps.sitroom.ai_brief import run_local_wire_cluster_syntheses
+
+        with background_local_llm_scope():
+            res = run_local_wire_cluster_syntheses(conn, max_clusters=8, force=False)
+        cnt = int(res.get("synthesized_count") or 0)
+        parts = [f"Synthesized {cnt} Intel Wire cluster(s) locally"]
+        if res.get("skipped_reason"):
+            parts.append(str(res["skipped_reason"]))
+        if res.get("errors"):
+            parts.append(f"{len(res['errors'])} error(s)")
+        return " · ".join(parts)
 
     if job_id == "sitroom_video_summaries":
         from ..apps.sitroom.ai_brief import run_local_video_summaries

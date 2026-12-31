@@ -57,6 +57,7 @@ def test_system_settings_defaults_and_updates(system_client):
         "stocks_metis_portfolio",
         "sitroom_intel_refresh",
         "sitroom_local_triage",
+        "sitroom_wire_synthesis",
         "sitroom_video_summaries",
         "baseball_local_scout",
         "photos_library_scan",
@@ -74,10 +75,12 @@ def test_system_settings_defaults_and_updates(system_client):
     assert body["background_jobs"]["stocks_local_digest"] is False
     assert body["background_jobs"]["stocks_local_filings"] is False
     assert body["background_jobs"]["sitroom_local_triage"] is False
+    assert body["background_jobs"]["sitroom_wire_synthesis"] is False
     assert body["background_jobs"]["sitroom_video_summaries"] is True
     assert body["background_jobs"]["baseball_local_scout"] is False
     assert body["job_intervals_sec"]["sitroom_intel_refresh"] == 1800
     assert body["job_intervals_sec"]["sitroom_local_triage"] == 1800
+    assert body["job_intervals_sec"]["sitroom_wire_synthesis"] == 1800
     assert body["chef_flux_batch_size"] == 24
     assert body["chef_flux_gpu_batch_size"] == 2
     assert body["photos_vision_batch_size"] == 24
@@ -1703,6 +1706,7 @@ def test_app_categories_and_scheduler_lane_isolation_serialization(system_client
         "stocks_local_digest",
         "stocks_local_filings",
         "sitroom_local_triage",
+        "sitroom_wire_synthesis",
         "baseball_local_scout",
         "chef_local_photo_painter",
         "photos_library_scan",

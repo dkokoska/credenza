@@ -252,6 +252,21 @@ def init_metis_schema(conn: sqlite3.Connection) -> None:
 
         CREATE INDEX IF NOT EXISTS idx_metis_nudges_unread ON metis_nudges(read, id DESC);
 
+        CREATE TABLE IF NOT EXISTS metis_nudge_feedback (
+            nudge_id INTEGER PRIMARY KEY,
+            category TEXT NOT NULL,
+            rating INTEGER NOT NULL,
+            updated_at TEXT NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS metis_spark_prefs (
+            flavor TEXT PRIMARY KEY,
+            weight REAL NOT NULL DEFAULT 1.0,
+            upvotes INTEGER NOT NULL DEFAULT 0,
+            downvotes INTEGER NOT NULL DEFAULT 0,
+            updated_at TEXT NOT NULL
+        );
+
         CREATE TABLE IF NOT EXISTS metis_game_sessions (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             mode TEXT NOT NULL,
@@ -1299,6 +1314,7 @@ def _row_to_nudge(r: sqlite3.Row) -> Dict[str, Any]:
         "dismissed": bool(r["dismissed"]) if "dismissed" in keys else False,
         "thread_id": int(r["thread_id"]) if ("thread_id" in keys and r["thread_id"] is not None) else None,
         "delivered_channels": str(r["delivered_channels"] or "ui"),
+        "user_rating": int(r["user_rating"]) if ("user_rating" in keys and r["user_rating"] is not None) else None,
         "created_at": str(r["created_at"]),
     }
 
@@ -1409,6 +1425,25 @@ def upsert_nudge(
     return _row_to_nudge(row)
 
 
+def count_nudges_matching(
+    conn: sqlite3.Connection,
+    dedup_like: str,
+    *,
+    category: Optional[str] = None,
+) -> int:
+    if category:
+        row = conn.execute(
+            "SELECT COUNT(*) FROM metis_nudges WHERE category = ? AND dedup_key LIKE ?",
+            (category, dedup_like),
+        ).fetchone()
+    else:
+        row = conn.execute(
+            "SELECT COUNT(*) FROM metis_nudges WHERE dedup_key LIKE ?",
+            (dedup_like,),
+        ).fetchone()
+    return int(row[0] or 0) if row else 0
+
+
 def list_nudges(
     conn: sqlite3.Connection,
     *,
@@ -1418,14 +1453,26 @@ def list_nudges(
 ) -> List[Dict[str, Any]]:
     clauses: List[str] = []
     if not include_dismissed:
-        clauses.append("dismissed = 0")
+        clauses.append("n.dismissed = 0")
     if unread_only:
-        clauses.append("read = 0")
+        clauses.append("n.read = 0")
     where = f" WHERE {' AND '.join(clauses)}" if clauses else ""
-    rows = conn.execute(
-        f"SELECT * FROM metis_nudges{where} ORDER BY id DESC LIMIT ?",
-        (max(1, min(100, int(limit))),),
-    ).fetchall()
+    try:
+        rows = conn.execute(
+            f"""
+            SELECT n.*, f.rating AS user_rating
+            FROM metis_nudges n
+            LEFT JOIN metis_nudge_feedback f ON f.nudge_id = n.id
+            {where}
+            ORDER BY n.id DESC LIMIT ?
+            """,
+            (max(1, min(100, int(limit))),),
+        ).fetchall()
+    except sqlite3.OperationalError:
+        rows = conn.execute(
+            f"SELECT * FROM metis_nudges n{where} ORDER BY n.id DESC LIMIT ?",
+            (max(1, min(100, int(limit))),),
+        ).fetchall()
     return [_row_to_nudge(r) for r in rows]
 
 

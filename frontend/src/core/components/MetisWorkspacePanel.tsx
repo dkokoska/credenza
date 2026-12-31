@@ -46,6 +46,8 @@ import {
   StickyNote,
   Sun,
   Terminal,
+  ThumbsDown,
+  ThumbsUp,
   Trash2,
   Trophy,
   Upload,
@@ -201,6 +203,8 @@ export const MetisWorkspacePanel: React.FC<Props> = ({
   const [memContent, setMemContent] = useState("");
   const [memBusy, setMemBusy] = useState(false);
   const [briefingBusy, setBriefingBusy] = useState<"morning" | "day_wrap" | null>(null);
+  const [nudgeFilter, setNudgeFilter] = useState<"all" | "alerts" | "sparks">("all");
+  const [sparkBusy, setSparkBusy] = useState(false);
   const [expandedNudgeIds, setExpandedNudgeIds] = useState<Record<number, boolean>>({});
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const [capturingKey, setCapturingKey] = useState<string | null>(null);
@@ -3328,6 +3332,48 @@ export const MetisWorkspacePanel: React.FC<Props> = ({
                 Proactive Briefings &amp; Nudges ({controller.nudges.length})
               </span>
               <div className="flex flex-wrap items-center gap-1.5">
+                <div className="inline-flex items-center rounded-lg border border-slate-700/80 bg-slate-950/70 p-0.5 text-[10px]">
+                  {(
+                    [
+                      { id: "all", label: "All" },
+                      { id: "alerts", label: "Alerts" },
+                      { id: "sparks", label: "Sparks" },
+                    ] as const
+                  ).map((f) => (
+                    <button
+                      key={f.id}
+                      type="button"
+                      onClick={() => setNudgeFilter(f.id)}
+                      className={`px-2 py-0.5 rounded font-semibold transition ${
+                        nudgeFilter === f.id
+                          ? f.id === "sparks"
+                            ? "bg-violet-500/25 text-violet-200"
+                            : "bg-cyan-500/20 text-cyan-200"
+                          : "text-slate-400 hover:text-slate-200"
+                      }`}
+                    >
+                      {f.label}
+                    </button>
+                  ))}
+                </div>
+                <button
+                  type="button"
+                  disabled={sparkBusy}
+                  onClick={async () => {
+                    setSparkBusy(true);
+                    try {
+                      await controller.generateSpark();
+                      setNudgeFilter("sparks");
+                    } finally {
+                      setSparkBusy(false);
+                    }
+                  }}
+                  title="Generate a fresh brain-candy Spark right now"
+                  className={`inline-flex items-center gap-1 px-2.5 py-1 rounded border border-violet-500/45 bg-violet-500/15 hover:bg-violet-500/25 text-violet-200 ${isStage ? "text-xs" : "text-[11px]"} font-semibold disabled:opacity-50`}
+                >
+                  <Sparkles className={`w-3.5 h-3.5 text-violet-300 ${sparkBusy ? "animate-pulse" : ""}`} />
+                  Spark Me
+                </button>
                 <button
                   type="button"
                   disabled={briefingBusy !== null}
@@ -3392,13 +3438,25 @@ export const MetisWorkspacePanel: React.FC<Props> = ({
               </div>
             </div>
 
-            {controller.nudges.length === 0 ? (
-              <div className={`${isStage ? "text-sm" : "text-xs"} text-slate-400`}>
-                No active nudges. Trigger Morning Brief or Day Wrap above, or say &ldquo;Good morning, Metis&rdquo; / &ldquo;How was our day, Metis?&rdquo;.
-              </div>
-            ) : (
+            {(() => {
+              const filteredNudges = controller.nudges.filter((n) => {
+                const isSp = n.category.startsWith("spark_");
+                if (nudgeFilter === "sparks") return isSp;
+                if (nudgeFilter === "alerts") return !isSp;
+                return true;
+              });
+              if (filteredNudges.length === 0) {
+                return (
+                  <div className={`${isStage ? "text-sm" : "text-xs"} text-slate-400`}>
+                    {nudgeFilter === "sparks"
+                      ? "No Sparks yet — tap Spark Me above for a fresh Debate curveball, hidden gem, or brain teaser."
+                      : "No active nudges. Trigger Morning Brief, Day Wrap, or Spark Me above."}
+                  </div>
+                );
+              }
+              return (
               <div className={`space-y-2 ${isStage ? "max-h-80" : "max-h-56"} overflow-y-auto pr-1`}>
-                {controller.nudges.map((n) => (
+                {filteredNudges.map((n) => (
                   <div
                     key={n.id}
                     className={`rounded-lg border px-3 py-2.5 ${isStage ? "text-sm" : "text-xs"} ${
@@ -3472,6 +3530,34 @@ export const MetisWorkspacePanel: React.FC<Props> = ({
                         >
                           Tmrw
                         </button>
+                        {n.category.startsWith("spark_") && (
+                          <div className="inline-flex items-center gap-1">
+                            <button
+                              type="button"
+                              onClick={() => void controller.rateNudge(n.id, 1)}
+                              title="More Sparks like this"
+                              className={`p-1 rounded border transition ${
+                                n.user_rating === 1
+                                  ? "border-emerald-400/60 bg-emerald-500/20 text-emerald-200"
+                                  : "border-slate-700 bg-slate-900/70 text-slate-400 hover:text-emerald-300"
+                              }`}
+                            >
+                              <ThumbsUp className="w-3 h-3" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => void controller.rateNudge(n.id, -1)}
+                              title="Fewer Sparks like this"
+                              className={`p-1 rounded border transition ${
+                                n.user_rating === -1
+                                  ? "border-rose-400/60 bg-rose-500/20 text-rose-200"
+                                  : "border-slate-700 bg-slate-900/70 text-slate-400 hover:text-rose-300"
+                              }`}
+                            >
+                              <ThumbsDown className="w-3 h-3" />
+                            </button>
+                          </div>
+                        )}
                         {n.action_hash && onNavigateMain && !n.action_hash.startsWith("task:") && (
                           <button
                             type="button"
@@ -3479,9 +3565,9 @@ export const MetisWorkspacePanel: React.FC<Props> = ({
                               void controller.markNudgeRead(n.id);
                               onNavigateMain(n.action_hash);
                             }}
-                            className={`${isStage ? "text-xs" : "text-[10.5px]"} text-cyan-300 underline`}
+                            className={`${isStage ? "text-xs" : "text-[10.5px]"} ${n.category === "spark_debate" ? "px-1.5 py-0.5 rounded bg-violet-500/20 border border-violet-500/40 text-violet-200 font-semibold" : "text-cyan-300 underline"}`}
                           >
-                            Open
+                            {n.category === "spark_debate" ? "Debate" : "Open"}
                           </button>
                         )}
                         <button
@@ -3498,7 +3584,8 @@ export const MetisWorkspacePanel: React.FC<Props> = ({
                   </div>
                 ))}
               </div>
-            )}
+              );
+            })()}
           </div>
 
           {/* Auto-Memory Pending Review Inbox */}

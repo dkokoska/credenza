@@ -42,6 +42,7 @@ function loadLastFrostedOpacity(): number {
 import { metisApi } from "../metis/api";
 import { useMetisController } from "../metis/useMetisController";
 import { MetisMobileStatusSheet } from "./MetisMobileStatusSheet";
+import { openQuickTodoSheet } from "./QuickTodoSheet";
 import { MetisQuickBar } from "./MetisQuickBar";
 import { type MetisTab, MetisWorkspacePanel } from "./MetisWorkspacePanel";
 
@@ -312,6 +313,15 @@ export const MetisGlobalWidget: React.FC<Props> = ({
               <span className="hidden sm:inline"> · Ctrl+Shift+K Quick-Bar</span>
             </span>
             <div className="flex items-center gap-1.5 shrink-0">
+              <button
+                type="button"
+                onClick={() => openQuickTodoSheet()}
+                title="Quick-add a To-Do"
+                className="inline-flex items-center gap-1 px-2 py-1 rounded-lg border border-emerald-500/40 bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-200 text-[10.5px] font-bold transition touch-manipulation"
+              >
+                <span className="text-xs leading-none">+</span>
+                <span>Todo</span>
+              </button>
               <button
                 type="button"
                 onClick={() => setStatusSheetOpen(true)}

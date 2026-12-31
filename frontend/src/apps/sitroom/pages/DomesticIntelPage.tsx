@@ -34,6 +34,7 @@ import {
   chatterVerdictStyle,
   directiveTierStyle,
   formatRelativeTime,
+  alertBadgeStyle,
   severityBadgeStyle,
   sitroomApi,
 } from "../api";
@@ -125,6 +126,7 @@ export const DomesticIntelPage: React.FC<Props> = ({ onLocateOnMap, onNavigateHa
   const [newLinkUrl, setNewLinkUrl] = useState("");
   const [watchSaveBusy, setWatchSaveBusy] = useState(false);
   const [watchMsg, setWatchMsg] = useState<string | null>(null);
+  const [showGtBreakdown, setShowGtBreakdown] = useState(false);
 
   const reqIdRef = useRef(0);
   const prevRevisionRef = useRef(refresh.revision);
@@ -374,18 +376,39 @@ export const DomesticIntelPage: React.FC<Props> = ({ onLocateOnMap, onNavigateHa
             </div>
 
             <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
-              <div className="rounded-lg bg-slate-900/75 border border-slate-800 px-3 py-2 flex items-center justify-between gap-3 text-xs">
+              <button
+                type="button"
+                onClick={() => setShowGtBreakdown((v) => !v)}
+                title="Click to inspect Homeland Ground Truth score breakdown"
+                className="rounded-lg bg-slate-900/75 hover:bg-slate-900 border border-slate-800 px-3 py-2 flex items-center justify-between gap-3 text-xs transition cursor-pointer text-left"
+              >
                 <span className="font-semibold text-emerald-300 inline-flex items-center gap-1.5 shrink-0">
                   <ShieldCheck className="w-3.5 h-3.5" /> Ground Truth
+                  {gt?.alert_level && (
+                    <span className={`px-1.5 py-0.5 rounded border text-[9.5px] font-bold ${alertBadgeStyle(gt.alert_level)}`}>
+                      {gt.alert_level}
+                    </span>
+                  )}
                 </span>
                 <div className="flex-1 h-1.5 rounded-full bg-slate-800 overflow-hidden">
                   <div
-                    className="h-full rounded-full bg-emerald-400 transition-all"
+                    className={`h-full rounded-full transition-all ${
+                      (gt?.ground_truth_index ?? 0) >= 58
+                        ? "bg-rose-400"
+                        : (gt?.ground_truth_index ?? 0) >= 38
+                        ? "bg-amber-400"
+                        : "bg-emerald-400"
+                    }`}
                     style={{ width: `${Math.min(100, gt?.ground_truth_index ?? 0)}%` }}
                   />
                 </div>
-                <span className="font-bold tabular-nums text-slate-100 shrink-0">{gt?.ground_truth_index ?? "—"}/100</span>
-              </div>
+                <span className="font-bold tabular-nums text-slate-100 shrink-0">
+                  {gt?.ground_truth_index ?? "—"}/100
+                  {(gt?.score_breakdown ?? []).length > 0 && (
+                    <span className="ml-1 text-[9.5px] text-cyan-400">{showGtBreakdown ? "▾" : "▸"}</span>
+                  )}
+                </span>
+              </button>
 
               <div className="rounded-lg bg-slate-900/75 border border-slate-800 px-3 py-2 flex items-center justify-between gap-3 text-xs">
                 <span className="font-semibold text-cyan-300 inline-flex items-center gap-1.5 shrink-0">
@@ -400,6 +423,25 @@ export const DomesticIntelPage: React.FC<Props> = ({ onLocateOnMap, onNavigateHa
                 <span className="font-bold tabular-nums text-slate-100 shrink-0">{chatter?.chatter_index ?? "—"}/100</span>
               </div>
             </div>
+            {showGtBreakdown && (gt?.score_breakdown ?? []).length > 0 && (
+              <div className="pt-1 flex flex-wrap gap-1.5 text-[11px]">
+                {(gt?.score_breakdown ?? []).map((comp) => (
+                  <div
+                    key={comp.label}
+                    title={comp.detail || comp.label}
+                    className={`inline-flex items-center gap-1.5 px-2 py-1 rounded border ${
+                      comp.label === "Acute Floor"
+                        ? "bg-amber-500/15 border-amber-500/40 text-amber-200"
+                        : "bg-slate-950/70 border-slate-800 text-slate-300"
+                    }`}
+                  >
+                    <span className="text-slate-400">{comp.label}</span>
+                    <span className="font-bold tabular-nums text-slate-100">+{comp.points.toFixed(1)}</span>
+                    {comp.detail && <span className="text-[10px] text-slate-500 hidden sm:inline">({comp.detail})</span>}
+                  </div>
+                ))}
+              </div>
+            )}
           </div>
         }
         tabs={[
@@ -832,6 +874,99 @@ export const DomesticIntelPage: React.FC<Props> = ({ onLocateOnMap, onNavigateHa
       {/* SECTION 1: US UNREST & GROUND TRUTH */}
       {section === "ground_truth" && gt && (
         <div className="space-y-4">
+          {/* Homeland Infrastructure & Wire Synthesis Spotlight */}
+          {(gt.wire_syntheses ?? []).length > 0 && (
+            <div className="rounded-xl border border-amber-500/35 bg-amber-950/15 p-4 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center gap-2 text-xs font-bold uppercase tracking-wider text-amber-200">
+                  <ShieldAlert className="w-4 h-4 text-amber-400" />
+                  <span>Homeland Infrastructure &amp; Wire Alerts</span>
+                  {(gt.infra_emergency_count ?? 0) > 0 && (
+                    <span className="px-2 py-0.5 rounded bg-amber-500/20 border border-amber-500/45 text-[10px] text-amber-200">
+                      {gt.infra_emergency_count} Infra Emergency
+                    </span>
+                  )}
+                </div>
+                <button
+                  type="button"
+                  onClick={() => onNavigateHash?.("#/sitroom/news?theater=us_domestic")}
+                  className="text-[11px] text-cyan-300 hover:underline cursor-pointer"
+                >
+                  Intel Wire (US Domestic) →
+                </button>
+              </div>
+              <div className="grid grid-cols-1 lg:grid-cols-2 gap-2.5">
+                {(gt.wire_syntheses ?? []).map((ws) => (
+                  <div
+                    key={ws.cluster_key}
+                    className={`rounded-lg border p-3 space-y-1.5 text-xs ${
+                      ws.local_state_match
+                        ? "bg-rose-950/25 border-rose-500/50 ring-1 ring-rose-500/25"
+                        : ws.infra_emergency
+                        ? "bg-amber-950/25 border-amber-500/40"
+                        : "bg-slate-950/60 border-slate-800"
+                    }`}
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-1.5">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        {ws.local_state_match && (
+                          <span className="px-1.5 py-0.5 rounded bg-rose-500/25 border border-rose-500/55 text-[9.5px] font-bold text-rose-100 uppercase">
+                            State Match{localWatch?.config.state_code ? `: ${localWatch.config.state_code}` : ""}
+                          </span>
+                        )}
+                        {ws.infra_emergency && (
+                          <span className="px-1.5 py-0.5 rounded bg-amber-500/20 border border-amber-500/45 text-[9.5px] font-bold text-amber-200 uppercase">
+                            Infrastructure Emergency
+                          </span>
+                        )}
+                        <span className={`px-1.5 py-0.5 rounded border text-[9.5px] font-bold uppercase ${severityBadgeStyle(ws.severity || "elevated")}`}>
+                          {ws.severity || "elevated"}
+                        </span>
+                        {(ws.affected_states ?? []).map((st) => (
+                          <span
+                            key={st}
+                            className={`px-1 py-0.5 rounded border text-[9.5px] font-bold ${
+                              localWatch?.config.state_code === st
+                                ? "bg-rose-500/25 border-rose-400 text-rose-100"
+                                : "bg-slate-900 border-slate-700 text-slate-300"
+                            }`}
+                          >
+                            {st}
+                          </span>
+                        ))}
+                      </div>
+                      <span className="text-[10px] font-mono text-slate-400">
+                        {ws.corroboration_grade} · {ws.source_count} src
+                      </span>
+                    </div>
+                    <div className="font-semibold text-slate-100 flex items-start justify-between gap-2">
+                      <span>{ws.headline}</span>
+                      {ws.lead_url && (
+                        <a
+                          href={ws.lead_url}
+                          target="_blank"
+                          rel="noreferrer"
+                          className="shrink-0 text-cyan-400 hover:text-cyan-300"
+                          title="Open lead source"
+                        >
+                          <ExternalLink className="w-3.5 h-3.5" />
+                        </a>
+                      )}
+                    </div>
+                    <p className="text-[11.5px] text-slate-300 leading-relaxed">{ws.what_happened}</p>
+                    {ws.confirmed_points.length > 0 && (
+                      <ul className="list-disc pl-4 text-[11px] text-slate-400 space-y-0.5">
+                        {ws.confirmed_points.slice(0, 3).map((pt, i) => (
+                          <li key={i}>{pt}</li>
+                        ))}
+                      </ul>
+                    )}
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+
           {/* 4 KPI Cards */}
           <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
             <div className="bg-[#0d1424] border border-slate-800 rounded-xl p-4">

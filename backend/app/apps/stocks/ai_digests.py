@@ -480,6 +480,24 @@ def _emit_alpha_signal_nudges_impl(
                 matched = sorted({str(t).upper() for t in (video.get("tickers") or [])} & held_syms)
                 if not matched:
                     continue
+                primary_sym = matched[0]
+                # 24h per-ticker cooldown for holding_video nudges
+                try:
+                    cutoff_24h = (datetime.now(timezone.utc) - timedelta(hours=24)).isoformat()
+                    recent_vid = core_conn.execute(
+                        """
+                        SELECT 1 FROM metis_nudges
+                        WHERE category = 'holding_video'
+                          AND action_hash = ?
+                          AND created_at >= ?
+                        LIMIT 1
+                        """,
+                        (f"#/stock/{primary_sym}", cutoff_24h),
+                    ).fetchone()
+                    if recent_vid is not None:
+                        continue
+                except Exception:
+                    pass
                 severity = "high" if stance == "Bearish" else "info"
                 vid = str(video.get("video_id") or "")
                 ch_name = str(video.get("channel_name") or "YouTube")
@@ -492,7 +510,7 @@ def _emit_alpha_signal_nudges_impl(
                     severity=severity,
                     title=f"Video {stance} Signal: {', '.join(matched[:3])}",
                     body=f"{ch_name} — {v_title}: {v_sum}".strip(": "),
-                    action_hash=f"#/stock/{matched[0]}",
+                    action_hash=f"#/stock/{primary_sym}",
                 )
                 if nudge:
                     created.append(nudge)

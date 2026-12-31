@@ -2,6 +2,7 @@ import React, { Suspense, useCallback, useEffect, useMemo, useRef, useState } fr
 import { AlphaLockGate } from "./apps/stocks/components/AlphaLockGate";
 import { coreApi, notifyAlphaLockChanged } from "./core/api";
 import { MetisGlobalWidget } from "./core/components/MetisGlobalWidget";
+import { QuickTodoSheet } from "./core/components/QuickTodoSheet";
 import { SurfaceZoomHud, useSurfaceZoom } from "./core/hooks/useSurfaceZoom";
 import { SystemSettingsPage, type SystemSettingsPageHandle } from "./core/pages/SystemSettingsPage";
 import { normalizeCredenzaTheme, type CredenzaThemeId } from "./core/themes";
@@ -234,6 +235,7 @@ export function AlphaStandaloneApp() {
         hash={hash}
         onNavigateHash={handleNavigateHash}
       />
+      <QuickTodoSheet onNavigateHash={handleNavigateHash} />
 
       <SurfaceZoomHud {...zoomState} />
     </div>

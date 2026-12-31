@@ -74,6 +74,7 @@ function deriveMutationInvalidationPrefixes(path: string): string[] {
       "chef",
       "sitroom",
       "watchroom",
+      "reel",
       "trips",
       "games",
       "sidequest",

@@ -1213,3 +1213,12 @@ export interface McpConfigResponse {
   read_only_tools: string[];
   write_tools: string[];
 }
+
+export interface HiFiRadioNowPlayingItem {
+  artist: string;
+  title: string;
+  album?: string;
+  listeners?: number;
+}
+
+export type HiFiRadioNowPlayingMap = Record<string, HiFiRadioNowPlayingItem>;

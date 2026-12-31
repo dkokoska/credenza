@@ -265,6 +265,7 @@ export interface MetisNudge {
   dismissed?: boolean;
   thread_id?: number | null;
   delivered_channels: string;
+  user_rating?: number | null;
   created_at: string;
 }
 

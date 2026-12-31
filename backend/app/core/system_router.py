@@ -1520,3 +1520,10 @@ def get_atlas_scraper_status_endpoint():
 
     return get_atlas_scraper_health()
 
+
+@router.get("/hifi-radio/now-playing")
+def get_hifi_radio_now_playing_endpoint(force: bool = False):
+    from .hifi_radio import get_hifi_radio_now_playing
+
+    return get_hifi_radio_now_playing(force=force)
+

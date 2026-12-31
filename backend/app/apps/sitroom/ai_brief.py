@@ -23,7 +23,16 @@ from ...core.llm import (
 from ...core.media_feeds import _fetch_transcript_text, _fetch_video_oembed, extract_video_id
 from .intel import fetch_osint_news, get_flashpoints_radar, get_market_impact, get_theater_detail
 from .polymarket import get_polymarket_payload
-from .theaters import THEATER_BY_ID, classify_theater, get_all_theaters, get_regional_theater_ids, get_theater_map
+from .theaters import (
+    THEATER_BY_ID,
+    US_STATE_CODES,
+    classify_theater,
+    extract_us_states,
+    get_all_theaters,
+    get_regional_theater_ids,
+    get_theater_map,
+    is_infra_emergency_text,
+)
 from .watches import list_watch_rules
 
 
@@ -104,6 +113,28 @@ def generate_theater_sitrep(
         else ""
     )
 
+    wire_syntheses = get_cached_wire_syntheses(
+        conn,
+        theater=None if theater_id == "global" else theater_id,
+        max_age_hours=72,
+        limit=5,
+    )
+    synth_lines = []
+    for ws in wire_syntheses:
+        st_tag = f" [States: {', '.join(ws['affected_states'])}]" if ws.get("affected_states") else ""
+        infra_tag = " [INFRASTRUCTURE EMERGENCY]" if ws.get("infra_emergency") else ""
+        pts = "; ".join(str(p) for p in (ws.get("confirmed_points") or [])[:2])
+        synth_lines.append(
+            f"- [{ws.get('corroboration_grade', 'LOW')} | {ws.get('source_count', 1)} src | {str(ws.get('severity', 'elevated')).upper()}]{infra_tag}{st_tag} "
+            f"{ws.get('headline', '')}: {ws.get('what_happened', '')}"
+            + (f" Confirmed: {pts}" if pts else "")
+        )
+    synth_section = (
+        "\n\nSynthesized Multi-Source Wire Briefs:\n" + "\n".join(synth_lines)
+        if synth_lines
+        else ""
+    )
+
     prompt = (
         "You are a senior geopolitical & defense intelligence analyst preparing a concise Situation Report (SitRep).\n"
         f"Theater: {th['name']} ({th['description']})\n"
@@ -119,6 +150,7 @@ def generate_theater_sitrep(
         + "\n\nLive Polymarket Prediction Odds:\n"
         + ("\n".join(pm_lines) if pm_lines else "- None matched.")
         + acled_section
+        + synth_section
         + video_section
         + "\n\nReturn a valid JSON object with these exact keys:\n"
         '- "headline": short 6-10 word Situation Report headline summarizing current kinetic/strategic posture\n'
@@ -1290,6 +1322,237 @@ def run_local_triage_and_sitreps(conn: sqlite3.Connection, force: bool = True) -
     }
 
 
+_WIRE_STOP_WORDS = frozenset({
+    "that", "this", "with", "from", "have", "will", "into", "over", "after",
+    "about", "amid", "near", "more", "says", "said", "their", "they", "were",
+    "been", "what", "when", "than", "then", "also", "some", "most", "could",
+    "would", "should", "against", "between", "under", "during", "report", "reports",
+})
+_SEVERITY_RANK = {"moderate": 1, "elevated": 2, "high": 3, "critical": 4}
+_WIRE_SYNTH_CACHE_MAX_AGE_SEC = 6 * 3600
+
+
+def _tokenize_wire_title(title: str) -> set[str]:
+    words = re.sub(r"[^a-z0-9\s]", " ", str(title or "").lower()).split()
+    return {w for w in words if len(w) >= 3 and w not in _WIRE_STOP_WORDS}
+
+
+def cluster_osint_articles(articles: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """Deterministically cluster near-duplicate OSINT articles matching OsintNewsPage.tsx."""
+    clusters: List[Dict[str, Any]] = []
+    for art in articles or []:
+        if not isinstance(art, dict) or not str(art.get("title") or "").strip():
+            continue
+        tokens = _tokenize_wire_title(str(art.get("title") or ""))
+        theater = str(art.get("theater") or "global").strip().lower() or "global"
+        loc = str(art.get("location_name") or "").strip().lower()
+        matched = None
+        for cl in clusters:
+            if cl["theater"] != theater:
+                continue
+            lead_tokens = cl["_tokens"]
+            if not lead_tokens or not tokens:
+                continue
+            inter = len(lead_tokens & tokens)
+            union = len(lead_tokens | tokens)
+            jaccard = (inter / union) if union else 0.0
+            same_loc = bool(loc and cl["_loc"] and loc == cl["_loc"])
+            if jaccard >= 0.36 or inter >= 3 or (same_loc and inter >= 2):
+                matched = cl
+                break
+        if matched is not None:
+            matched["articles"].append(art)
+        else:
+            clusters.append(
+                {
+                    "cluster_key": str(art.get("id") or "").strip(),
+                    "lead": art,
+                    "theater": theater,
+                    "articles": [art],
+                    "_tokens": tokens,
+                    "_loc": loc,
+                }
+            )
+
+    out: List[Dict[str, Any]] = []
+    for cl in clusters:
+        arts = cl["articles"]
+        lead = cl["lead"]
+        pubs = sorted({str(a.get("publisher") or "").strip() for a in arts if str(a.get("publisher") or "").strip()})
+        max_sev_score = max(int(a.get("severity_score") or 38) for a in arts)
+        combined_text = " ".join(
+            f"{a.get('title') or ''} {a.get('summary') or ''}" for a in arts[:8]
+        )
+        infra = is_infra_emergency_text(combined_text)
+        states = extract_us_states(combined_text) if cl["theater"] == "us_domestic" else []
+        key = cl["cluster_key"]
+        if not key:
+            sig_parts = sorted(
+                f"{str(a.get('link') or a.get('url') or '').strip()}|{str(a.get('title') or '').strip().lower()}"
+                for a in arts
+            )
+            key = hashlib.sha256("\n".join(sig_parts).encode("utf-8")).hexdigest()[:16]
+        out.append(
+            {
+                "cluster_key": key,
+                "theater": cl["theater"],
+                "category": "energy_infra" if infra else str(lead.get("category") or "general"),
+                "lead": lead,
+                "articles": arts,
+                "publishers": pubs,
+                "source_count": max(1, len(pubs) if pubs else len(arts)),
+                "max_severity_score": max_sev_score,
+                "is_infra_emergency": infra,
+                "affected_states": states,
+            }
+        )
+    return out
+
+
+def _higher_severity(a: str, b: str) -> str:
+    sa = str(a or "moderate").strip().lower()
+    sb = str(b or "moderate").strip().lower()
+    if sa not in _SEVERITY_RANK:
+        sa = "moderate"
+    if sb not in _SEVERITY_RANK:
+        sb = "moderate"
+    return sa if _SEVERITY_RANK[sa] >= _SEVERITY_RANK[sb] else sb
+
+
+def _normalize_cluster_brief_payload(
+    raw: Dict[str, Any],
+    *,
+    fallback_cluster_key: str = "",
+    updated_at: str = "",
+) -> Dict[str, Any]:
+    """Normalize and backfill legacy `cluster_brief:*` payloads missing metadata."""
+    out = dict(raw)
+    ckey = str(out.get("cluster_key") or fallback_cluster_key).strip()
+    headline = str(out.get("headline") or "").strip()
+    what_happened = str(out.get("what_happened") or "").strip()
+    confirmed = [str(p).strip() for p in (out.get("confirmed_points") or []) if str(p).strip()]
+    disputed = [str(p).strip() for p in (out.get("disputed_or_unclear") or []) if str(p).strip()]
+    blob = " ".join([headline, what_happened, " ".join(confirmed)])
+
+    # Backfill affected_states (strict uppercase validated against 50 states + DC)
+    raw_states = out.get("affected_states")
+    valid_states: set[str] = set()
+    if isinstance(raw_states, list):
+        for s in raw_states:
+            sc = str(s or "").strip().upper()
+            if sc in US_STATE_CODES:
+                valid_states.add(sc)
+    valid_states.update(extract_us_states(blob))
+
+    infra = bool(out.get("infra_emergency")) or is_infra_emergency_text(blob)
+    theater = str(out.get("theater") or "").strip().lower()
+    if not theater or theater == "none":
+        inferred = classify_theater(blob, default_theater="global")
+        if inferred == "global" and valid_states and (infra or "us " in blob.lower() or "u.s." in blob.lower() or "states" in blob.lower()):
+            theater = "us_domestic"
+        else:
+            theater = inferred
+
+    sev = str(out.get("severity") or "").strip().lower()
+    if sev not in _SEVERITY_RANK:
+        sev = "high" if infra else "elevated"
+
+    category = str(out.get("category") or "").strip().lower()
+    if not category:
+        category = "energy_infra" if infra else "general"
+
+    try:
+        src_count = max(1, int(out.get("source_count") or 1))
+    except (TypeError, ValueError):
+        src_count = 1
+    grade = str(out.get("corroboration_grade") or "").strip().upper()
+    if grade not in ("HIGH", "MODERATE", "LOW"):
+        grade = "HIGH" if src_count >= 4 else ("MODERATE" if src_count >= 2 else "LOW")
+
+    out.update(
+        {
+            "cluster_key": ckey,
+            "headline": headline or ckey,
+            "theater": theater,
+            "category": category,
+            "severity": sev,
+            "corroboration_grade": grade,
+            "source_count": src_count,
+            "what_happened": what_happened,
+            "confirmed_points": confirmed,
+            "disputed_or_unclear": disputed,
+            "market_angle": str(out.get("market_angle") or "").strip(),
+            "affected_states": sorted(valid_states) if theater == "us_domestic" else sorted(valid_states)[:6],
+            "infra_emergency": infra,
+            "auto_synthesized": bool(out.get("auto_synthesized", False)),
+            "lead_url": str(out.get("lead_url") or "").strip(),
+            "lead_published_at": str(out.get("lead_published_at") or "").strip(),
+            "publishers": [str(p).strip() for p in (out.get("publishers") or []) if str(p).strip()],
+            "generated_at": str(out.get("generated_at") or updated_at or "").strip(),
+            "model_used": str(out.get("model_used") or "").strip(),
+            "cached": True,
+        }
+    )
+    return out
+
+
+def get_cached_wire_syntheses(
+    conn: sqlite3.Connection,
+    *,
+    theater: Optional[str] = None,
+    max_age_hours: int = 72,
+    limit: int = 40,
+) -> List[Dict[str, Any]]:
+    """Load cached `cluster_brief:*` syntheses, backfilling legacy metadata cleanly."""
+    try:
+        rows = conn.execute(
+            """
+            SELECT cache_key, payload_json, updated_at
+            FROM sitroom_snapshot_cache
+            WHERE cache_key LIKE 'cluster_brief:%'
+            ORDER BY updated_at DESC
+            """
+        ).fetchall()
+    except Exception:
+        return []
+
+    cutoff = datetime.now(timezone.utc) - timedelta(hours=max(1, int(max_age_hours)))
+    filter_th = str(theater or "").strip().lower()
+    if filter_th in ("", "all", "global"):
+        filter_th = ""
+
+    items: List[Dict[str, Any]] = []
+    for r in rows:
+        raw_json = r["payload_json"]
+        if not raw_json:
+            continue
+        upd_str = str(r["updated_at"] or "")
+        upd_dt = _parse_iso_utc(upd_str)
+        if upd_dt is not None and upd_dt < cutoff:
+            continue
+        try:
+            parsed = json.loads(raw_json)
+        except Exception:
+            continue
+        if not isinstance(parsed, dict) or not str(parsed.get("what_happened") or "").strip():
+            continue
+        ckey = str(r["cache_key"] or "").removeprefix("cluster_brief:")
+        norm = _normalize_cluster_brief_payload(parsed, fallback_cluster_key=ckey, updated_at=upd_str)
+        if filter_th and norm["theater"] != filter_th:
+            continue
+        items.append(norm)
+
+    items.sort(
+        key=lambda x: (
+            1 if x.get("infra_emergency") else 0,
+            _SEVERITY_RANK.get(str(x.get("severity") or "moderate"), 1),
+            str(x.get("generated_at") or ""),
+        ),
+        reverse=True,
+    )
+    return items[: max(1, int(limit))]
+
+
 def synthesize_story_cluster(
     conn: sqlite3.Connection,
     *,
@@ -1297,15 +1560,17 @@ def synthesize_story_cluster(
     theater: str = "global",
     articles: List[Dict[str, Any]],
     force: bool = False,
+    local_only: bool = False,
+    auto_synthesized: bool = False,
 ) -> Dict[str, Any]:
-    """On-demand cached multi-source synthesis for a clustered OSINT story."""
+    """Cached multi-source synthesis for a clustered OSINT story."""
     clean_articles = [a for a in (articles or []) if str(a.get("title") or "").strip()]
     if not clean_articles:
         raise ValueError("At least one article is required to synthesize a cluster brief.")
 
     if not cluster_key.strip():
         sig_parts = sorted(
-            f"{str(a.get('url') or '').strip()}|{str(a.get('title') or '').strip().lower()}"
+            f"{str(a.get('url') or a.get('link') or '').strip()}|{str(a.get('title') or '').strip().lower()}"
             for a in clean_articles
         )
         cluster_key = hashlib.sha256("\n".join(sig_parts).encode("utf-8")).hexdigest()[:16]
@@ -1320,8 +1585,13 @@ def synthesize_story_cluster(
             try:
                 cached = json.loads(row["payload_json"])
                 if isinstance(cached, dict):
-                    cached["cached"] = True
-                    return cached
+                    norm = _normalize_cluster_brief_payload(
+                        cached,
+                        fallback_cluster_key=cluster_key,
+                        updated_at=str(row["updated_at"] or ""),
+                    )
+                    norm["cached"] = True
+                    return norm
             except Exception:
                 pass
 
@@ -1331,6 +1601,14 @@ def synthesize_story_cluster(
     src_count = max(1, len(publishers) if publishers else len(clean_articles))
     corroboration_grade = "HIGH" if src_count >= 4 else ("MODERATE" if src_count >= 2 else "LOW")
     now = datetime.now(timezone.utc).isoformat()
+    lead = clean_articles[0]
+    norm_theater = str(theater or lead.get("theater") or "global").strip().lower() or "global"
+    lead_url = str(lead.get("url") or lead.get("link") or "").strip()
+    lead_pub_at = str(lead.get("published_at") or "").strip()
+    lead_sev = str(lead.get("severity") or "moderate").strip().lower()
+    if lead_sev not in _SEVERITY_RANK:
+        lead_sev = "moderate"
+    article_ids = [str(a.get("id") or "").strip() for a in clean_articles[:12] if str(a.get("id") or "").strip()]
 
     bullet_lines = []
     for art in clean_articles[:12]:
@@ -1345,12 +1623,15 @@ def synthesize_story_cluster(
 
     prompt = (
         "You are an OSINT desk editor synthesizing a multi-source story cluster.\n"
-        f"Theater: {theater}\n"
+        f"Theater: {norm_theater}\n"
         f"Distinct publishers: {src_count} ({', '.join(publishers) or 'unlabeled'})\n\n"
         "Reports in this cluster:\n"
         + "\n".join(bullet_lines)
         + "\n\nReturn strict JSON with keys:\n"
         '- "headline": crisp unified 8-14 word headline\n'
+        '- "severity": one of "critical", "high", "elevated", or "moderate"\n'
+        '- "affected_states": array of 2-letter US state postal codes explicitly mentioned (e.g. ["IN", "CO"]), or [] if non-US / none\n'
+        '- "infra_emergency": boolean (true if active power grid, blackout, pipeline, water, telecom, or critical infrastructure emergency)\n'
         '- "what_happened": 2 concise factual sentences strictly grounded in the reports\n'
         '- "confirmed_points": array of 2-4 facts reported consistently across sources\n'
         '- "disputed_or_unclear": array of 1-3 unconfirmed, single-source, or conflicting claims\n'
@@ -1359,13 +1640,24 @@ def synthesize_story_cluster(
 
     parsed: Optional[Dict[str, Any]] = None
     model_used = "deterministic-fallback"
+    local_exc: Optional[Exception] = None
     try:
-        local_res, local_model = call_local_loaded_json(conn, prompt, timeout=45)
+        local_res, local_model = call_local_loaded_json(
+            conn,
+            prompt,
+            temperature=0.15,
+            timeout=45,
+            disable_thinking=True,
+        )
         if isinstance(local_res, dict) and local_res.get("what_happened"):
             parsed = local_res
             model_used = local_model or get_last_llm_model_used() or "local-llm"
-    except Exception:
+    except Exception as exc:
+        local_exc = exc
         parsed = None
+
+    if parsed is None and local_only:
+        raise RuntimeError(str(local_exc or "Local LLM unavailable for wire synthesis"))
 
     if parsed is None:
         try:
@@ -1378,8 +1670,12 @@ def synthesize_story_cluster(
         except Exception:
             parsed = None
 
+    raw_source_blob = " ".join(
+        f"{a.get('title') or ''} {a.get('summary') or ''}" for a in clean_articles[:12]
+    )
+
     if parsed is None:
-        lead_title = str(clean_articles[0].get("title") or "").strip()
+        lead_title = str(lead.get("title") or "").strip()
         pub_label = ", ".join(publishers[:4]) if publishers else "multiple feeds"
         what_happened = (
             f"{src_count} source(s) ({pub_label}) are covering: {lead_title}. "
@@ -1398,29 +1694,67 @@ def synthesize_story_cluster(
             if src_count >= 2
             else ["Single-source report — not yet independently corroborated."]
         )
+        infra = is_infra_emergency_text(raw_source_blob)
+        states = extract_us_states(raw_source_blob) if norm_theater == "us_domestic" else []
+        sev = _higher_severity(lead_sev, "high" if (infra and src_count >= 2) else lead_sev)
         payload = {
             "cluster_key": cluster_key,
             "headline": lead_title,
+            "theater": norm_theater,
+            "category": "energy_infra" if infra else str(lead.get("category") or "general"),
+            "severity": sev,
             "corroboration_grade": corroboration_grade,
             "source_count": src_count,
             "what_happened": what_happened,
             "confirmed_points": confirmed,
             "disputed_or_unclear": disputed,
             "market_angle": "",
+            "affected_states": states,
+            "infra_emergency": infra,
+            "auto_synthesized": bool(auto_synthesized),
+            "lead_url": lead_url,
+            "lead_published_at": lead_pub_at,
+            "publishers": publishers,
+            "article_ids": article_ids,
             "model_used": model_used,
             "cached": False,
             "generated_at": now,
         }
     else:
+        headline_out = str(parsed.get("headline") or lead.get("title") or "").strip()
+        what_out = str(parsed.get("what_happened") or "").strip()
+        confirmed_out = _str_list(parsed.get("confirmed_points"), 5)
+        disputed_out = _str_list(parsed.get("disputed_or_unclear"), 4)
+        combined_blob = " ".join([raw_source_blob, headline_out, what_out, " ".join(confirmed_out)])
+        llm_states = {
+            str(s or "").strip().upper()
+            for s in (parsed.get("affected_states") or [])
+            if str(s or "").strip().upper() in US_STATE_CODES
+        }
+        states = sorted(llm_states | set(extract_us_states(combined_blob))) if (norm_theater == "us_domestic" or llm_states) else []
+        infra = bool(parsed.get("infra_emergency")) or is_infra_emergency_text(combined_blob)
+        sev = _higher_severity(str(parsed.get("severity") or lead_sev), lead_sev)
+        if infra and src_count >= 2:
+            sev = _higher_severity(sev, "high")
         payload = {
             "cluster_key": cluster_key,
-            "headline": str(parsed.get("headline") or clean_articles[0].get("title") or "").strip(),
+            "headline": headline_out,
+            "theater": norm_theater,
+            "category": "energy_infra" if infra else str(lead.get("category") or "general"),
+            "severity": sev,
             "corroboration_grade": corroboration_grade,
             "source_count": src_count,
-            "what_happened": str(parsed.get("what_happened") or "").strip(),
-            "confirmed_points": _str_list(parsed.get("confirmed_points"), 5),
-            "disputed_or_unclear": _str_list(parsed.get("disputed_or_unclear"), 4),
+            "what_happened": what_out,
+            "confirmed_points": confirmed_out,
+            "disputed_or_unclear": disputed_out,
             "market_angle": str(parsed.get("market_angle") or "").strip(),
+            "affected_states": states,
+            "infra_emergency": infra,
+            "auto_synthesized": bool(auto_synthesized),
+            "lead_url": lead_url,
+            "lead_published_at": lead_pub_at,
+            "publishers": publishers,
+            "article_ids": article_ids,
             "model_used": model_used,
             "cached": False,
             "generated_at": now,
@@ -1438,3 +1772,129 @@ def synthesize_story_cluster(
     )
     conn.commit()
     return payload
+
+
+def run_local_wire_cluster_syntheses(
+    conn: sqlite3.Connection,
+    *,
+    max_clusters: int = 8,
+    force: bool = False,
+) -> Dict[str, Any]:
+    """Auto-synthesize priority Intel Wire clusters strictly on the local GPU."""
+    if is_interactive_local_llm_busy():
+        return {"synthesized_count": 0, "skipped_reason": "local_llm_busy", "cluster_keys": [], "errors": []}
+
+    articles, _, _ = fetch_osint_news(conn, theater="all", category="all", q="", force=False)
+    clusters = cluster_osint_articles(articles)
+
+    eligible = [
+        c
+        for c in clusters
+        if c["source_count"] >= 2 or c["is_infra_emergency"] or c["max_severity_score"] >= 60
+    ]
+
+    def _priority(c: Dict[str, Any]) -> tuple:
+        return (
+            1 if c["is_infra_emergency"] else 0,
+            1 if c["source_count"] >= 2 else 0,
+            int(c["max_severity_score"]),
+            int(c["source_count"]),
+        )
+
+    # Guarantee up to 3 top us_domestic slots so Homeland never gets starved by global kinetic news
+    us_pool = sorted([c for c in eligible if c["theater"] == "us_domestic"], key=_priority, reverse=True)
+    selected: List[Dict[str, Any]] = []
+    seen_keys: set[str] = set()
+    for cl in us_pool[:3]:
+        selected.append(cl)
+        seen_keys.add(cl["cluster_key"])
+
+    # Up to 2 top clusters per remaining regional theater
+    by_theater: Dict[str, List[Dict[str, Any]]] = {}
+    for cl in eligible:
+        if cl["cluster_key"] in seen_keys or cl["theater"] == "us_domestic":
+            continue
+        by_theater.setdefault(cl["theater"], []).append(cl)
+    for th_id in sorted(by_theater.keys()):
+        th_sorted = sorted(by_theater[th_id], key=_priority, reverse=True)
+        for cl in th_sorted[:2]:
+            if cl["cluster_key"] not in seen_keys:
+                selected.append(cl)
+                seen_keys.add(cl["cluster_key"])
+
+    # Re-sort non-reserved tail by priority and cap at max_clusters
+    reserved_us = selected[:3] if len(us_pool) > 0 else []
+    tail = [c for c in selected if c not in reserved_us]
+    tail.sort(key=_priority, reverse=True)
+    plan = (reserved_us + tail)[: max(1, int(max_clusters))]
+
+    # Load existing cache metadata to avoid redundant GPU runs
+    existing_meta: Dict[str, Tuple[Optional[datetime], int, bool]] = {}
+    try:
+        rows = conn.execute(
+            "SELECT cache_key, payload_json, updated_at FROM sitroom_snapshot_cache WHERE cache_key LIKE 'cluster_brief:%'"
+        ).fetchall()
+        for r in rows:
+            ck = str(r["cache_key"] or "").removeprefix("cluster_brief:")
+            dt = _parse_iso_utc(str(r["updated_at"] or ""))
+            try:
+                p = json.loads(r["payload_json"] or "{}")
+            except Exception:
+                p = {}
+            has_th = bool(isinstance(p, dict) and str(p.get("theater") or "").strip())
+            sc = int(p.get("source_count") or 1) if isinstance(p, dict) else 1
+            existing_meta[ck] = (dt, sc, has_th)
+    except Exception:
+        existing_meta = {}
+
+    now_utc = datetime.now(timezone.utc)
+    synthesized_keys: List[str] = []
+    errors: List[str] = []
+    skipped_reason = ""
+
+    for cl in plan:
+        if is_interactive_local_llm_busy():
+            skipped_reason = "local_llm_busy"
+            break
+        ckey = cl["cluster_key"]
+        if not force and ckey in existing_meta:
+            upd_dt, cached_sc, has_th = existing_meta[ckey]
+            fresh = upd_dt is not None and (now_utc - upd_dt).total_seconds() < _WIRE_SYNTH_CACHE_MAX_AGE_SEC
+            if fresh and has_th and cached_sc >= cl["source_count"]:
+                continue
+        try:
+            synthesize_story_cluster(
+                conn,
+                cluster_key=ckey,
+                theater=cl["theater"],
+                articles=[
+                    {
+                        "id": a.get("id") or "",
+                        "title": a.get("title") or "",
+                        "publisher": a.get("publisher") or "",
+                        "summary": a.get("summary") or "",
+                        "published_at": a.get("published_at") or "",
+                        "url": a.get("link") or a.get("url") or "",
+                        "severity": a.get("severity") or "moderate",
+                        "category": a.get("category") or "general",
+                        "theater": a.get("theater") or cl["theater"],
+                    }
+                    for a in cl["articles"][:12]
+                ],
+                force=True,
+                local_only=True,
+                auto_synthesized=True,
+            )
+            synthesized_keys.append(ckey)
+        except Exception as exc:
+            errors.append(f"{ckey}: {exc}")
+            if not synthesized_keys:
+                skipped_reason = "local_llm_unavailable"
+                break
+
+    return {
+        "synthesized_count": len(synthesized_keys),
+        "skipped_reason": skipped_reason,
+        "cluster_keys": synthesized_keys,
+        "errors": errors,
+    }

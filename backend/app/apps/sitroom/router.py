@@ -18,6 +18,7 @@ from .ai_brief import (
     get_cached_global_brief,
     get_cached_osint_triage,
     get_cached_sitrep,
+    get_cached_wire_syntheses,
     run_local_osint_triage,
     synthesize_story_cluster,
 )
@@ -227,6 +228,15 @@ def read_theater_detail(theater_id: str, force: bool = Query(False)):
         detail["sitrep"] = get_cached_sitrep(conn, theater_id)
         detail["has_gemini_key"] = _has_gemini(conn)
         try:
+            detail["wire_syntheses"] = get_cached_wire_syntheses(
+                conn,
+                theater=None if theater_id == "global" else theater_id,
+                max_age_hours=72,
+                limit=6,
+            )
+        except Exception:
+            detail["wire_syntheses"] = []
+        try:
             mkt = get_market_impact(conn, force=False)
             alpha_locked = bool(mkt.get("alpha_locked"))
             detail["alpha_locked"] = alpha_locked
@@ -351,10 +361,24 @@ def read_news(
             q=q,
             force=force,
         )
+        briefs_map = {}
+        try:
+            for wb in get_cached_wire_syntheses(
+                conn,
+                theater=None if theater in ("all", "global", "") else theater,
+                max_age_hours=72,
+                limit=40,
+            ):
+                ck = str(wb.get("cluster_key") or "").strip()
+                if ck:
+                    briefs_map[ck] = wb
+        except Exception:
+            briefs_map = {}
         return {
             "articles": articles[:80],
             "feeds": feeds,
             "total": len(articles),
+            "cluster_briefs": briefs_map,
             "updated_at": _get_rss_updated_at(conn) or datetime.now(timezone.utc).isoformat(),
         }
     finally:

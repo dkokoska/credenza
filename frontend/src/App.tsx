@@ -4,6 +4,7 @@ import { coreApi } from "./core/api";
 import { Sidebar } from "./core/components/Sidebar";
 import { MobileBottomNav } from "./core/components/MobileBottomNav";
 import { MetisGlobalWidget } from "./core/components/MetisGlobalWidget";
+import { QuickTodoSheet } from "./core/components/QuickTodoSheet";
 import { ReelGlobalPlayer } from "./apps/reel/components/ReelGlobalPlayer";
 import { CommandPalette } from "./core/components/CommandPalette";
 import { ClipInboxDrawer } from "./core/components/ClipInboxDrawer";
@@ -487,6 +488,7 @@ export function App() {
             <CredenzaCompanionDeck hash={hash} onNavigateHash={navigateHash} />
           </Suspense>
         </CompanionErrorBoundary>
+        <QuickTodoSheet onNavigateHash={navigateHash} />
         <SurfaceZoomHud {...surfaceZoom} />
       </div>
     );
@@ -502,6 +504,7 @@ export function App() {
             <MetisTotemPage onNavigateHash={navigateHash} />
           </Suspense>
         </CompanionErrorBoundary>
+        <QuickTodoSheet onNavigateHash={navigateHash} />
         <SurfaceZoomHud {...surfaceZoom} />
       </div>
     );
@@ -646,6 +649,7 @@ export function App() {
           onNavigateHash={navigateHash}
         />
       )}
+      <QuickTodoSheet onNavigateHash={navigateHash} />
       <ReelGlobalPlayer
         activeAppId={routeManifest.id}
         activeTab={route.tab}

@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { ChevronDown, ChevronUp, Cpu, ExternalLink, Flame, Layers, Loader2, Newspaper, Plus, Rss, Search, ShieldCheck, Sparkles, Youtube } from "lucide-react";
+import { ChevronDown, ChevronUp, Cpu, ExternalLink, Flame, Layers, Loader2, Newspaper, Plus, RefreshCw, Rss, Search, ShieldCheck, Sparkles, Youtube } from "lucide-react";
 
 const VideoBriefingsPage = React.lazy(() =>
   import("./VideoBriefingsPage").then((m) => ({ default: m.VideoBriefingsPage }))
@@ -98,6 +98,9 @@ export const OsintNewsPage: React.FC<Props> = ({ activeTheater, onChangeTheater,
       try {
         const res = await sitroomApi.getNews({ theater, category, force: false });
         setData(res);
+        if (res.cluster_briefs && Object.keys(res.cluster_briefs).length > 0) {
+          setClusterBriefs((prev) => ({ ...res.cluster_briefs, ...prev }));
+        }
       } finally {
         if (!silent) {
           setLoading(false);
@@ -195,7 +198,7 @@ export const OsintNewsPage: React.FC<Props> = ({ activeTheater, onChangeTheater,
     return mapped;
   }, [filteredArticles, groupDuplicates, corroboratedOnly]);
 
-  const handleSynthesizeCluster = async (lead: SitRoomArticle, similar: SitRoomArticle[]) => {
+  const handleSynthesizeCluster = async (lead: SitRoomArticle, similar: SitRoomArticle[], force = false) => {
     const key = lead.id;
     setClusterBusy((prev) => ({ ...prev, [key]: true }));
     setExpandedClusters((prev) => ({ ...prev, [key]: true }));
@@ -204,6 +207,7 @@ export const OsintNewsPage: React.FC<Props> = ({ activeTheater, onChangeTheater,
       const res = await sitroomApi.synthesizeCluster({
         cluster_key: key,
         theater: lead.theater,
+        force,
         articles: all.map((a) => ({
           title: a.title,
           publisher: a.publisher,
@@ -576,12 +580,26 @@ export const OsintNewsPage: React.FC<Props> = ({ activeTheater, onChangeTheater,
                     <button
                       type="button"
                       disabled={isSynthBusy}
-                      onClick={() => void handleSynthesizeCluster(art, similar)}
-                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/35 text-xs text-emerald-200 font-medium disabled:opacity-50 transition"
-                      title="Generate cached multi-source AI synthesis for this cluster"
+                      onClick={() => void handleSynthesizeCluster(art, similar, Boolean(brief))}
+                      className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border text-xs font-medium disabled:opacity-50 transition ${
+                        brief
+                          ? "bg-slate-900 hover:bg-slate-800 border-slate-700 text-slate-300"
+                          : "bg-emerald-500/15 hover:bg-emerald-500/25 border-emerald-500/35 text-emerald-200"
+                      }`}
+                      title={
+                        brief
+                          ? "Regenerate multi-source AI synthesis for this cluster"
+                          : "Generate cached multi-source AI synthesis for this cluster"
+                      }
                     >
-                      {isSynthBusy ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Sparkles className="w-3.5 h-3.5" />}
-                      Synthesize
+                      {isSynthBusy ? (
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      ) : brief ? (
+                        <RefreshCw className="w-3.5 h-3.5" />
+                      ) : (
+                        <Sparkles className="w-3.5 h-3.5" />
+                      )}
+                      {brief ? "Re-synthesize" : "Synthesize"}
                     </button>
                   )}
                   <PinToCaseButton
@@ -622,7 +640,27 @@ export const OsintNewsPage: React.FC<Props> = ({ activeTheater, onChangeTheater,
               {brief && (
                 <div className="p-3 rounded-lg bg-emerald-950/20 border border-emerald-500/30 space-y-2 text-xs">
                   <div className="flex flex-wrap items-center justify-between gap-2">
-                    <span className="font-bold text-emerald-200">{brief.headline}</span>
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span className="font-bold text-emerald-200">{brief.headline}</span>
+                      {brief.auto_synthesized && (
+                        <span className="px-1.5 py-0.5 rounded bg-cyan-500/15 border border-cyan-500/35 text-[9.5px] font-bold text-cyan-300 uppercase">
+                          Auto
+                        </span>
+                      )}
+                      {brief.infra_emergency && (
+                        <span className="px-1.5 py-0.5 rounded bg-amber-500/20 border border-amber-500/40 text-[9.5px] font-bold text-amber-200 uppercase">
+                          Infra Emergency
+                        </span>
+                      )}
+                      {(brief.affected_states ?? []).map((st) => (
+                        <span
+                          key={st}
+                          className="px-1.5 py-0.5 rounded bg-rose-500/15 border border-rose-500/35 text-[9.5px] font-bold text-rose-200"
+                        >
+                          {st}
+                        </span>
+                      ))}
+                    </div>
                     <span className="text-[10px] font-mono text-slate-400">
                       {brief.corroboration_grade} · {brief.source_count} sources · {brief.model_used}
                     </span>

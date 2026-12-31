@@ -80,7 +80,7 @@ export const MetisTasksTab: React.FC<Props> = ({ controller, isStage = false, cl
   const [taskPinTop3, setTaskPinTop3] = useState<boolean>(false);
   const [taskBusy, setTaskBusy] = useState(false);
   const [taskError, setTaskError] = useState<string | null>(null);
-  const [filterKey, setFilterKey] = useState<TaskFilterKey>("today");
+  const [filterKey, setFilterKey] = useState<TaskFilterKey>("open");
   const [tagFilter, setTagFilter] = useState<string>("");
   const [bulkBusy, setBulkBusy] = useState<"defer" | "clear" | null>(null);
 
@@ -435,8 +435,8 @@ export const MetisTasksTab: React.FC<Props> = ({ controller, isStage = false, cl
           <div className="flex flex-wrap items-center gap-1 rounded-lg border border-slate-800 bg-slate-950/65 p-0.5">
             {(
               [
-                { key: "today", label: `Today (${counts.today})` },
                 { key: "open", label: `All Open (${counts.open})` },
+                { key: "today", label: `Today (${counts.today})` },
                 { key: "upcoming", label: `Upcoming (${counts.upcoming})` },
                 { key: "backlog", label: `Backlog (${counts.backlog})` },
                 { key: "done", label: `Done (${counts.done})` },

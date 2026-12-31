@@ -2,18 +2,22 @@ import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
   BellPlus,
   Bookmark,
+  Bot,
   Compass,
   DatabaseBackup,
+  Film,
   Loader2,
   Lock,
   MessageSquare,
   Search,
   Sparkles,
+  Target,
   Timer,
   TrendingUp,
   X,
 } from "lucide-react";
 import { coreApi } from "../api";
+import { OPTIONAL_APP_PLUGINS } from "../plugins";
 import type { AppManifest, OmnisearchResultItem } from "../types";
 
 interface PaletteItem {
@@ -261,20 +265,81 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
       },
     ];
 
-    if (!alphaLocked) {
-      staticActions.unshift({
-        id: "qa:quick-prices",
+    const enabledIds = new Set(apps.map((a) => a.id));
+
+    if (enabledIds.has("reel")) {
+      staticActions.push({
+        id: "qa:open-reel-inbox",
         group: "Quick Actions",
-        title: "Refresh Alpha Quick Prices",
-        subtitle: "Trigger stocks_ticker_pulse immediately",
-        badge: "Alpha",
-        icon: <TrendingUp className="w-4 h-4 text-cyan-300" />,
-        run: async () => {
-          setFeedback("Refreshing prices...");
-          const res = await coreApi.runQuickAction("quick_prices");
-          closeSoon(res.message);
+        title: "Open Reel Inbox",
+        subtitle: "Jump to saved clips & video inbox in Reel",
+        badge: "Reel",
+        icon: <Film className="w-4 h-4 text-sky-300" />,
+        run: () => {
+          setOpen(false);
+          onNavigateHash("#/reel/inbox");
         },
       });
+    }
+
+    for (const plugin of OPTIONAL_APP_PLUGINS) {
+      if (!enabledIds.has(plugin.id) || !plugin.quickActions?.length) continue;
+      for (const qa of plugin.quickActions) {
+        staticActions.push({
+          id: qa.id,
+          group: "Quick Actions",
+          title: qa.title,
+          subtitle: qa.subtitle,
+          badge: qa.badge,
+          icon: qa.icon ?? <Compass className="w-4 h-4 text-amber-300" />,
+          run: () => {
+            setOpen(false);
+            onNavigateHash(qa.hash);
+          },
+        });
+      }
+    }
+
+    if (!alphaLocked && enabledIds.has("stocks")) {
+      staticActions.unshift(
+        {
+          id: "qa:open-quant-workbench",
+          group: "Quick Actions",
+          title: "Open Alpha Quant Workbench",
+          subtitle: "Tool-grounded quant analysis & portfolio audit",
+          badge: "Quant",
+          icon: <Bot className="w-4 h-4 text-cyan-300" />,
+          run: () => {
+            setOpen(false);
+            onNavigateHash("#/stocks/agent");
+          },
+        },
+        {
+          id: "qa:open-target-lock",
+          group: "Quick Actions",
+          title: "Open Target Lock (PT Builder)",
+          subtitle: "Compare model price targets vs Street consensus",
+          badge: "Target Lock",
+          icon: <Target className="w-4 h-4 text-emerald-300" />,
+          run: () => {
+            setOpen(false);
+            onNavigateHash("#/pt-builder");
+          },
+        },
+        {
+          id: "qa:quick-prices",
+          group: "Quick Actions",
+          title: "Refresh Alpha Quick Prices",
+          subtitle: "Trigger stocks_ticker_pulse immediately",
+          badge: "Alpha",
+          icon: <TrendingUp className="w-4 h-4 text-cyan-300" />,
+          run: async () => {
+            setFeedback("Refreshing prices...");
+            const res = await coreApi.runQuickAction("quick_prices");
+            closeSoon(res.message);
+          },
+        }
+      );
     }
 
     const filteredStatic = isActionMode || !qLow

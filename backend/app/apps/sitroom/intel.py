@@ -3,6 +3,7 @@ from datetime import datetime, timedelta, timezone
 import hashlib
 import html
 import json
+import math
 import os
 import re
 import sqlite3
@@ -871,6 +872,217 @@ def _rss_timeline_fallback(articles: List[Dict[str, Any]], theater_id: str) -> L
     return series
 
 
+def _score_to_alert_level(esc_score: int) -> str:
+    if esc_score >= 78:
+        return "CRITICAL"
+    if esc_score >= 58:
+        return "HIGH"
+    if esc_score >= 38:
+        return "ELEVATED"
+    return "WATCH"
+
+
+def _load_alert_signal_context(conn: Optional[sqlite3.Connection]) -> Dict[str, Any]:
+    """Read cached triage, wire syntheses, polymarket, convergence & local watch state (zero HTTP)."""
+    ctx: Dict[str, Any] = {
+        "triage_clusters": {},
+        "wire_syntheses": {},
+        "polymarket": {},
+        "convergence_anomalies": {},
+        "local_state_code": "",
+    }
+    if conn is None:
+        return ctx
+
+    try:
+        from .ai_brief import get_cached_wire_syntheses
+
+        for ws in get_cached_wire_syntheses(conn, theater=None, max_age_hours=72, limit=40):
+            th = str(ws.get("theater") or "global").lower()
+            ctx["wire_syntheses"].setdefault(th, []).append(ws)
+    except Exception:
+        pass
+
+    try:
+        row = conn.execute(
+            "SELECT payload_json FROM sitroom_snapshot_cache WHERE cache_key = 'local_osint_triage'"
+        ).fetchone()
+        if row and row["payload_json"]:
+            tdata = json.loads(row["payload_json"])
+            for cl in (tdata.get("clusters") or []) if isinstance(tdata, dict) else []:
+                if not isinstance(cl, dict):
+                    continue
+                th = str(cl.get("theater") or "global").lower()
+                ctx["triage_clusters"].setdefault(th, []).append(cl)
+    except Exception:
+        pass
+
+    try:
+        row = conn.execute(
+            "SELECT payload_json FROM sitroom_snapshot_cache WHERE cache_key = 'polymarket_markets'"
+        ).fetchone()
+        if row and row["payload_json"]:
+            pdata = json.loads(row["payload_json"])
+            mlist = pdata.get("markets") if isinstance(pdata, dict) else pdata
+            for m in mlist or []:
+                if not isinstance(m, dict):
+                    continue
+                th = str(m.get("theater") or "global").lower()
+                ctx["polymarket"].setdefault(th, []).append(m)
+    except Exception:
+        pass
+
+    try:
+        from .domestic_intel import get_local_safety_watch_config
+
+        cfg = get_local_safety_watch_config(conn)
+        ctx["local_state_code"] = str(cfg.get("state_code") or "").strip().upper()
+    except Exception:
+        pass
+
+    try:
+        from .convergence import compute_convergence_alerts
+
+        conv = compute_convergence_alerts(conn, persist_baselines=False)
+        for al in conv.get("alerts") or []:
+            th = str(al.get("theater") or "").lower()
+            if th:
+                ctx["convergence_anomalies"][th] = int(al.get("stream_count") or 0)
+    except Exception:
+        pass
+
+    return ctx
+
+
+def compute_theater_alert_v2(
+    *,
+    theater_id: str,
+    events_24h: int,
+    prior_daily_avg: float,
+    high_cnt: int,
+    total_articles: int,
+    avg_tone: Optional[float],
+    triage_clusters: Optional[List[Dict[str, Any]]] = None,
+    wire_syntheses: Optional[List[Dict[str, Any]]] = None,
+    polymarket_items: Optional[List[Dict[str, Any]]] = None,
+    convergence_streams: int = 0,
+    local_state_code: str = "",
+) -> Tuple[int, str, float, List[Dict[str, Any]]]:
+    """Alert Level Algorithm v2: log-scaled activity + velocity + damped severity + synthesis + telemetry + floor."""
+    surge_pct = 0.0
+    if prior_daily_avg > 0:
+        surge_pct = round(((events_24h - prior_daily_avg) / prior_daily_avg) * 100.0, 1)
+    elif events_24h > 0:
+        surge_pct = 100.0
+
+    # 1. Log-scaled Activity (0..28)
+    activity_pts = round(min(28.0, 6.5 * math.log1p(max(0, events_24h))), 1)
+
+    # 2. Velocity / Surge (0..18) — damped when volume is tiny
+    surge_pts = round(min(18.0, max(0.0, surge_pct * 0.14)), 1) if events_24h >= 4 else 0.0
+
+    # 3. Bayesian-damped Dispatch Severity & Tone (0..20)
+    sev_share = (high_cnt / (max(0, total_articles) + 4.0)) * 22.0 + min(6.0, high_cnt * 0.9)
+    tone_part = min(6.0, max(0.0, (-avg_tone) * 1.0)) if avg_tone is not None and avg_tone < 0 else 0.0
+    severity_pts = round(min(20.0, sev_share + tone_part), 1)
+
+    # 4. Corroborated Synthesis & Triage Signal (0..22)
+    triage_list = list(triage_clusters or [])
+    synth_list = list(wire_syntheses or [])
+    best_synth = 0.0
+    has_corrob_critical_kinetic = False
+    max_kinetic_sources = 0
+    has_corrob_infra = False
+    has_local_state_infra = False
+    sev_to_esc = {"critical": 86.0, "high": 68.0, "elevated": 48.0, "moderate": 32.0}
+
+    for cl in triage_list:
+        try:
+            esc = float(cl.get("escalation_score") or 40.0)
+        except (TypeError, ValueError):
+            esc = 40.0
+        try:
+            sc = max(1, int(cl.get("source_count") or 1))
+        except (TypeError, ValueError):
+            sc = 1
+        weight = 1.0 if sc >= 2 else 0.65
+        best_synth = max(best_synth, (esc / 100.0) * 22.0 * weight)
+        if str(cl.get("severity") or "").lower() == "critical" and esc >= 80 and sc >= 3:
+            has_corrob_critical_kinetic = True
+            max_kinetic_sources = max(max_kinetic_sources, sc)
+
+    for ws in synth_list:
+        sev = str(ws.get("severity") or "moderate").lower()
+        sc = max(1, int(ws.get("source_count") or 1))
+        esc = sev_to_esc.get(sev, 36.0)
+        weight = 1.0 if sc >= 2 else 0.65
+        best_synth = max(best_synth, (esc / 100.0) * 22.0 * weight)
+        if ws.get("infra_emergency"):
+            if sc >= 2:
+                has_corrob_infra = True
+                best_synth = max(best_synth, 14.0)
+            states = [str(s).upper() for s in (ws.get("affected_states") or [])]
+            if local_state_code and local_state_code.upper() in states:
+                has_local_state_infra = True
+                best_synth = max(best_synth, 17.0)
+        if sev == "critical" and sc >= 3 and str(ws.get("category") or "") in ("airstrike_missile", "nuclear_wmd", "ground_combat", "naval_maritime"):
+            has_corrob_critical_kinetic = True
+            max_kinetic_sources = max(max_kinetic_sources, sc)
+
+    synth_pts = round(min(22.0, best_synth), 1)
+
+    # 5. Telemetry, Odds & Convergence (0..16)
+    odds_pts = 0.0
+    for m in polymarket_items or []:
+        try:
+            yp = float(m.get("yes_prob") or 0.0)
+            chg = abs(float(m.get("change_24h_pts") or 0.0))
+        except (TypeError, ValueError):
+            continue
+        if yp >= 55.0:
+            odds_pts = max(odds_pts, min(8.0, (yp - 35.0) * 0.16))
+        if chg >= 10.0:
+            odds_pts = max(odds_pts, min(8.0, chg * 0.45))
+    conv_pts = min(8.0, float(max(0, convergence_streams)) * 3.0)
+    telemetry_pts = round(min(16.0, odds_pts + conv_pts), 1)
+
+    raw_total = activity_pts + surge_pts + severity_pts + synth_pts + telemetry_pts
+    floor_val = 0.0
+    floor_reason = ""
+    if has_corrob_critical_kinetic:
+        if max_kinetic_sources >= 8:
+            floor_val = 78.0
+            floor_reason = f"Corroborated critical kinetic cluster ({max_kinetic_sources} src)"
+        else:
+            floor_val = 62.0
+            floor_reason = f"Corroborated critical cluster ({max_kinetic_sources} src)"
+    if theater_id == "us_domestic" and (has_local_state_infra or has_corrob_infra):
+        infra_floor = 52.0 if has_local_state_infra else 46.0
+        if infra_floor > floor_val:
+            floor_val = infra_floor
+            floor_reason = (
+                f"Infrastructure emergency hitting {local_state_code}"
+                if has_local_state_infra
+                else "Corroborated domestic infrastructure emergency"
+            )
+
+    final_score = int(round(max(10.0, min(100.0, max(raw_total, floor_val)))))
+    level = _score_to_alert_level(final_score)
+
+    breakdown: List[Dict[str, Any]] = [
+        {"label": "Activity", "points": activity_pts, "detail": f"{events_24h} events/24h (log-scaled)"},
+        {"label": "Velocity", "points": surge_pts, "detail": f"{surge_pct:+.1f}% vs baseline" if events_24h >= 4 else "Damped (<4 events)"},
+        {"label": "Severity & Tone", "points": severity_pts, "detail": f"{high_cnt}/{total_articles} high/crit" + (f", tone {avg_tone:.1f}" if avg_tone is not None else "")},
+        {"label": "Wire Synthesis", "points": synth_pts, "detail": f"{len(synth_list)} brief(s), {len(triage_list)} triage cluster(s)"},
+        {"label": "Telemetry & Odds", "points": telemetry_pts, "detail": f"odds {odds_pts:.1f} + conv {conv_pts:.1f}"},
+    ]
+    if floor_val > raw_total and floor_reason:
+        breakdown.append(
+            {"label": "Acute Floor", "points": round(floor_val - raw_total, 1), "detail": floor_reason}
+        )
+    return final_score, level, surge_pct, breakdown
+
+
 def _compute_alert_from_metrics(
     events_24h: int,
     prior_daily_avg: float,
@@ -889,15 +1101,7 @@ def _compute_alert_from_metrics(
     tone_bonus = min(10.0, max(0.0, (-avg_tone) * 1.2)) if avg_tone is not None and avg_tone < 0 else 0.0
 
     esc_score = int(round(max(12.0, min(100.0, base_vol_score + surge_score + sev_bonus + tone_bonus))))
-    if esc_score >= 78:
-        level = "CRITICAL"
-    elif esc_score >= 58:
-        level = "HIGH"
-    elif esc_score >= 38:
-        level = "ELEVATED"
-    else:
-        level = "WATCH"
-    return esc_score, level, surge_pct
+    return esc_score, _score_to_alert_level(esc_score), surge_pct
 
 
 def _peek_timeline_cache(
@@ -999,13 +1203,25 @@ def _get_latest_gdelt_updated_at(conn: Optional[sqlite3.Connection]) -> Optional
         return None
 
 
+def _parse_tl_date(raw: Any) -> Optional[datetime]:
+    if not raw:
+        return None
+    s = str(raw).strip()[:10]
+    try:
+        return datetime.strptime(s, "%Y-%m-%d").replace(tzinfo=timezone.utc)
+    except Exception:
+        return None
+
+
 def _build_theater_summary(
     th: Dict[str, Any],
     th_articles: List[Dict[str, Any]],
     tl: List[Dict[str, Any]],
     cutoff_24h: datetime,
+    signal_ctx: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
     tid = str(th["id"])
+    now = cutoff_24h + timedelta(hours=24)
     rss_24h = 0
     for art in th_articles:
         pub = art.get("published_at")
@@ -1019,17 +1235,74 @@ def _build_theater_summary(
         else:
             rss_24h += 1
 
-    tl_latest_24h = tl[-1]["volume"] if tl else 0
-    prior_pts = [p["volume"] for p in tl[:-1]] if len(tl) > 1 else []
-    prior_avg = (sum(prior_pts) / len(prior_pts)) if prior_pts else max(1.0, len(th_articles) / 4.0)
-    tones = [p["avg_tone"] for p in tl if p.get("avg_tone") is not None]
+    # Guard against stale (>72h) or partial-day UTC GDELT timelines distorting surge to -92%
+    tl_usable: List[Dict[str, Any]] = []
+    if tl:
+        latest_dt = _parse_tl_date(tl[-1].get("date"))
+        if latest_dt is not None and (now - latest_dt).total_seconds() <= 3 * 86400:
+            tl_usable = list(tl)
+
+    tones = [p["avg_tone"] for p in tl_usable if p.get("avg_tone") is not None]
     avg_tone = round(sum(tones) / len(tones), 2) if tones else None
 
-    events_24h = tl_latest_24h if tl_latest_24h > 0 else rss_24h
-    high_cnt = sum(1 for a in th_articles if a["severity"] in ("critical", "high"))
-    high_ratio = (high_cnt / len(th_articles)) if th_articles else 0.0
+    if tl_usable:
+        today_str = now.strftime("%Y-%m-%d")
+        last_pt = tl_usable[-1]
+        last_vol = int(last_pt.get("volume") or 0)
+        is_partial_today = (
+            str(last_pt.get("date") or "")[:10] == today_str
+            and len(tl_usable) >= 2
+            and last_vol < 0.45 * max(1, int(tl_usable[-2].get("volume") or 0))
+        )
+        if is_partial_today:
+            # Compare latest completed day vs prior days so partial UTC day doesn't zero out surge
+            prev_complete = int(tl_usable[-2].get("volume") or 0)
+            prior_pts = [int(p.get("volume") or 0) for p in tl_usable[:-2]] or [prev_complete]
+            prior_avg = sum(prior_pts) / len(prior_pts) if prior_pts else 1.0
+            elapsed_hrs = max(6.0, now.hour + (now.minute / 60.0))
+            prorated_today = int(round(min(last_vol * 2.5, last_vol * (24.0 / elapsed_hrs)))) if now.hour < 20 else last_vol
+            events_24h = max(rss_24h, last_vol, min(prev_complete, prorated_today))
+            surge_base_events = prev_complete
+        else:
+            prior_pts = [int(p.get("volume") or 0) for p in tl_usable[:-1]] if len(tl_usable) > 1 else []
+            prior_avg = (sum(prior_pts) / len(prior_pts)) if prior_pts else max(1.0, len(th_articles) / 4.0)
+            events_24h = max(last_vol, rss_24h) if last_vol > 0 else rss_24h
+            surge_base_events = events_24h
+    else:
+        prior_avg = max(1.0, len(th_articles) / 4.0)
+        events_24h = rss_24h
+        surge_base_events = rss_24h
 
-    esc_score, alert_level, surge_pct = _compute_alert_from_metrics(events_24h, prior_avg, high_ratio, avg_tone)
+    high_cnt = sum(1 for a in th_articles if a["severity"] in ("critical", "high"))
+    ctx = signal_ctx or {}
+    if tid == "global":
+        th_triage = [c for lst in (ctx.get("triage_clusters") or {}).values() for c in lst]
+        th_synth = [w for lst in (ctx.get("wire_syntheses") or {}).values() for w in lst]
+        th_pm = [m for lst in (ctx.get("polymarket") or {}).values() for m in lst]
+        conv_streams = max((int(v) for v in (ctx.get("convergence_anomalies") or {}).values()), default=0)
+    else:
+        th_triage = list((ctx.get("triage_clusters") or {}).get(tid) or [])
+        th_synth = list((ctx.get("wire_syntheses") or {}).get(tid) or [])
+        th_pm = list((ctx.get("polymarket") or {}).get(tid) or [])
+        conv_streams = int((ctx.get("convergence_anomalies") or {}).get(tid) or 0)
+
+    esc_score, alert_level, surge_pct, score_breakdown = compute_theater_alert_v2(
+        theater_id=tid,
+        events_24h=events_24h,
+        prior_daily_avg=prior_avg,
+        high_cnt=high_cnt,
+        total_articles=len(th_articles),
+        avg_tone=avg_tone,
+        triage_clusters=th_triage,
+        wire_syntheses=th_synth,
+        polymarket_items=th_pm,
+        convergence_streams=conv_streams,
+        local_state_code=str(ctx.get("local_state_code") or ""),
+    )
+    # Keep displayed surge_pct aligned with latest completed day if partial UTC day was guarded
+    if tl_usable and surge_base_events != events_24h and prior_avg > 0:
+        surge_pct = round(((surge_base_events - prior_avg) / prior_avg) * 100.0, 1)
+
     return {
         "id": tid,
         "name": th["name"],
@@ -1046,6 +1319,7 @@ def _build_theater_summary(
         "avg_tone": avg_tone,
         "market_channels": th["market_channels"],
         "is_custom": bool(th.get("is_custom", False)),
+        "score_breakdown": score_breakdown,
     }
 
 
@@ -1057,6 +1331,7 @@ def get_theater_summaries(
     articles, _, _ = fetch_osint_news(conn, theater="all", category="all", q="", force=force)
     now = datetime.now(timezone.utc)
     cutoff_24h = now - timedelta(hours=24)
+    signal_ctx = _load_alert_signal_context(conn)
 
     summaries: List[Dict[str, Any]] = []
     for th in get_all_theaters(conn):
@@ -1065,7 +1340,7 @@ def get_theater_summaries(
         tl = _peek_timeline_cache(conn, tid, "7d", now, allow_stale=True) or []
         if not tl:
             tl = get_local_daily_timeline(conn, tid, days=7)
-        summaries.append(_build_theater_summary(th, th_articles, tl, cutoff_24h))
+        summaries.append(_build_theater_summary(th, th_articles, tl, cutoff_24h, signal_ctx=signal_ctx))
     return summaries
 
 
@@ -1197,7 +1472,7 @@ def get_theater_detail(
             timeline = _rss_timeline_fallback(articles, theater_id)
             timeline_source = "rss_fallback"
 
-    summary = _build_theater_summary(th_obj, articles, timeline, cutoff_24h)
+    summary = _build_theater_summary(th_obj, articles, timeline, cutoff_24h, signal_ctx=_load_alert_signal_context(conn))
 
     osint_events = _events_from_rss(articles)
     combined_events = (gdelt_events + osint_events)[:60]
@@ -1255,6 +1530,7 @@ def get_flashpoints_radar(conn: sqlite3.Connection, force: bool = False) -> Dict
             "market_channels": s["market_channels"],
             "top_headlines": th_headlines,
             "is_custom": bool(s.get("is_custom", False)),
+            "score_breakdown": list(s.get("score_breakdown") or []),
         })
 
     alerts.sort(key=lambda a: (a["escalation_score"], a["surge_pct_24h"]), reverse=True)

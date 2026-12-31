@@ -14,27 +14,36 @@ import {
   X,
 } from "lucide-react";
 import { coreApi } from "../api";
+import { OPTIONAL_APP_PLUGINS } from "../plugins";
+import { APP_REGISTRY } from "../registry";
 import type { ClipItem } from "../types";
 
-const FILTER_TABS = [
+const FILTER_TABS: ReadonlyArray<{ id: string; label: string }> = [
   { id: "all", label: "All" },
   { id: "chef", label: "Chef" },
   { id: "stocks", label: "Alpha" },
   { id: "sitroom", label: "Briefcase" },
   { id: "watchroom", label: "Tube" },
+  { id: "reel", label: "Reel" },
+  ...OPTIONAL_APP_PLUGINS.map((p) => ({ id: p.id, label: p.manifest.name })),
   { id: "metis", label: "Notes" },
   { id: "archived", label: "Archived" },
-] as const;
+];
 
 const APP_BADGE_LABELS: Record<string, string> = {
   chef: "Chef",
   stocks: "Alpha",
   sitroom: "Briefcase",
   watchroom: "Tube",
+  reel: "Reel",
   sidequest: "Sidequest",
   trips: "Wayfinder",
   metis: "Metis",
 };
+
+function getAppBadgeLabel(id: string): string {
+  return APP_BADGE_LABELS[id] ?? APP_REGISTRY.find((a) => a.id === id)?.name ?? id;
+}
 
 interface ClipInboxDrawerProps {
   open: boolean;
@@ -128,7 +137,7 @@ export const ClipInboxDrawer: React.FC<ClipInboxDrawerProps> = ({
       });
       setInputVal("");
       setNoteVal("");
-      setNotice(`Clipped "${created.title}" → suggested ${APP_BADGE_LABELS[created.suggested_app] || created.suggested_app}.`);
+      setNotice(`Clipped "${created.title}" → suggested ${getAppBadgeLabel(created.suggested_app)}.`);
       if (activeTab === "archived") setActiveTab("all");
       await loadClips();
     } catch (err) {
@@ -327,7 +336,7 @@ export const ClipInboxDrawer: React.FC<ClipInboxDrawerProps> = ({
                         {clip.title}
                       </div>
                       <span className="shrink-0 px-1.5 py-0.5 rounded bg-slate-800 border border-slate-700 text-[10px] font-semibold text-amber-200">
-                        {APP_BADGE_LABELS[clip.suggested_app] || clip.suggested_app}
+                        {getAppBadgeLabel(clip.suggested_app)}
                       </span>
                     </div>
                     {clip.domain && (
@@ -360,7 +369,7 @@ export const ClipInboxDrawer: React.FC<ClipInboxDrawerProps> = ({
                       className="px-2 py-1 rounded-md bg-cyan-500/15 hover:bg-cyan-500/25 border border-cyan-500/35 text-cyan-200 text-[10.5px] font-semibold flex items-center gap-1 transition"
                     >
                       <Send className="w-2.5 h-2.5" />
-                      Send to {APP_BADGE_LABELS[clip.suggested_app] || clip.suggested_app}
+                      Send to {getAppBadgeLabel(clip.suggested_app)}
                     </button>
                     {clip.suggested_app !== "metis" && (
                       <button
@@ -373,7 +382,7 @@ export const ClipInboxDrawer: React.FC<ClipInboxDrawerProps> = ({
                     )}
                     {clip.routed_to && (
                       <span className="text-[10px] text-emerald-400 px-1">
-                        Sent → {APP_BADGE_LABELS[clip.routed_to] || clip.routed_to}
+                        Sent → {getAppBadgeLabel(clip.routed_to)}
                       </span>
                     )}
                   </div>

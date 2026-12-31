@@ -18,6 +18,7 @@ from .metis_briefings import (
 )
 from .metis_db import (
     add_nudge_if_new,
+    count_nudges_matching,
     get_metis_config,
     has_recent_nudge_matching,
     is_in_quiet_hours,
@@ -307,7 +308,10 @@ def run_metis_proactive_pulse(
             in_zone = [it for it in (pb.get("items") or []) if it.get("in_buy_zone")]
             for it in in_zone[:5]:
                 sym = str(it["symbol"]).upper()
-                if has_recent_nudge_matching(conn, f"prebuy:{sym}:%", hours=72, now_utc=now_eff):
+                if (
+                    has_recent_nudge_matching(conn, f"prebuy:{sym}:%", hours=24, now_utc=now_eff)
+                    or has_recent_nudge_matching(conn, f"prebuy_near:{sym}:%", hours=24, now_utc=now_eff)
+                ):
                     continue
                 pt_sum = str(it.get("model_pt_summary") or "").strip()
                 pt_suffix = f" {pt_sum}." if pt_sum else ""
@@ -328,7 +332,10 @@ def run_metis_proactive_pulse(
             ]
             for it in near_zone[:5]:
                 sym = str(it["symbol"]).upper()
-                if has_recent_nudge_matching(conn, f"prebuy_near:{sym}:%", hours=72, now_utc=now_eff):
+                if (
+                    has_recent_nudge_matching(conn, f"prebuy_near:{sym}:%", hours=24, now_utc=now_eff)
+                    or has_recent_nudge_matching(conn, f"prebuy:{sym}:%", hours=24, now_utc=now_eff)
+                ):
                     continue
                 gap_v = float(it.get("pct_to_entry") or 0.0)
                 pt_sum = str(it.get("model_pt_summary") or "").strip()
@@ -497,27 +504,34 @@ def run_metis_proactive_pulse(
             cached_arts = load_cached_rss_articles(conn)
             if cached_arts:
                 watch_hits = list((evaluate_watch_alerts(conn, cached_arts) or {}).get("matches") or [])
-                crit_hits = [
-                    m for m in watch_hits
-                    if str(m.get("severity") or "").lower() == "critical"
-                    and not _is_watch_filler_title(str(m.get("title") or ""))
-                ]
-                for top_hit in crit_hits:
-                    rule_id = top_hit["rule_id"]
-                    if has_recent_nudge_matching(conn, f"sitroom_watch:%:{rule_id}:%", hours=12, now_utc=now_eff):
+                crit_hits = []
+                for m in watch_hits:
+                    if str(m.get("severity") or "").lower() != "critical":
                         continue
-                    nudge = add_nudge_if_new(
-                        conn,
-                        dedup_key=f"sitroom_watch:{today_et}:{rule_id}:{top_hit['article_id']}",
-                        category="sitroom_watch",
-                        severity="high",
-                        title=f"Briefcase Watch \"{top_hit['keyword']}\": Critical",
-                        body=f"{top_hit.get('publisher', 'OSINT')} — {top_hit.get('title', '')}",
-                        action_hash="#/sitroom/news",
-                    )
-                    if nudge:
-                        created_nudges.append(nudge)
-                    break
+                    title_txt = str(m.get("title") or "")
+                    if _is_watch_filler_title(title_txt):
+                        continue
+                    kw = str(m.get("keyword") or "").strip()
+                    if kw and not re.search(rf"\b{re.escape(kw)}\b", title_txt, re.IGNORECASE):
+                        continue
+                    crit_hits.append(m)
+                if count_nudges_matching(conn, f"sitroom_watch:{today_et}:%", category="sitroom_watch") < 2:
+                    for top_hit in crit_hits:
+                        rule_id = top_hit["rule_id"]
+                        if has_recent_nudge_matching(conn, f"sitroom_watch:%:{rule_id}:%", hours=12, now_utc=now_eff):
+                            continue
+                        nudge = add_nudge_if_new(
+                            conn,
+                            dedup_key=f"sitroom_watch:{today_et}:{rule_id}:{top_hit['article_id']}",
+                            category="sitroom_watch",
+                            severity="high",
+                            title=f"Briefcase Watch \"{top_hit['keyword']}\": Critical",
+                            body=f"{top_hit.get('publisher', 'OSINT')} — {top_hit.get('title', '')}",
+                            action_hash="#/sitroom/news",
+                        )
+                        if nudge:
+                            created_nudges.append(nudge)
+                        break
 
                 cached_ext = load_cached_crosscheck_bundle(conn)
                 if cached_ext is not None:
@@ -542,6 +556,54 @@ def run_metis_proactive_pulse(
                                 created_nudges.append(nudge)
                             break
 
+            # 5c. Verified State-Matched Homeland Emergencies (max 2/day, 24h cooldown per cluster)
+            try:
+                from ..apps.sitroom.domestic_intel import (
+                    collect_domestic_wire_alerts,
+                    get_local_safety_watch_config,
+                )
+
+                lcfg = get_local_safety_watch_config(conn)
+                st_code = str(lcfg.get("state_code") or "").strip().upper()
+                if st_code or (lcfg.get("locations") or []):
+                    wb = collect_domestic_wire_alerts(
+                        conn,
+                        state_code=st_code,
+                        locations=list(lcfg.get("locations") or []),
+                    )
+                    if count_nudges_matching(conn, f"sitroom_homeland:{today_et}:%", category="sitroom_homeland") < 2:
+                        for alert_it in wb.get("items") or []:
+                            if not alert_it.get("local_state_match"):
+                                continue
+                            is_infra = bool(alert_it.get("infra_emergency"))
+                            sev_low = str(alert_it.get("severity") or "").lower()
+                            if not (is_infra or sev_low in ("high", "critical")):
+                                continue
+                            sc = max(1, int(alert_it.get("source_count") or 1))
+                            is_synth = bool(alert_it.get("auto_synthesized")) or str(alert_it.get("model_used") or "") not in ("", "cluster-preview")
+                            if sc < 2 and not is_synth:
+                                continue
+                            ckey = str(alert_it.get("cluster_key") or "").strip()
+                            if not ckey or has_recent_nudge_matching(conn, f"sitroom_homeland:%:{ckey}", hours=24, now_utc=now_eff):
+                                continue
+                            hl = str(alert_it.get("headline") or "Domestic Alert").strip()[:90]
+                            body = str(alert_it.get("what_happened") or hl).strip()[:240]
+                            lbl = f"Homeland Alert ({st_code}): {hl}" if st_code else f"Homeland Alert: {hl}"
+                            nudge = add_nudge_if_new(
+                                conn,
+                                dedup_key=f"sitroom_homeland:{today_et}:{ckey}",
+                                category="sitroom_homeland",
+                                severity="high",
+                                title=lbl,
+                                body=body,
+                                action_hash="#/sitroom/domestic",
+                            )
+                            if nudge:
+                                created_nudges.append(nudge)
+                            break
+            except Exception:
+                pass
+
             # 5b. Rapid Polymarket / Kalshi Geopolitical Odds-Shock Alerts
             try:
                 from ..apps.sitroom.polymarket import detect_rapid_odds_shocks
@@ -555,7 +617,7 @@ def run_metis_proactive_pulse(
                 )
                 for shock in shocks[:2]:
                     mid = str(shock.get("market_id") or "")
-                    if not mid or has_recent_nudge_matching(conn, f"sitroom_odds:{mid}:%", hours=6, now_utc=now_eff):
+                    if not mid or has_recent_nudge_matching(conn, f"sitroom_odds:{mid}:%", hours=24, now_utc=now_eff):
                         continue
                     th = str(shock.get("theater") or "global")
                     elapsed = shock.get("elapsed_min")
@@ -568,7 +630,7 @@ def run_metis_proactive_pulse(
                     )
                     nudge = add_nudge_if_new(
                         conn,
-                        dedup_key=f"sitroom_odds:{mid}:{today_et}:{et_now.hour // 6}",
+                        dedup_key=f"sitroom_odds:{mid}:{today_et}",
                         category="sitroom_odds_shock",
                         severity="high",
                         title=f"Odds Shock ({shock['delta_pts']:+.0f} pts): {shock['title'][:72]}",
@@ -611,6 +673,17 @@ def run_metis_proactive_pulse(
                         created_nudges.append(nudge)
             except Exception:
                 pass
+        except Exception:
+            pass
+
+    # 6. Adaptive Sparks (jittered brain-candy, strictly in-app — zero Telegram push)
+    if not (force_brief and req_btype):
+        try:
+            from .metis_sparks import maybe_emit_spark_nudge
+
+            spark = maybe_emit_spark_nudge(conn, now_utc=now_eff, quiet=quiet)
+            if spark:
+                created_nudges.append(spark)
         except Exception:
             pass
 

@@ -35,6 +35,7 @@ BACKEND_CORE_FILES: tuple[str, ...] = (
     "desk_window.py",
     "firecrawl_client.py",
     "gpu_probe.py",
+    "hifi_radio.py",
     "live_router.py",
     "llm.py",
     "llm_local.py",
@@ -57,6 +58,7 @@ BACKEND_CORE_FILES: tuple[str, ...] = (
     "metis_router.py",
     "metis_shows.py",
     "metis_slash_commands.py",
+    "metis_sparks.py",
     "metis_socratic.py",
     "metis_suite_tools.py",
     "metis_tasks.py",
@@ -515,6 +517,7 @@ jobs:
 BRIEFCASE_TEST_FILES: tuple[str, ...] = (
     "test_briefcase_standalone.py",
     "test_sitroom.py",
+    "test_sitroom_synthesis_alerts.py",
 )
 
 FRONTEND_ROOT_FILES: tuple[str, ...] = (
