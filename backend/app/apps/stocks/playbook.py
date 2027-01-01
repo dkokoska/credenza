@@ -225,10 +225,9 @@ def match_no_fly_exclusions(
 
 
 def _fetch_metis_investing_rules(conn: sqlite3.Connection, limit: int = 12) -> List[str]:
-    has_table = conn.execute(
-        "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'metis_memories'"
-    ).fetchone()
-    if has_table is not None:
+    from ...core.database import table_exists
+
+    if table_exists(conn, "metis_memories"):
         try:
             rows = conn.execute(
                 """

@@ -11,6 +11,8 @@ import {
   Rows3,
   Search,
   Settings2,
+  SlidersHorizontal,
+  X,
 } from "lucide-react";
 import { reelApi } from "../api";
 import { VideoCard } from "../components/VideoCard";
@@ -30,7 +32,7 @@ interface Props {
   savedQueries: ReelSavedQueryItem[];
   hasActiveTv: boolean;
   feedRevision: number;
-  onPlayVideo: (video: ReelVideoItem, contextList?: ReelContextVideo[]) => void;
+  onPlayVideo: (video: ReelVideoItem, contextList?: ReelContextVideo[], playbackMode?: "video" | "audio") => void;
   onOpenDetails: (video: ReelVideoItem, contextList?: ReelContextVideo[]) => void;
   onQueueVideo: (video: ReelVideoItem) => void;
   onSendToTv: (video: ReelVideoItem) => void;
@@ -83,6 +85,7 @@ export const InboxPage: React.FC<Props> = ({
   const [pasteUrl, setPasteUrl] = useState("");
   const [resolvingUrl, setResolvingUrl] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [mobileFiltersOpen, setMobileFiltersOpen] = useState(false);
 
   const autoRefreshedRef = useRef(false);
   const credenzaRefreshedRef = useRef(false);
@@ -323,10 +326,53 @@ export const InboxPage: React.FC<Props> = ({
     pageNumbers.push(totalPages);
   }
 
+  const activeFilterCount =
+    (unwatchedOnly ? 0 : 1) +
+    (hideShorts ? 0 : 1) +
+    (durationBucket !== "all" ? 1 : 0) +
+    (recencyDays ? 1 : 0) +
+    (sortBy !== "newest" ? 1 : 0);
+
   return (
-    <div className="space-y-3">
-      {/* Row 1: Paste URL + Filter Inbox + View Mode + Refresh */}
-      <div className="flex flex-wrap items-center gap-2">
+    <div className="space-y-3 pb-20 md:pb-4">
+      {/* Mobile Compact Row: Search + Filters Sheet + Refresh */}
+      <div className="flex md:hidden items-center gap-2">
+        <div className="relative flex-1 min-w-0">
+          <Search className="w-3.5 h-3.5 text-slate-500 absolute left-2.5 top-1/2 -translate-y-1/2" />
+          <input
+            type="text"
+            value={searchText}
+            onChange={(e) => setSearchText(e.target.value)}
+            placeholder="Filter inbox…"
+            className="w-full pl-8 pr-2.5 py-2 rounded-xl bg-slate-900 border border-slate-800 text-xs text-slate-100 placeholder-slate-500 focus:outline-none focus:border-slate-700 min-h-[40px]"
+          />
+        </div>
+        <button
+          type="button"
+          onClick={() => setMobileFiltersOpen(true)}
+          className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-slate-900 border border-slate-800 text-xs font-semibold text-slate-200 min-h-[40px] shrink-0 touch-manipulation"
+        >
+          <SlidersHorizontal className="w-3.5 h-3.5 text-rose-400" />
+          Filters
+          {activeFilterCount > 0 && (
+            <span className="px-1.5 py-0.2 rounded-full bg-rose-500 text-slate-950 text-[10px] font-bold">
+              {activeFilterCount}
+            </span>
+          )}
+        </button>
+        <button
+          type="button"
+          onClick={() => void loadFeed({ refresh: true })}
+          disabled={refreshing}
+          aria-label="Refresh feed"
+          className="w-10 h-10 rounded-xl bg-slate-900 border border-slate-800 text-slate-200 flex items-center justify-center shrink-0 touch-manipulation"
+        >
+          <RefreshCw className={`w-3.5 h-3.5 ${refreshing ? "animate-spin text-rose-400" : ""}`} />
+        </button>
+      </div>
+
+      {/* Desktop Row 1: Paste URL + Filter Inbox + View Mode + Refresh */}
+      <div className="hidden md:flex flex-wrap items-center gap-2">
         <form onSubmit={handlePasteSubmit} className="flex items-center gap-1.5 flex-1 min-w-[220px] max-w-sm">
           <input
             type="text"
@@ -469,12 +515,12 @@ export const InboxPage: React.FC<Props> = ({
         </button>
       </div>
 
-      {/* Row 2: Folder Pills with unwatched counts + Saved Topic Pins */}
-      <div className="flex flex-wrap items-center gap-1.5">
+      {/* Row 2: Folder Pills (horizontally scrollable on mobile) + Saved Topic Pins */}
+      <div className="flex flex-nowrap md:flex-wrap overflow-x-auto md:overflow-visible pb-1 md:pb-0 items-center gap-1.5 scrollbar-none">
         <button
           type="button"
           onClick={() => setFolderFilter("")}
-          className={`px-2.5 py-1 rounded-full border text-[11px] font-medium transition ${
+          className={`shrink-0 px-2.5 py-1 rounded-full border text-[11px] font-medium transition ${
             folderFilter === ""
               ? "bg-rose-500/20 border-rose-500/50 text-rose-200"
               : "bg-slate-900/70 border-slate-800 text-slate-400 hover:text-slate-200"
@@ -490,7 +536,7 @@ export const InboxPage: React.FC<Props> = ({
               setFolderFilter(String(f.id));
               setViewMode("grid");
             }}
-            className={`px-2.5 py-1 rounded-full border text-[11px] font-medium inline-flex items-center gap-1 transition ${
+            className={`shrink-0 px-2.5 py-1 rounded-full border text-[11px] font-medium inline-flex items-center gap-1 transition ${
               folderFilter === String(f.id)
                 ? "bg-rose-500/20 border-rose-500/50 text-rose-200"
                 : "bg-slate-900/70 border-slate-800 text-slate-400 hover:text-slate-200"
@@ -509,7 +555,7 @@ export const InboxPage: React.FC<Props> = ({
             setFolderFilter("unfiled");
             setViewMode("grid");
           }}
-          className={`px-2.5 py-1 rounded-full border text-[11px] font-medium transition ${
+          className={`shrink-0 px-2.5 py-1 rounded-full border text-[11px] font-medium transition ${
             folderFilter === "unfiled"
               ? "bg-rose-500/20 border-rose-500/50 text-rose-200"
               : "bg-slate-900/70 border-slate-800 text-slate-400 hover:text-slate-200"
@@ -523,7 +569,7 @@ export const InboxPage: React.FC<Props> = ({
             setFolderFilter("credenza");
             setViewMode("grid");
           }}
-          className={`px-2.5 py-1 rounded-full border text-[11px] font-medium transition ${
+          className={`shrink-0 px-2.5 py-1 rounded-full border text-[11px] font-medium transition ${
             folderFilter === "credenza"
               ? "bg-cyan-500/20 border-cyan-500/50 text-cyan-200"
               : "bg-slate-900/70 border-slate-800 text-cyan-400/80 hover:text-cyan-200"
@@ -640,6 +686,7 @@ export const InboxPage: React.FC<Props> = ({
                       video={video}
                       hasActiveTv={hasActiveTv}
                       onPlay={(v) => onPlayVideo(v, contextListFrom(shelf.videos))}
+                      onListenAudio={(v) => onPlayVideo(v, contextListFrom(shelf.videos), "audio")}
                       onOpenDetails={(v) => onOpenDetails(v, contextListFrom(shelf.videos))}
                       onQueue={onQueueVideo}
                       onToggleWatched={handleToggleWatched}
@@ -696,6 +743,7 @@ export const InboxPage: React.FC<Props> = ({
                 video={video}
                 hasActiveTv={hasActiveTv}
                 onPlay={(v) => onPlayVideo(v, contextListFrom(items))}
+                onListenAudio={(v) => onPlayVideo(v, contextListFrom(items), "audio")}
                 onOpenDetails={(v) => onOpenDetails(v, contextListFrom(items))}
                 onQueue={(v) => {
                   onQueueVideo(v);
@@ -780,6 +828,139 @@ export const InboxPage: React.FC<Props> = ({
               </select>
             </div>
           )}
+        </div>
+      )}
+
+      {/* Mobile Slide-Up Filters Sheet */}
+      {mobileFiltersOpen && (
+        <div className="md:hidden fixed inset-0 z-50 flex items-end">
+          <button
+            type="button"
+            aria-label="Close filters"
+            className="fixed inset-0 bg-black/70 backdrop-blur-sm"
+            onClick={() => setMobileFiltersOpen(false)}
+          />
+          <div className="relative z-10 w-full rounded-t-2xl bg-[#0d1424] border-t border-slate-700 p-4 pb-8 space-y-4 shadow-2xl max-h-[80vh] overflow-y-auto">
+            <div className="flex items-center justify-between">
+              <span className="text-sm font-bold text-slate-100">Inbox Filters</span>
+              <button
+                type="button"
+                onClick={() => setMobileFiltersOpen(false)}
+                className="p-1.5 rounded-lg bg-slate-800 text-slate-300"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="grid grid-cols-2 gap-2">
+              <button
+                type="button"
+                onClick={() => setUnwatchedOnly((v) => !v)}
+                className={`py-2.5 px-3 rounded-xl border text-xs font-semibold transition ${
+                  unwatchedOnly
+                    ? "bg-rose-500/20 border-rose-500/50 text-rose-200"
+                    : "bg-slate-900 border-slate-800 text-slate-300"
+                }`}
+              >
+                {unwatchedOnly ? "Unwatched Only" : "All Videos"}
+              </button>
+              <button
+                type="button"
+                onClick={() => setHideShorts((v) => !v)}
+                className={`py-2.5 px-3 rounded-xl border text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition ${
+                  hideShorts
+                    ? "bg-amber-500/20 border-amber-500/50 text-amber-200"
+                    : "bg-slate-900 border-slate-800 text-slate-300"
+                }`}
+              >
+                <EyeOff className="w-3.5 h-3.5" />
+                {hideShorts ? "Hiding Shorts" : "Showing Shorts"}
+              </button>
+            </div>
+
+            <div className="space-y-2">
+              <label className="block text-[11px] font-semibold text-slate-400 uppercase tracking-wider">Length</label>
+              <select
+                value={durationBucket}
+                onChange={(e) => setDurationBucket(e.target.value)}
+                className="w-full px-3 py-2.5 rounded-xl bg-slate-900 border border-slate-800 text-xs text-slate-100"
+              >
+                <option value="all">Any Length</option>
+                <option value="short">&lt; 15 min</option>
+                <option value="medium">15–45 min</option>
+                <option value="long">45+ min</option>
+              </select>
+            </div>
+
+            <div className="space-y-2">
+              <label className="block text-[11px] font-semibold text-slate-400 uppercase tracking-wider">Published</label>
+              <select
+                value={recencyDays ?? ""}
+                onChange={(e) => setRecencyDays(e.target.value ? Number(e.target.value) : null)}
+                className="w-full px-3 py-2.5 rounded-xl bg-slate-900 border border-slate-800 text-xs text-slate-100"
+              >
+                <option value="">Any Time</option>
+                <option value="1">Last 24h</option>
+                <option value="7">Last 7 days</option>
+                <option value="30">Last 30 days</option>
+              </select>
+            </div>
+
+            <div className="space-y-2">
+              <label className="block text-[11px] font-semibold text-slate-400 uppercase tracking-wider">Sort</label>
+              <select
+                value={sortBy}
+                onChange={(e) => setSortBy(e.target.value)}
+                className="w-full px-3 py-2.5 rounded-xl bg-slate-900 border border-slate-800 text-xs text-slate-100"
+              >
+                <option value="newest">Newest</option>
+                <option value="views">Most Viewed</option>
+                <option value="shortest">Shortest</option>
+                <option value="longest">Longest</option>
+              </select>
+            </div>
+
+            <div className="grid grid-cols-2 gap-2">
+              <button
+                type="button"
+                onClick={() => setViewMode("grid")}
+                className={`py-2.5 rounded-xl border text-xs font-semibold inline-flex items-center justify-center gap-1.5 ${
+                  viewMode === "grid"
+                    ? "bg-rose-500/20 border-rose-500/50 text-rose-200"
+                    : "bg-slate-900 border-slate-800 text-slate-300"
+                }`}
+              >
+                <LayoutGrid className="w-3.5 h-3.5" />
+                Grid View
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setFolderFilter("");
+                  setSearchText("");
+                  setDurationBucket("all");
+                  setRecencyDays(null);
+                  setViewMode("hubs");
+                }}
+                className={`py-2.5 rounded-xl border text-xs font-semibold inline-flex items-center justify-center gap-1.5 ${
+                  viewMode === "hubs"
+                    ? "bg-rose-500/20 border-rose-500/50 text-rose-200"
+                    : "bg-slate-900 border-slate-800 text-slate-300"
+                }`}
+              >
+                <Rows3 className="w-3.5 h-3.5" />
+                Topic Hubs
+              </button>
+            </div>
+
+            <button
+              type="button"
+              onClick={() => setMobileFiltersOpen(false)}
+              className="w-full py-2.5 rounded-xl bg-rose-500 text-slate-950 text-xs font-bold"
+            >
+              Done
+            </button>
+          </div>
         </div>
       )}
     </div>

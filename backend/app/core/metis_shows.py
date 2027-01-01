@@ -75,6 +75,10 @@ _SHOW_MAP: Dict[str, Dict[str, Any]] = {s["id"]: s for s in SHOW_CATALOG}
 
 def init_metis_shows_schema(conn: sqlite3.Connection) -> None:
     """Idempotently initialize the metis_show_editions table."""
+    from .database import table_exists
+
+    if table_exists(conn, "metis_show_editions"):
+        return
     conn.execute(
         """
         CREATE TABLE IF NOT EXISTS metis_show_editions (
@@ -160,11 +164,9 @@ def _open_readonly_db(filename: str) -> Optional[sqlite3.Connection]:
 
 
 def _table_exists(conn: sqlite3.Connection, table_name: str) -> bool:
-    row = conn.execute(
-        "SELECT 1 FROM sqlite_master WHERE type='table' AND name=? LIMIT 1",
-        (table_name,),
-    ).fetchone()
-    return row is not None
+    from .database import table_exists
+
+    return table_exists(conn, table_name)
 
 
 def _resolve_foil(foil_id: Optional[str]) -> Dict[str, Any]:

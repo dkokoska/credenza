@@ -331,10 +331,38 @@ def init_metis_schema(conn: sqlite3.Connection) -> None:
                 "ALTER TABLE core_agent_messages ADD COLUMN quick_replies_json TEXT NOT NULL DEFAULT '[]'"
             )
 
-    phrases_seeded_row = conn.execute(
-        "SELECT value FROM core_settings WHERE key = 'metis_phrases_seeded'"
-    ).fetchone()
-    if phrases_seeded_row is None:
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS metis_meta (
+            key TEXT PRIMARY KEY,
+            value TEXT NOT NULL
+        )
+        """
+    )
+    has_core_settings = (
+        conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='core_settings' LIMIT 1"
+        ).fetchone()
+        is not None
+    )
+
+    def _get_seed_flag(key: str) -> bool:
+        if conn.execute("SELECT 1 FROM metis_meta WHERE key = ? LIMIT 1", (key,)).fetchone() is not None:
+            return True
+        if has_core_settings:
+            return conn.execute("SELECT 1 FROM core_settings WHERE key = ? LIMIT 1", (key,)).fetchone() is not None
+        return False
+
+    def _set_seed_flag(key: str) -> None:
+        conn.execute(
+            "INSERT OR IGNORE INTO metis_meta (key, value) VALUES (?, 'true')", (key,)
+        )
+        if has_core_settings:
+            conn.execute(
+                "INSERT OR IGNORE INTO core_settings (key, value) VALUES (?, 'true')", (key,)
+            )
+
+    if not _get_seed_flag("metis_phrases_seeded"):
         now_p = datetime.now(timezone.utc).isoformat()
         if is_briefcase_standalone():
             starter_phrases = [
@@ -372,14 +400,9 @@ def init_metis_schema(conn: sqlite3.Connection) -> None:
                 """,
                 (lbl, prm, sc, ord_val, now_p, now_p),
             )
-        conn.execute(
-            "INSERT OR IGNORE INTO core_settings (key, value) VALUES ('metis_phrases_seeded', 'true')"
-        )
+        _set_seed_flag("metis_phrases_seeded")
 
-    seeded_row = conn.execute(
-        "SELECT value FROM core_settings WHERE key = 'metis_seeded'"
-    ).fetchone()
-    if seeded_row is None:
+    if not _get_seed_flag("metis_seeded"):
         existing_cnt = conn.execute("SELECT COUNT(*) AS cnt FROM metis_memories").fetchone()["cnt"]
         now = datetime.now(timezone.utc).isoformat()
         if existing_cnt == 0:
@@ -400,9 +423,7 @@ def init_metis_schema(conn: sqlite3.Connection) -> None:
                         now,
                     ),
                 )
-        conn.execute(
-            "INSERT OR IGNORE INTO core_settings (key, value) VALUES ('metis_seeded', 'true')"
-        )
+        _set_seed_flag("metis_seeded")
 
     nudge_cols = {r["name"] for r in conn.execute("PRAGMA table_info(metis_nudges)").fetchall()}
     if "dismissed" not in nudge_cols:
@@ -665,10 +686,11 @@ def init_metis_schema(conn: sqlite3.Connection) -> None:
     cutoff = (datetime.now(timezone.utc) - timedelta(days=14)).isoformat()
     conn.execute("DELETE FROM metis_nudges WHERE dismissed = 1 AND created_at < ?", (cutoff,))
 
-    conn.execute(
-        "INSERT OR IGNORE INTO core_settings (key, value) VALUES ('metis_config', ?)",
-        (json.dumps(DEFAULT_METIS_CONFIG),),
-    )
+    if has_core_settings:
+        conn.execute(
+            "INSERT OR IGNORE INTO core_settings (key, value) VALUES ('metis_config', ?)",
+            (json.dumps(DEFAULT_METIS_CONFIG),),
+        )
     conn.commit()
 
 

@@ -102,6 +102,10 @@ def _et_now(now_utc: Optional[datetime] = None) -> datetime:
 
 
 def ensure_spark_tables(conn: sqlite3.Connection) -> None:
+    from .database import table_exists
+
+    if table_exists(conn, "metis_nudge_feedback") and table_exists(conn, "metis_spark_prefs"):
+        return
     conn.executescript(
         """
         CREATE TABLE IF NOT EXISTS metis_nudge_feedback (

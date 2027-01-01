@@ -75,6 +75,14 @@ def select_metis_tools(
         "buy", "sell", "trade", "cash", "endgame", "retire", "pension",
         "allocation", "stop", "target", "earnings", "rsi", "peg", "dcf",
         "valuation", "watchlist", "stress-test", "stress test", "knife",
+        "diffusion", "btos", "census", "capex", "solopreneur", "monetization",
+        "air pocket", "productivity", "hyperscaler", "edge ai", "saas",
+        "macro", "pillar", "pillars", "inflation", "core pce", "pce",
+        "unemployment", "jobs", "jobless", "claims", "sahm", "jolts", "quits",
+        "temp help", "wages", "yield curve", "recession", "liquidity", "m2",
+        "broad usd", "private credit", "ai credit", "bdc", "credit spread",
+        "oas", "sloos", "nfci", "cftc", "kalshi", "polymarket", "copper",
+        "metis portfolio", "rising star", "floundering", "paper book",
         "spy", "qqq", "nvda", "aapl", "msft", "crm", "vix", "alpha",
     )
     if (
@@ -145,11 +153,12 @@ def select_metis_tools(
     ):
         selected.update({"check_gmail_inbox", "send_email_via_metis", "send_telegram_note"})
 
-    if app_ctx in ("baseball", "sitroom", "watchroom", "tripdesk", "trips", "photos", "games", "mollab") or any(
+    if app_ctx in ("baseball", "sitroom", "watchroom", "reel", "tripdesk", "trips", "photos", "games", "mollab") or any(
         k in low
         for k in (
             "baseball", "fantasy", "draft", "briefcase", "osint", "sitroom",
-            "conflict", "watchroom", "tv", "movie", "sports", "team",
+            "conflict", "watchroom", "reel", "watch queue", "video inbox",
+            "youtube queue", "saved videos", "tv", "movie", "sports", "team",
             "tripdesk", "trips", "wayfinder", "trip", "flight", "hotel",
             "bucket list", "bucket", "scrapbook", "photos", "darkroom", "picture",
             "album", "on this day", "memory", "memories", "gameroom", "mollab",

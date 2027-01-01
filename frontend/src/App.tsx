@@ -7,6 +7,8 @@ import { MobileBottomNav } from "./core/components/MobileBottomNav";
 import { MetisGlobalWidget } from "./core/components/MetisGlobalWidget";
 import { QuickTodoSheet } from "./core/components/QuickTodoSheet";
 import { ReelGlobalPlayer } from "./apps/reel/components/ReelGlobalPlayer";
+import { reelApi } from "./apps/reel/api";
+import { reelPlayerStore } from "./apps/reel/playerStore";
 import { CommandPalette } from "./core/components/CommandPalette";
 import { ClipInboxDrawer } from "./core/components/ClipInboxDrawer";
 import { SurfaceZoomHud, useSurfaceZoom } from "./core/hooks/useSurfaceZoom";
@@ -168,6 +170,48 @@ export function App() {
     };
     checkClipHash();
     window.addEventListener("credenza:open-clip-inbox", onOpenClipInbox);
+
+    // PWA Share Target handler (/?reel_share=1&url=...&text=...&title=...)
+    try {
+      const sp = new URLSearchParams(window.location.search || "");
+      if (sp.get("reel_share") === "1") {
+        const rawShare = `${sp.get("url") || ""} ${sp.get("text") || ""} ${sp.get("title") || ""}`;
+        const cleanBase = window.location.pathname + (window.location.hash || "#/reel/queue");
+        window.history.replaceState(null, "", cleanBase);
+        const ytMatch = rawShare.match(
+          /https?:\/\/(?:www\.|m\.)?(?:youtube\.com\/(?:watch\?[^\s]+|shorts\/[A-Za-z0-9_-]{6,}|live\/[A-Za-z0-9_-]{6,})|youtu\.be\/[A-Za-z0-9_-]{6,}[^\s]*)/i
+        );
+        if (ytMatch && ytMatch[0]) {
+          const sharedUrl = ytMatch[0].replace(/[.,);]+$/, "");
+          void reelApi
+            .resolveUrl(sharedUrl)
+            .then(async (res) => {
+              if (res.kind === "video") {
+                await reelApi.addToQueue({
+                  video_id: res.id,
+                  title: res.title,
+                  channel_id: res.channel_id || "",
+                  channel_title: res.channel_title || "YouTube",
+                  thumbnail_url: res.thumbnail_url || undefined,
+                  duration_sec: res.duration_sec || undefined,
+                });
+                const nextQ = await reelApi.getQueue();
+                reelPlayerStore.setQueue(nextQ);
+                const dest = `#/reel/watch/${encodeURIComponent(res.id)}`;
+                window.location.hash = dest;
+                setHash(dest);
+              }
+            })
+            .catch(() => {
+              const dest = "#/reel/queue";
+              window.location.hash = dest;
+              setHash(dest);
+            });
+        }
+      }
+    } catch {
+      // ignore malformed share URL
+    }
     window.addEventListener("hashchange", checkClipHash);
 
     return () => {

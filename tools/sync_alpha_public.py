@@ -81,6 +81,7 @@ FORBIDDEN_APP_DIRS: tuple[str, ...] = (
     "chef",
     "games",
     "photos",
+    "reel",
     "sidequest",
     "sitroom",
     "trips",

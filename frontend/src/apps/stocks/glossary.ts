@@ -471,4 +471,190 @@ export const ALPHA_GLOSSARY: Record<string, AlphaGlossaryEntry> = {
       "Compares claiming early (62), Full Retirement Age (67), or delaying to 70 — showing the age where higher delayed checks surpass cumulative early checks, plus surviving-spouse benefit protection.",
     why: "Delaying the higher earner's benefit acts as inflation-adjusted longevity insurance for the surviving spouse.",
   },
+
+  // ── Wave 4: Macro Divergences, Home Cockpit, Stock Detail, Metis Book & Workbench ──
+  macro_divergence_warning: {
+    title: "Macro Divergence Alerts (Exception-Only)",
+    summary:
+      "These banners only appear when an underlying indicator breaks a real stress threshold (empty = calm). Yellow warnings flag tension beneath the headline composite score; red alerts trigger the defensive starter-tranche cap.",
+    ideal: "0 banners = clean tape; treat yellow warnings as risk-tightening cues even if composite is positive",
+    why: "Prevents a healthy composite average from hiding acute plumbing, credit, Fed-path, or breadth fractures.",
+  },
+  macro_quadrant_hurdle: {
+    title: "Quadrant Hurdle vs. Composite Score",
+    summary:
+      "The Quadrant (Goldilocks 0% / 1.00x, Reflation +2% / 0.85x, Slowdown +4% / 0.60x, Stagflation +5% / 0.50x) sets your deterministic buy-hurdle MoS premium and tranche modifier. The 6-pillar composite score (−100 to +100) measures overall macro breadth and acts as a ≤ −25 circuit breaker.",
+    why: "Separates macro inflation/growth regime sizing from short-term indicator breadth.",
+  },
+  cycle_clock: {
+    title: "4-Quadrant Cycle Clock",
+    summary:
+      "Plots live Growth Momentum (x-axis) against Inflation / Real-Rate Pressure (y-axis). The dashed cyan arrow projects the 1–3M drift vector from leading momentum series.",
+    why: "Shows not just which quadrant we sit in today, but which quadrant markets are rotating toward next.",
+  },
+  growth_axis: {
+    title: "Growth Axis (−100 to +100)",
+    summary:
+      "Weighted blend of GDPNow, Weekly Economic Index (WEI), OECD CLI, 10Y–2Y yield curve, Freight volume, Initial & Continued Claims, Sahm Rule, Temp Help, and JOLTS quits.",
+    ideal: "≥ 0 signals expanding activity; < 0 flags cooling or contraction risk",
+    why: "Defines the horizontal axis of the 4-Quadrant Cycle Clock.",
+  },
+  macro_prediction_markets: {
+    title: "Real-Money Prediction Markets",
+    summary:
+      "Live implied probabilities from Kalshi and Polymarket across active (non-expired) recession, Fed hike/cut, inflation, GDP, and unemployment contracts.",
+    why: "Real-money odds typically reprice policy and macro pivots faster than static economist polls.",
+  },
+  macro_cftc_positioning: {
+    title: "CFTC Institutional Futures Positioning",
+    summary:
+      "Weekly Traders in Financial Futures (TFF) report tracking net % of Open Interest for Hedge Funds (Leveraged Funds) versus Asset Managers.",
+    why: "Flags basis-trade crowding (AM long / HF short) and contrarian squeeze fuel before reversals.",
+  },
+  macro_entry_exit_rules: {
+    title: "Deterministic Entry & Exit Posture",
+    summary:
+      "Translates the active Macro Quadrant and any red/alert divergences directly into tranche sizing, margin-of-safety discipline, and stop-loss tightness.",
+    why: "Keeps execution disciplined when headlines feel loud.",
+  },
+  home_tape_macro: {
+    title: "Opening Tape & Macro Posture",
+    summary:
+      "Snapshot of broad index moves, volatility, and the active 1–3M Macro Horizon quadrant to frame today's risk appetite before looking at individual tickers.",
+    why: "Separates macro tailwinds/headwinds from stock-specific setups.",
+  },
+  home_portfolio_guardrails: {
+    title: "Portfolio Guardrails",
+    summary:
+      "Live risk check across current holdings highlighting stop breaches, trim watches, macro headwind weights, and single-name concentration limits.",
+    why: "Surfaces what needs attention in your existing book before hunting for new buys.",
+  },
+  home_buy_zone_ready: {
+    title: "Buy-Zone & Ready Candidates",
+    summary:
+      "Staged Antechamber / Watchlist names trading inside or near target entry bands — stamped 'Hurdle ✓' when upside to Base PT clears the active macro-adjusted buy hurdle.",
+    why: "Keeps new-entry triage focused strictly on pre-vetted, price-ready setups.",
+  },
+  home_catalysts: {
+    title: "Upcoming Catalysts & Movers",
+    summary:
+      "Tracks earnings dates, SEC filings, Form 4 insider activity, and sharp 1D/7D score movers across your watchlist and holdings.",
+    why: "Flags event risk before sizing up a position.",
+  },
+  detail_buy_score: {
+    title: "Alpha Buy / Composite Score (0–100)",
+    summary:
+      "Weighted 4-pillar ranking combining Value, Growth, Quality, and Momentum into one comparable score across your universe.",
+    ideal: "≥ 70 strong candidate; ≥ 80 high-conviction setup",
+    why: "Prevents anchoring on a single ratio by checking valuation, growth, balance sheet, and trend together.",
+  },
+  detail_model_pt: {
+    title: "Model Fair Value (Price Target)",
+    summary:
+      "Your locked or live intrinsic fair-value target from the Valuation Studio (10Y Economic DCF + Evidence, SOTP, or Multiples), independent of Wall Street consensus.",
+    why: "Anchors buy/trim discipline to cash-flow fundamentals rather than analyst targets.",
+  },
+  detail_street_pt: {
+    title: "Wall Street Mean Target (0% Weight)",
+    summary:
+      "Consensus sell-side analyst mean 12-month price target displayed strictly as a reference cross-check.",
+    why: "Highlights where your intrinsic DCF strongly diverges from market consensus.",
+  },
+  detail_signals_guards: {
+    title: "Signals & Guardrails Strip",
+    summary:
+      "Consolidates technical, valuation, filing, insider, and macro posture flags into a single scannable row before you size a trade.",
+    why: "Catches hidden traps (cycle peak, risk drift, extended RSI, macro headwind) right at the top of the page.",
+  },
+  detail_macro_stance: {
+    title: "Macro Sector Stance",
+    summary:
+      "Indicates whether this stock's sector is historically a Tailwind, Neutral, or Headwind under the active 1–3M Macro Horizon quadrant.",
+    why: "Helps calibrate tranche sizing when fighting macro rotation.",
+  },
+  metis_book_equity: {
+    title: "Metis Paper Portfolio Equity",
+    summary:
+      "Simulated paper book managed nightly by Metis (6 PM ET), pitting one Rising Star (Long) and one Floundering (Short) stock pick against SPY and your real portfolio.",
+    why: "Tests Metis's nightly signal selection in real forward time with tracked stops and targets.",
+  },
+  metis_cash_exposure: {
+    title: "Cash & Gross/Net Exposure",
+    summary:
+      "Remaining paper cash alongside gross (Long + |Short|) and net (Long − |Short|) market exposure across Metis's open slots.",
+    why: "Shows how aggressively Metis is deployed versus hedged.",
+  },
+  metis_vs_spy: {
+    title: "Return vs. SPY (Alpha)",
+    summary:
+      "Metis's cumulative paper return minus SPY over the same season window.",
+    ideal: "Positive spread means Metis's picks are beating the passive S&P 500",
+    why: "Checks whether active long/short selection adds real edge over owning the index.",
+  },
+  metis_vs_book: {
+    title: "Head-to-Head vs. Your Book",
+    summary:
+      "Paper return spread comparing Metis's nightly portfolio against your actual Alpha holdings over the active season.",
+    why: "Fun accountability benchmark for both process and stock selection.",
+  },
+  metis_hit_rate: {
+    title: "Hit Rate & Streak",
+    summary:
+      "Percentage of Metis's closed and active trades finishing profitable, paired with her current win/loss streak.",
+    why: "Distinguishes repeatable edge from one lucky outlier trade.",
+  },
+  metis_ls_spread: {
+    title: "Long/Short Spread & Sharpe",
+    summary:
+      "Measures average return of Rising Star longs minus Floundering shorts, alongside risk-adjusted Sharpe ratio.",
+    why: "Confirms Metis is actually separating winners from laggards on both sides of the book.",
+  },
+  prebuy_buy_hurdle: {
+    title: "Macro-Adjusted Buy Hurdle",
+    summary:
+      "Minimum upside-to-Base-PT required after adding the active Macro Quadrant hurdle premium (e.g., +2.0% in Reflation) before stamping 'Hurdle ✓'.",
+    why: "Automatically tightens entry discipline during inflationary or stagflationary regimes.",
+  },
+  prebuy_promotion_stats: {
+    title: "Antechamber Promotion Scorecard",
+    summary:
+      "Tracks how staged Pre-Buy ideas performed after promotion into the real portfolio — win rate, average return since promote, and entry slippage vs. target.",
+    why: "Closes the feedback loop on whether patience and entry bands are working.",
+  },
+  pt_builder_coverage: {
+    title: "Model PT Coverage & Lock Health",
+    summary:
+      "Shows how many tracked portfolio and watchlist stocks have a locked Economic DCF/SOTP/Multiples target versus default or stale estimates.",
+    why: "Ensures buy-zone alerts and portfolio upside math rely on current, vetted assumptions.",
+  },
+  markets_heatmap_internals: {
+    title: "Markets Tape & Sector Rotation",
+    summary:
+      "Live snapshot of major indices, sector ETF performance, yields, and commodities showing where institutional capital is flowing today.",
+    why: "Quickly separates broad market moves from isolated sector rotations.",
+  },
+  compare_factor_matrix: {
+    title: "Side-by-Side Factor Matrix",
+    summary:
+      "Direct comparison of valuation, growth, quality, durability, and technical trend across 2–5 stocks using consistent definitions.",
+    why: "Prevents story bias when choosing between two similar candidates for limited cash.",
+  },
+  lists_conviction: {
+    title: "Curated & Custom Conviction Lists",
+    summary:
+      "Groups stocks by strategy or theme and ranks them by Alpha Composite Score, upside to Model PT, and signal tier.",
+    why: "Focuses research time on the highest-scoring ideas inside each theme.",
+  },
+  news_catalyst_triage: {
+    title: "AI-Triaged Market News",
+    summary:
+      "Aggregates earnings, analyst, macro, and filing headlines filtered for relevance to your portfolio and watchlist tickers.",
+    why: "Cuts headline noise down to thesis-moving catalysts.",
+  },
+  youtube_research_briefs: {
+    title: "YouTube Research Briefs",
+    summary:
+      "Structured bull/bear takeaways, thesis bullets, and evidence notes extracted from tracked finance channels — with automatic 90-day pruning for older clips.",
+    why: "Lets you scan video research in seconds and feed high-signal notes into stock DCF evidence.",
+  },
 };

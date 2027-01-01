@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
-import { CheckCircle2, ExternalLink, Settings2, Tv } from "lucide-react";
+import { CheckCircle2, ClipboardPaste, ExternalLink, Layers, ListVideo, Settings2, Tv, Users } from "lucide-react";
 import { StandardAgentWorkspace } from "../../core/components/StandardAgentWorkspace";
 import type { AppShellProps } from "../../core/types";
 import { watchroomApi } from "../watchroom/api";
@@ -12,6 +12,7 @@ import { SetupDrawer } from "./components/SetupDrawer";
 import { ChannelsPage } from "./pages/ChannelsPage";
 import { InboxPage } from "./pages/InboxPage";
 import { LibraryPage } from "./pages/LibraryPage";
+import { QueuePage } from "./pages/QueuePage";
 import { SearchPage } from "./pages/SearchPage";
 import { WatchPage } from "./pages/WatchPage";
 import { reelPlayerStore, useReelPlayerState, type ReelContextVideo } from "./playerStore";
@@ -22,7 +23,12 @@ import type {
   ReelVideoItem,
 } from "./types";
 
-function parseWatchHash(rawHash: string): { videoId: string | null; isPopout: boolean; startSec: number } {
+function parseWatchHash(rawHash: string): {
+  videoId: string | null;
+  isPopout: boolean;
+  startSec: number;
+  audioMode: boolean;
+} {
   const [pathPart, queryPart = ""] = (rawHash || "").split("?");
   const clean = pathPart.replace(/\/+$/, "");
   const m = clean.match(/^#\/reel\/watch\/([^/?#]+)$/i);
@@ -32,6 +38,7 @@ function parseWatchHash(rawHash: string): { videoId: string | null; isPopout: bo
     videoId: m && m[1] ? decodeURIComponent(m[1]) : null,
     isPopout: sp.get("popout") === "1",
     startSec: Number.isFinite(tRaw) && tRaw > 0 ? tRaw : 0,
+    audioMode: sp.get("audio") === "1",
   };
 }
 
@@ -72,7 +79,7 @@ export const ReelApp: React.FC<AppShellProps> = ({ activeTab, hash, onNavigateHa
     void loadBootstrap();
   }, [loadBootstrap, parsedHash.isPopout]);
 
-  // Listen for OAuth popup completion
+  // Listen for OAuth popup completion + Telegram/external queue updates
   useEffect(() => {
     const onMsg = (ev: MessageEvent) => {
       if ((ev.data as { type?: string } | null)?.type === "reel-oauth-connected") {
@@ -80,17 +87,31 @@ export const ReelApp: React.FC<AppShellProps> = ({ activeTab, hash, onNavigateHa
         setFeedRevision((r) => r + 1);
       }
     };
+    const onQueueChanged = () => {
+      reelApi
+        .getQueue()
+        .then((q) => reelPlayerStore.setQueue(q, false))
+        .catch(() => {});
+    };
     window.addEventListener("message", onMsg);
-    return () => window.removeEventListener("message", onMsg);
+    window.addEventListener("reel:queue-changed", onQueueChanged);
+    return () => {
+      window.removeEventListener("message", onMsg);
+      window.removeEventListener("reel:queue-changed", onQueueChanged);
+    };
   }, [loadBootstrap]);
 
-  // Sync deep-link video ID from hash into global store
+  // Sync deep-link video ID & ?audio=1 mode from hash into global store
   useEffect(() => {
     if (parsedHash.isPopout) return;
-    if (parsedHash.videoId && parsedHash.videoId !== ps.videoId) {
-      reelPlayerStore.openVideo(parsedHash.videoId, { startSeconds: parsedHash.startSec });
+    if (parsedHash.videoId && (parsedHash.videoId !== ps.videoId || (parsedHash.audioMode && ps.playbackMode !== "audio"))) {
+      reelPlayerStore.openVideo(parsedHash.videoId, {
+        startSeconds: parsedHash.startSec > 0 ? parsedHash.startSec : undefined,
+        playbackMode: parsedHash.audioMode ? "audio" : undefined,
+        inlineOverride: true,
+      });
     }
-  }, [parsedHash.isPopout, parsedHash.videoId, parsedHash.startSec, ps.videoId]);
+  }, [parsedHash.isPopout, parsedHash.videoId, parsedHash.startSec, parsedHash.audioMode, ps.videoId, ps.playbackMode]);
 
   // Load SponsorBlock segments whenever active video changes
   useEffect(() => {
@@ -124,22 +145,22 @@ export const ReelApp: React.FC<AppShellProps> = ({ activeTab, hash, onNavigateHa
         title?: string;
         channelId?: string;
         channelTitle?: string;
+        thumbnailUrl?: string;
         startSeconds?: number;
+        playbackMode?: "video" | "audio";
         returnHash?: string;
         returnLabel?: string;
         contextList?: ReelContextVideo[];
       }
     ) => {
-      const openedInPopout = reelPlayerStore.playInPopout(videoId, meta);
+      const mode = meta?.playbackMode ?? reelPlayerStore.getState().playbackMode;
+      reelPlayerStore.openVideo(videoId, {
+        ...meta,
+        playbackMode: mode,
+        inlineOverride: true,
+      });
       void reelApi.updateVideoState(videoId, { touch_played: true }).catch(() => {});
-      if (openedInPopout) {
-        if (activeTab === "reel_watch") {
-          onNavigateHash(`#/reel/watch/${encodeURIComponent(videoId)}`);
-        }
-      } else {
-        reelPlayerStore.openVideo(videoId, { ...meta, inlineOverride: true });
-        onNavigateHash(`#/reel/watch/${encodeURIComponent(videoId)}`);
-      }
+      onNavigateHash(`#/reel/watch/${encodeURIComponent(videoId)}${mode === "audio" ? "?audio=1" : ""}`);
     },
     [activeTab, onNavigateHash]
   );
@@ -157,19 +178,29 @@ export const ReelApp: React.FC<AppShellProps> = ({ activeTab, hash, onNavigateHa
         contextList?: ReelContextVideo[];
       }
     ) => {
-      reelPlayerStore.openVideo(videoId, { ...meta, inlineOverride: false });
+      reelPlayerStore.openVideo(videoId, { ...meta, inlineOverride: true });
       onNavigateHash(`#/reel/watch/${encodeURIComponent(videoId)}`);
     },
     [onNavigateHash]
   );
 
   const handlePlayVideo = useCallback(
-    (video: ReelVideoItem, opts?: { returnHash?: string; returnLabel?: string; contextList?: ReelContextVideo[] }) => {
+    (
+      video: ReelVideoItem,
+      opts?: {
+        returnHash?: string;
+        returnLabel?: string;
+        contextList?: ReelContextVideo[];
+        playbackMode?: "video" | "audio";
+      }
+    ) => {
       handlePlayVideoId(video.video_id, {
         title: video.title,
         channelId: video.channel_id,
         channelTitle: video.channel_title,
+        thumbnailUrl: video.thumbnail_url,
         startSeconds: video.watched ? 0 : video.position_sec,
+        playbackMode: opts?.playbackMode,
         returnHash: opts?.returnHash,
         returnLabel: opts?.returnLabel,
         contextList: opts?.contextList,
@@ -220,15 +251,31 @@ export const ReelApp: React.FC<AppShellProps> = ({ activeTab, hash, onNavigateHa
   );
 
   const handleResolveUrl = useCallback(
-    async (url: string) => {
+    async (url: string, opts?: { mode?: "video" | "audio"; queueOnly?: boolean }) => {
       const res = await reelApi.resolveUrl(url);
       if (res.kind === "video") {
+        if (opts?.queueOnly) {
+          await reelApi.addToQueue({
+            video_id: res.id,
+            title: res.title,
+            channel_id: res.channel_id || "",
+            channel_title: res.channel_title || "YouTube",
+            thumbnail_url: res.thumbnail_url || undefined,
+            duration_sec: res.duration_sec || undefined,
+          });
+          const nextQ = await reelApi.getQueue();
+          reelPlayerStore.setQueue(nextQ);
+          showToast(`Queued "${(res.title || res.id).slice(0, 36)}"`, "Watch", `#/reel/watch/${encodeURIComponent(res.id)}`);
+          return;
+        }
         handlePlayVideoId(res.id, {
           title: res.title,
           channelId: res.channel_id || "",
           channelTitle: res.channel_title || "YouTube",
-          returnHash: "#/reel/inbox",
-          returnLabel: "Inbox",
+          thumbnailUrl: res.thumbnail_url || undefined,
+          playbackMode: opts?.mode,
+          returnHash: activeTab === "reel_queue" ? "#/reel/queue" : "#/reel/inbox",
+          returnLabel: activeTab === "reel_queue" ? "Queue" : "Inbox",
         });
       } else if (res.kind === "channel") {
         await reelApi.addChannel(res.id);
@@ -239,7 +286,7 @@ export const ReelApp: React.FC<AppShellProps> = ({ activeTab, hash, onNavigateHa
         onNavigateHash("#/reel/library");
       }
     },
-    [handlePlayVideoId, loadBootstrap, onNavigateHash, showToast]
+    [activeTab, handlePlayVideoId, loadBootstrap, onNavigateHash, showToast]
   );
 
   const handleSaveQuery = useCallback(
@@ -277,10 +324,9 @@ export const ReelApp: React.FC<AppShellProps> = ({ activeTab, hash, onNavigateHa
 
   return (
     <main className="flex-1 p-4 lg:p-6 max-w-[1600px] w-full mx-auto flex flex-col gap-3.5">
-      {/* Slim Top Utility Strip */}
-      <div className="flex flex-wrap items-center justify-end gap-2 text-xs">
-        {toast && (
-          <span className="mr-auto inline-flex items-center gap-2 px-2.5 py-1 rounded-lg bg-emerald-500/15 border border-emerald-500/35 text-emerald-200 text-[11px] font-medium">
+      {toast && (
+        <div className="flex items-center">
+          <span className="inline-flex items-center gap-2 px-2.5 py-1 rounded-lg bg-emerald-500/15 border border-emerald-500/35 text-emerald-200 text-[11px] font-medium">
             <span>{toast.text}</span>
             {toast.actionHash && toast.actionLabel && (
               <button
@@ -297,7 +343,11 @@ export const ReelApp: React.FC<AppShellProps> = ({ activeTab, hash, onNavigateHa
               </button>
             )}
           </span>
-        )}
+        </div>
+      )}
+
+      {/* Slim Utility Strip (bottom on mobile, top-right on desktop) */}
+      <div className="order-last md:order-none flex flex-wrap items-center justify-start md:justify-end gap-2 pt-2 pb-16 md:pt-0 md:pb-0 text-xs">
 
         {activeTv && (
           <button
@@ -341,8 +391,77 @@ export const ReelApp: React.FC<AppShellProps> = ({ activeTab, hash, onNavigateHa
         </button>
       </div>
 
+      {/* Mobile Thumb-Friendly Reel Sub-Nav (Queue-First) */}
+      <div className="md:hidden grid grid-cols-4 gap-1.5">
+        <button
+          type="button"
+          onClick={() => onNavigateHash("#/reel/queue")}
+          className={`flex items-center justify-center gap-1 py-2 px-1.5 rounded-xl border text-[11px] font-bold touch-manipulation transition ${
+            activeTab === "reel_queue"
+              ? "bg-rose-500/20 border-rose-500/50 text-rose-200"
+              : "bg-slate-900/80 border-slate-800 text-slate-300"
+          }`}
+        >
+          <ListVideo className="w-3.5 h-3.5 shrink-0" />
+          <span>Queue{ps.queue.length > 0 ? ` (${ps.queue.length})` : ""}</span>
+        </button>
+        <button
+          type="button"
+          onClick={() => onNavigateHash("#/reel/inbox")}
+          className={`flex items-center justify-center gap-1 py-2 px-1.5 rounded-xl border text-[11px] font-bold touch-manipulation transition ${
+            activeTab === "reel_inbox"
+              ? "bg-rose-500/20 border-rose-500/50 text-rose-200"
+              : "bg-slate-900/80 border-slate-800 text-slate-300"
+          }`}
+        >
+          <Layers className="w-3.5 h-3.5 shrink-0" />
+          <span>Inbox</span>
+        </button>
+        <button
+          type="button"
+          onClick={() => onNavigateHash("#/reel/channels")}
+          className={`flex items-center justify-center gap-1 py-2 px-1.5 rounded-xl border text-[11px] font-bold touch-manipulation transition ${
+            activeTab === "reel_channels"
+              ? "bg-rose-500/20 border-rose-500/50 text-rose-200"
+              : "bg-slate-900/80 border-slate-800 text-slate-300"
+          }`}
+        >
+          <Users className="w-3.5 h-3.5 shrink-0" />
+          <span>Channels</span>
+        </button>
+        <button
+          type="button"
+          onClick={async () => {
+            try {
+              const clip = navigator.clipboard?.readText ? (await navigator.clipboard.readText()).trim() : "";
+              if (clip && /https?:\/\/(?:www\.|m\.)?(?:youtube\.com|youtu\.be)\//i.test(clip)) {
+                await handleResolveUrl(clip, { queueOnly: true });
+                return;
+              }
+            } catch {
+              // ignore clipboard denied
+            }
+            onNavigateHash("#/reel/queue");
+          }}
+          className="flex items-center justify-center gap-1 py-2 px-1.5 rounded-xl border border-emerald-500/40 bg-emerald-500/15 text-emerald-200 text-[11px] font-bold touch-manipulation"
+        >
+          <ClipboardPaste className="w-3.5 h-3.5 shrink-0" />
+          <span>+ Paste</span>
+        </button>
+      </div>
+
       {/* Active Page */}
       <div className="flex-1 min-w-0">
+        {activeTab === "reel_queue" && (
+          <QueuePage
+            queue={ps.queue}
+            onPlayVideoId={handlePlayVideoId}
+            onQueueChanged={(next) => reelPlayerStore.setQueue(next)}
+            onResolveUrl={handleResolveUrl}
+            onNavigateHash={onNavigateHash}
+            onNotify={(msg) => showToast(msg)}
+          />
+        )}
         {activeTab === "reel_inbox" && (
           <InboxPage
             status={status}
@@ -350,8 +469,13 @@ export const ReelApp: React.FC<AppShellProps> = ({ activeTab, hash, onNavigateHa
             savedQueries={savedQueries}
             hasActiveTv={Boolean(activeTv)}
             feedRevision={feedRevision}
-            onPlayVideo={(v, list) =>
-              handlePlayVideo(v, { returnHash: "#/reel/inbox", returnLabel: "Inbox", contextList: list })
+            onPlayVideo={(v, list, playbackMode) =>
+              handlePlayVideo(v, {
+                returnHash: "#/reel/inbox",
+                returnLabel: "Inbox",
+                contextList: list,
+                playbackMode,
+              })
             }
             onOpenDetails={(v, list) =>
               handleOpenDetails(v.video_id, {

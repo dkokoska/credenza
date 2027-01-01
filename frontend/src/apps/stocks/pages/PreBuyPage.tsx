@@ -665,7 +665,9 @@ export const PreBuyPage: React.FC<Props> = ({
           <div className="grid grid-cols-2 lg:grid-cols-4 divide-y lg:divide-y-0 lg:divide-x divide-slate-800/80 rounded-t-xl">
             <div className="px-3.5 py-2">
               <div className="text-[10.5px] uppercase tracking-wider text-slate-400 font-semibold leading-tight">
-                Staged Queue
+                <InfoTooltip term="antechamber_stages" showIcon>
+                  <span>Staged Queue</span>
+                </InfoTooltip>
               </div>
               <div className="text-lg font-bold tabular-nums text-slate-100 leading-snug mt-0.5">
                 {queueTotal}
@@ -677,7 +679,9 @@ export const PreBuyPage: React.FC<Props> = ({
 
             <div className="px-3.5 py-2">
               <div className="text-[10.5px] uppercase tracking-wider text-slate-400 font-semibold leading-tight">
-                In Buy Zone
+                <InfoTooltip term="prebuy_buy_hurdle" showIcon>
+                  <span>In Buy Zone</span>
+                </InfoTooltip>
               </div>
               <div
                 className={`text-lg font-bold tabular-nums leading-snug mt-0.5 ${
@@ -693,7 +697,13 @@ export const PreBuyPage: React.FC<Props> = ({
 
             <div className="px-3.5 py-2">
               <div className="text-[10.5px] uppercase tracking-wider text-slate-400 font-semibold leading-tight">
-                Planned Budget
+                <InfoTooltip
+                  title="Planned Capital Budget"
+                  summary="Total dollar size allocated across all active staged Pre-Buy entries compared against your deployable cash."
+                  showIcon
+                >
+                  <span>Planned Budget</span>
+                </InfoTooltip>
               </div>
               <div className="text-lg font-bold tabular-nums text-cyan-300 leading-snug mt-0.5">
                 {fmtUsdInt(prebuy?.total_planned_amount ?? 0)}
@@ -707,7 +717,13 @@ export const PreBuyPage: React.FC<Props> = ({
 
             <div className="px-3.5 py-2">
               <div className="text-[10.5px] uppercase tracking-wider text-slate-400 font-semibold leading-tight">
-                Deployable Cash
+                <InfoTooltip
+                  title="Deployable Cash"
+                  summary="Available portfolio cash after subtracting your safety buffer / barbell reserve, ready to fund Buy-Zone entries."
+                  showIcon
+                >
+                  <span>Deployable Cash</span>
+                </InfoTooltip>
               </div>
               <div className="text-lg font-bold tabular-nums text-slate-100 leading-snug mt-0.5">
                 {fmtUsdInt(deployableCash)}
@@ -2297,7 +2313,11 @@ export const PreBuyPage: React.FC<Props> = ({
           ) : (
             <div className="space-y-3">
               <div>
-                <h2 className="text-sm font-bold text-slate-100">Pre-Buy Execution Scorecard</h2>
+                <h2 className="text-sm font-bold text-slate-100">
+                  <InfoTooltip term="prebuy_promotion_stats" showIcon>
+                    <span>Pre-Buy Execution Scorecard</span>
+                  </InfoTooltip>
+                </h2>
                 <p className="text-[11px] text-slate-400">
                   Tracks entry slippage vs staged target and post-promotion return across every promoted tranche
                 </p>

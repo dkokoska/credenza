@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
+  BookmarkPlus,
   Briefcase,
   ChefHat,
   ChevronDown,
@@ -7,6 +8,7 @@ import {
   Gamepad2,
   Loader2,
   Plus,
+  Scale,
   Send,
   ShieldAlert,
   TrendingUp,
@@ -315,6 +317,43 @@ export const SendToAppMenu: React.FC<Props> = ({
     }
   };
 
+  const sendToZettel = async () => {
+    setBusyAction("metis_zettel");
+    setLocalError(null);
+    try {
+      const res = await request<{ ok: boolean; title: string; target_hash?: string }>(
+        `/api/reel/videos/${encodeURIComponent(video.videoId)}/save-zettel`,
+        {
+          method: "POST",
+          body: JSON.stringify({ generate_brief: true }),
+          timeoutMs: 180000,
+        }
+      );
+      finishSuccess({
+        appLabel: "Zettelkasten",
+        message: `Saved "${res.title}" to Metis Zettelkasten`,
+        targetHash: res.target_hash || "#/metis?tab=zettel",
+      });
+    } catch (err) {
+      finishError(err, "Could not save to Metis Zettelkasten.");
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const openDebateWithMetis = () => {
+    const ch = video.channelTitle || "YouTube";
+    const summarySnippet = (video.briefSummary || "").trim().slice(0, 140);
+    const topic = summarySnippet ? `${video.title} (${ch}) — ${summarySnippet}` : `${video.title} (${ch})`;
+    const targetHash = `#/metis?tab=debate&mode=open&topic=${encodeURIComponent(topic.slice(0, 260))}&foil=contrarian`;
+    finishSuccess({
+      appLabel: "Debate Desk",
+      message: "Opening Debate Desk for this video",
+      targetHash,
+    });
+    window.location.hash = targetHash;
+  };
+
   const sendToChefExtract = async () => {
     setBusyAction("chef_extract");
     setLocalError(null);
@@ -523,6 +562,38 @@ export const SendToAppMenu: React.FC<Props> = ({
           )}
 
           <div className="my-1 border-t border-slate-800/80" />
+
+          <div className="my-1 border-t border-slate-800/80" />
+
+          <button
+            type="button"
+            disabled={isBusy}
+            onClick={() => void sendToZettel()}
+            className="w-full text-left px-2 py-1.5 rounded-lg hover:bg-slate-800/90 disabled:opacity-50 flex items-center gap-2 text-slate-200 transition"
+          >
+            {busyAction === "metis_zettel" ? (
+              <Loader2 className="w-3.5 h-3.5 animate-spin text-amber-300 shrink-0" />
+            ) : (
+              <BookmarkPlus className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+            )}
+            <div className="min-w-0 flex-1">
+              <div className="font-semibold leading-tight">Metis · Save to Zettelkasten</div>
+              <div className="text-[10px] text-slate-400 leading-tight">Distill into linked memory slip</div>
+            </div>
+          </button>
+
+          <button
+            type="button"
+            disabled={isBusy}
+            onClick={openDebateWithMetis}
+            className="w-full text-left px-2 py-1.5 rounded-lg hover:bg-slate-800/90 disabled:opacity-50 flex items-center gap-2 text-slate-200 transition"
+          >
+            <Scale className="w-3.5 h-3.5 text-violet-400 shrink-0" />
+            <div className="min-w-0 flex-1">
+              <div className="font-semibold leading-tight">Metis · Debate Video</div>
+              <div className="text-[10px] text-slate-400 leading-tight">Open Debate Desk on thesis</div>
+            </div>
+          </button>
 
           <button
             type="button"

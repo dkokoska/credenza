@@ -20,6 +20,7 @@ import {
 } from "lucide-react";
 import { api } from "../api";
 import { DarkSelect } from "../components/DarkSelect";
+import { InfoTooltip } from "../components/InfoTooltip";
 import type { PreBuyItem, PreBuyStage, YouTubeAnalysis, YouTubeFeedResponse } from "../types";
 
 interface Props {
@@ -1082,7 +1083,9 @@ export const YouTubePage: React.FC<Props> = ({
             {/* Executive Summary */}
             <div className="bg-slate-900/70 border border-slate-800 rounded-xl p-4 space-y-1.5">
               <h3 className="text-xs font-bold uppercase tracking-wider text-slate-400">
-                Executive Summary
+                <InfoTooltip term="youtube_research_briefs" showIcon>
+                  <span>Executive Summary</span>
+                </InfoTooltip>
               </h3>
               <p className="text-sm text-slate-200 leading-relaxed">{activeAnalysis.summary}</p>
             </div>

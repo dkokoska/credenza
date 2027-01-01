@@ -5,7 +5,7 @@ import html as html_lib
 import logging
 import re
 import sqlite3
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
 import requests
 
@@ -331,6 +331,7 @@ def send_telegram_push(
     silent: bool = False,
     pending_action_id: Optional[int] = None,
     task_id: Optional[int] = None,
+    reply_markup: Optional[Dict[str, Any]] = None,
     parse_mode: Optional[str] = "HTML",
     preformatted_html: bool = False,
 ) -> Dict[str, Any]:
@@ -378,6 +379,8 @@ def send_telegram_push(
                     ]
                 ]
             }
+        elif reply_markup is not None and idx == len(chunks) - 1:
+            body["reply_markup"] = reply_markup
         try:
             _tg_call(token, "sendMessage", http_method="POST", json_body=body, timeout=12)
         except ValueError as exc:
@@ -440,6 +443,24 @@ def send_telegram_voice(
         raise
     except Exception as exc:
         raise ValueError(f"Telegram sendVoice error: {exc}") from exc
+
+
+_CALLBACK_HOOKS: List[Callable[[sqlite3.Connection, str, str, str, str], Optional[Dict[str, Any]]]] = []
+_MESSAGE_HOOKS: List[Callable[[sqlite3.Connection, str], Optional[Dict[str, Any]]]] = []
+
+
+def register_telegram_callback_hook(
+    hook: Callable[[sqlite3.Connection, str, str, str, str], Optional[Dict[str, Any]]],
+) -> None:
+    if hook not in _CALLBACK_HOOKS:
+        _CALLBACK_HOOKS.append(hook)
+
+
+def register_telegram_message_hook(
+    hook: Callable[[sqlite3.Connection, str], Optional[Dict[str, Any]]],
+) -> None:
+    if hook not in _MESSAGE_HOOKS:
+        _MESSAGE_HOOKS.append(hook)
 
 
 def process_telegram_update(conn: sqlite3.Connection, upd: Dict[str, Any]) -> Optional[Dict[str, Any]]:
@@ -531,6 +552,10 @@ def process_telegram_update(conn: sqlite3.Connection, upd: Dict[str, Any]) -> Op
                         pass
                 send_telegram_push(conn, reply_msg, silent=False)
                 return {"status": "callback_resolved", "message": reply_msg}
+            for hook in list(_CALLBACK_HOOKS):
+                hook_res = hook(conn, verb, raw_aid, token, cb_id)
+                if hook_res is not None:
+                    return hook_res
         return {"status": "ignored", "reason": "Unrecognized callback_data"}
 
     msg = upd.get("message")
@@ -583,6 +608,11 @@ def process_telegram_update(conn: sqlite3.Connection, upd: Dict[str, Any]) -> Op
         )
         send_telegram_push(conn, reply_clip, silent=False)
         return {"status": "clipped", "reply": reply_clip, "clip_id": clip["id"]}
+
+    for hook in list(_MESSAGE_HOOKS):
+        hook_res = hook(conn, text)
+        if hook_res is not None:
+            return hook_res
 
     tg_speed_mode = "fast"
     clean_query = text

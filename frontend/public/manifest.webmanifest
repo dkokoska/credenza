@@ -9,6 +9,15 @@
   "orientation": "any",
   "background_color": "#0b1120",
   "theme_color": "#0b1120",
+  "share_target": {
+    "action": "/?reel_share=1",
+    "method": "GET",
+    "params": {
+      "title": "title",
+      "text": "text",
+      "url": "url"
+    }
+  },
   "icons": [
     {
       "src": "/icon-192.png",

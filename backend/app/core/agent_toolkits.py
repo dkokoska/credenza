@@ -677,10 +677,21 @@ def _exec_stocks_tool_impl(
             "action_posture": macro.get("action_posture"),
             "pillars": [
                 {
+                    "key": p.get("key"),
                     "name": p.get("name") or p.get("key"),
                     "score": p.get("score"),
                     "tone": p.get("tone"),
+                    "status": p.get("status"),
                     "summary": p.get("summary") or p.get("detail"),
+                    "indicators": [
+                        {
+                            "name": i.get("name"),
+                            "value": i.get("display_value"),
+                            "status": i.get("status"),
+                        }
+                        for i in (p.get("indicators") or [])
+                        if isinstance(i, dict)
+                    ],
                 }
                 for p in (macro.get("pillars") or [])[:8]
                 if isinstance(p, dict)
@@ -690,7 +701,20 @@ def _exec_stocks_tool_impl(
             "cftc_positioning": list(macro.get("cftc_positioning") or [])[:6],
             "fedwatch": macro.get("fedwatch"),
             "fx_ecb": macro.get("fx_ecb"),
+            "labor_pulse": macro.get("labor_pulse"),
         }
+        try:
+            from ..apps.stocks.ai_diffusion import get_cached_ai_diffusion, summarize_ai_diffusion_for_ai
+
+            compact["ai_diffusion"] = summarize_ai_diffusion_for_ai(get_cached_ai_diffusion(conn))
+        except Exception:
+            pass
+        try:
+            from ..apps.stocks.ai_credit import get_cached_ai_credit, summarize_ai_credit_for_ai
+
+            compact["ai_credit"] = summarize_ai_credit_for_ai(get_cached_ai_credit(conn))
+        except Exception:
+            pass
         add_action_card(
             cards,
             {

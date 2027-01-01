@@ -16,6 +16,10 @@ def _utc_now_iso() -> str:
 
 def init_desk_pad_notes_schema(conn: sqlite3.Connection) -> None:
     """Create the metis_desk_pad_notes table and index if missing."""
+    from .database import table_exists
+
+    if table_exists(conn, "metis_desk_pad_notes"):
+        return
     conn.execute(
         """
         CREATE TABLE IF NOT EXISTS metis_desk_pad_notes (

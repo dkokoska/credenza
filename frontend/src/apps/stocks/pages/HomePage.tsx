@@ -18,6 +18,7 @@ import {
   X,
 } from "lucide-react";
 import { api } from "../api";
+import { InfoTooltip } from "../components/InfoTooltip";
 import { MorningBriefCard } from "../components/MorningBriefCard";
 import { sentimentTextColor } from "../components/SentimentGauge";
 import { TacticalSignalsDrawer } from "../components/TacticalSignalsPanel";
@@ -765,7 +766,9 @@ export const HomePage: React.FC<Props> = ({
             <div className="flex items-center gap-2 min-w-0">
               <Briefcase className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
               <span className="text-xs font-bold uppercase tracking-wider text-slate-100 truncate">
-                Portfolio Attention
+                <InfoTooltip term="home_portfolio_guardrails" showIcon>
+                  <span>Portfolio Attention</span>
+                </InfoTooltip>
               </span>
               {portfolioRadar.totalCount > 0 && (
                 portfolioRadar.actionItems.length > 0 ? (
@@ -914,7 +917,9 @@ export const HomePage: React.FC<Props> = ({
             <div className="flex items-center gap-2 min-w-0">
               <Bookmark className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
               <span className="text-xs font-bold uppercase tracking-wider text-slate-100 truncate">
-                Antechamber Strike Radar
+                <InfoTooltip term="home_buy_zone_ready" showIcon>
+                  <span>Antechamber Strike Radar</span>
+                </InfoTooltip>
               </span>
               {strikeRadar.totalCount > 0 && (
                 <span className="px-1.5 py-0.5 rounded bg-slate-900 border border-slate-700/80 text-[10px] font-semibold text-slate-300 tabular-nums shrink-0">

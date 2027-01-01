@@ -1,12 +1,18 @@
 from __future__ import annotations
 
+import asyncio
 import json
-from typing import List, Optional
+import re
+from typing import Any, Dict, List, Optional
 
-from fastapi import APIRouter, HTTPException, Query
+from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.responses import HTMLResponse
+from pydantic import BaseModel
 
+from ...core.database import get_connection
 from ...core.media_feeds import resolve_youtube_channel
+from ...core.metis_db import create_memory
+from .audio import build_audio_stream_response, resolve_audio_stream
 from .db import (
     add_to_queue,
     clear_queue,
@@ -19,8 +25,10 @@ from .db import (
     get_public_status,
     get_reel_connection,
     get_setting,
+    get_suite_pulse,
     get_topic_hubs,
     list_channels,
+    list_continue_watching,
     list_folders,
     list_queue,
     list_saved_briefs,
@@ -106,6 +114,10 @@ from .youtube_client import (
 )
 
 router = APIRouter(prefix="/api/reel", tags=["reel"])
+
+from .telegram_bridge import register_reel_telegram_hooks
+
+register_reel_telegram_hooks()
 
 
 def _handle_yt_err(exc: YouTubeApiError) -> HTTPException:
@@ -756,6 +768,143 @@ def post_video_ai_brief(video_id: str, payload: Optional[ReelAiBriefRequest] = N
         return generate_video_ai_brief(conn, video_id, force=bool(payload.force) if payload else False)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+    finally:
+        conn.close()
+
+
+@router.get("/videos/{video_id}/audio-info")
+async def read_video_audio_info(video_id: str, force: bool = Query(default=False)):
+    try:
+        meta = await asyncio.to_thread(resolve_audio_stream, video_id, force)
+        return {
+            "video_id": meta["video_id"],
+            "available": True,
+            "content_type": meta["content_type"],
+            "content_length": meta["content_length"],
+            "duration_sec": meta["duration_sec"],
+            "title": meta["title"],
+            "channel_title": meta["channel_title"],
+            "thumbnail_url": meta["thumbnail_url"],
+            "stream_url": f"/api/reel/videos/{meta['video_id']}/audio-stream",
+        }
+    except Exception as exc:
+        return {
+            "video_id": video_id,
+            "available": False,
+            "error": str(exc),
+        }
+
+
+@router.api_route("/videos/{video_id}/audio-stream", methods=["GET", "HEAD"])
+async def stream_video_audio(video_id: str, request: Request):
+    return await build_audio_stream_response(
+        video_id,
+        range_header=request.headers.get("range"),
+        head_only=(request.method == "HEAD"),
+    )
+
+
+class ReelSaveZettelRequest(BaseModel):
+    generate_brief: bool = True
+
+
+@router.post("/videos/{video_id}/save-zettel")
+def post_video_save_zettel(video_id: str, payload: Optional[ReelSaveZettelRequest] = None):
+    gen_brief = True if payload is None else bool(payload.generate_brief)
+    rconn = get_reel_connection()
+    try:
+        detail = get_video_detail(rconn, video_id)
+        brief_data: Optional[Dict[str, Any]] = None
+        if detail.get("has_brief") or gen_brief:
+            try:
+                brief_data = generate_video_ai_brief(rconn, video_id, force=False)
+            except Exception:
+                brief_data = None
+    except YouTubeApiError as exc:
+        raise _handle_yt_err(exc) from exc
+    finally:
+        rconn.close()
+
+    vid_title = str(detail.get("title") or video_id).strip()
+    channel_title = str(detail.get("channel_title") or "YouTube").strip()
+    yt_url = f"https://www.youtube.com/watch?v={video_id}"
+    lines: List[str] = []
+    if brief_data and brief_data.get("summary"):
+        lines.append(str(brief_data["summary"]).strip())
+        takeaways = [str(t).strip() for t in (brief_data.get("takeaways") or []) if str(t).strip()]
+        if takeaways:
+            lines.append("")
+            lines.append("Key Takeaways:")
+            for t in takeaways[:8]:
+                lines.append(f"- {t}")
+    else:
+        desc = str(detail.get("description") or "").strip()
+        if desc:
+            lines.append(desc[:900])
+        else:
+            lines.append(f"Saved video from {channel_title}.")
+    lines.append("")
+    lines.append(f"Source: {yt_url} ({channel_title})")
+    content = "\n".join(lines)[:2000]
+
+    channel_slug = re.sub(r"[^a-z0-9]+", "-", channel_title.lower()).strip("-")[:32]
+    tags = ["reel", "youtube"]
+    if channel_slug:
+        tags.append(channel_slug)
+
+    mconn = get_connection()
+    try:
+        mem = create_memory(
+            mconn,
+            category="note",
+            title=f"Reel: {vid_title[:105]}",
+            content=content,
+            importance=3,
+            pinned=False,
+            source="reel",
+            status="active",
+            entity_tags=tags,
+        )
+        try:
+            from ...core.metis_semantic import rebuild_memory_links
+
+            rebuild_memory_links(mconn)
+        except Exception:
+            pass
+        try:
+            from ...core.metis_sleep_v2 import sync_mnemosyne_vault
+
+            sync_mnemosyne_vault(mconn)
+        except Exception:
+            pass
+        return {
+            "ok": True,
+            "memory_id": mem["id"],
+            "title": mem["title"],
+            "used_brief": bool(brief_data and brief_data.get("summary")),
+            "target_hash": "#/metis?tab=zettel",
+        }
+    finally:
+        mconn.close()
+
+
+# ── Continue Watching & Suite Pulse ───────────────────────────────────────────
+
+
+@router.get("/continue-watching")
+def read_continue_watching(limit: int = Query(default=12, ge=1, le=50)):
+    conn = get_reel_connection()
+    try:
+        return {"items": list_continue_watching(conn, limit=limit)}
+    finally:
+        conn.close()
+
+
+@router.get("/suite-pulse")
+def read_suite_pulse():
+    conn = get_reel_connection()
+    try:
+        return get_suite_pulse(conn)
     finally:
         conn.close()
 

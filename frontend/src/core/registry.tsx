@@ -28,6 +28,7 @@ import {
   LayoutDashboard,
   LayoutGrid,
   ListChecks,
+  ListVideo,
   Map as MapIcon,
   Newspaper,
   Plane,
@@ -155,6 +156,7 @@ const WATCHROOM_NAV_ITEMS = [
 ];
 
 const REEL_NAV_ITEMS = [
+  { id: "reel_queue", label: "Queue", hash: "#/reel/queue", icon: <ListVideo className="w-4 h-4" /> },
   { id: "reel_inbox", label: "Inbox", hash: "#/reel/inbox", icon: <Layers className="w-4 h-4" /> },
   { id: "reel_watch", label: "Watch", hash: "#/reel/watch", icon: <Video className="w-4 h-4" /> },
   { id: "reel_search", label: "Search", hash: "#/reel/search", icon: <Search className="w-4 h-4" /> },
@@ -415,7 +417,10 @@ export const APP_REGISTRY: AppManifest[] = [
     defaultHash: "#/reel/inbox",
     navItems: REEL_NAV_ITEMS,
     matchHash: (cleanHash: string) => {
-      if (cleanHash === "#/reel") return "reel_inbox";
+      if (cleanHash === "#/reel") {
+        return typeof window !== "undefined" && window.innerWidth < 768 ? "reel_queue" : "reel_inbox";
+      }
+      if (cleanHash === "#/reel/queue") return "reel_queue";
       if (/^#\/reel\/watch\/[^/?#]+$/i.test(cleanHash)) return "reel_watch";
       const found = REEL_NAV_ITEMS.find((n) => n.hash === cleanHash);
       return found ? found.id : null;

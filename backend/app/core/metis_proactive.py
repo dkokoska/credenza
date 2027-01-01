@@ -771,6 +771,106 @@ def run_metis_proactive_pulse(
         except Exception:
             pass
 
+    # 5b. AI Diffusion Regime Flip Alert (market days only, silently seeds first reading, 7d cooldown)
+    if not is_briefcase_standalone() and _is_us_market_day(et_now):
+        try:
+            from ..apps.stocks.ai_diffusion import get_cached_ai_diffusion
+            from ..apps.stocks.db import alpha_conn_for
+
+            with alpha_conn_for(conn) as aconn:
+                diff_snap = get_cached_ai_diffusion(aconn)
+            if diff_snap and diff_snap.get("regime"):
+                cur_regime = str(diff_snap["regime"])
+                cur_score = diff_snap.get("composite_score")
+                prev_row = conn.execute(
+                    "SELECT value FROM core_settings WHERE key = 'metis_last_ai_diffusion_regime' LIMIT 1"
+                ).fetchone()
+                prev_regime = str(prev_row[0] or "") if prev_row else ""
+                if not prev_regime:
+                    conn.execute(
+                        "INSERT INTO core_settings (key, value) VALUES ('metis_last_ai_diffusion_regime', ?) "
+                        "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                        (cur_regime,),
+                    )
+                    conn.commit()
+                elif prev_regime != cur_regime:
+                    conn.execute(
+                        "INSERT INTO core_settings (key, value) VALUES ('metis_last_ai_diffusion_regime', ?) "
+                        "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                        (cur_regime,),
+                    )
+                    conn.commit()
+                    dk = f"ai_diff_flip:{cur_regime.lower().replace(' ', '_')}:{today_et[:7]}"
+                    if not has_recent_nudge_matching(conn, "ai_diff_flip:%", hours=24 * 7, now_utc=now_eff):
+                        nudge = add_nudge_if_new(
+                            conn,
+                            dedup_key=dk,
+                            category="tactical_market",
+                            severity="high" if cur_regime == "CapEx Air Pocket" else "medium",
+                            title=f"AI Diffusion Shift: {prev_regime} → {cur_regime} ({cur_score}/100)",
+                            body=str(diff_snap.get("verdict") or ""),
+                            action_hash="#/macro?tab=diffusion",
+                        )
+                        if nudge:
+                            created_nudges.append(nudge)
+        except Exception:
+            pass
+
+    # 5c. Macro Labor High-Severity Break Alerts (market days only, 7d cooldown per trigger type)
+    if not is_briefcase_standalone() and is_market_day:
+        try:
+            from ..apps.stocks.db import alpha_conn_for
+            from ..apps.stocks.macro_engine import get_cached_macro_horizon
+
+            with alpha_conn_for(conn) as aconn:
+                macro_snap = get_cached_macro_horizon(aconn)
+            lp = (macro_snap or {}).get("labor_pulse") if isinstance(macro_snap, dict) else None
+            if isinstance(lp, dict):
+                labor_alerts: List[Tuple[str, str, str]] = []
+                sahm_v = lp.get("sahm")
+                if sahm_v is not None and float(sahm_v) >= 0.45:
+                    labor_alerts.append(
+                        (
+                            "sahm",
+                            f"Macro Labor Break: Sahm Rule {float(sahm_v):+.2f} pts",
+                            f"Real-time Sahm Rule hit {float(sahm_v):+.2f} pts (recession trigger +0.50). Check Labor & Wages pillar before sizing new risk.",
+                        )
+                    )
+                temp_yoy = lp.get("temp_help_yoy_pct")
+                if temp_yoy is not None and float(temp_yoy) <= -3.0:
+                    labor_alerts.append(
+                        (
+                            "temp_help",
+                            f"Macro Labor Break: Temp Help {float(temp_yoy):+.1f}% YoY",
+                            f"Temporary Help Services payrolls contracted {float(temp_yoy):+.1f}% YoY — a classic 6–9 month early warning before full-time payroll weakness.",
+                        )
+                    )
+                wage_yoy = lp.get("wage_yoy_pct")
+                if wage_yoy is not None and float(wage_yoy) >= 4.2:
+                    labor_alerts.append(
+                        (
+                            "wage_heat",
+                            f"Macro Labor Break: Wages {float(wage_yoy):+.1f}% YoY",
+                            f"Average hourly earnings accelerated to {float(wage_yoy):+.1f}% YoY, above the Fed's comfort band — raises hawkish rate and margin pressure.",
+                        )
+                    )
+                for key_tag, title, body in labor_alerts:
+                    pattern = f"labor_alert:{key_tag}:%"
+                    if not has_recent_nudge_matching(conn, pattern, hours=24 * 7, now_utc=now_eff):
+                        nudge = add_nudge_if_new(
+                            conn,
+                            dedup_key=f"labor_alert:{key_tag}:{today_et[:7]}",
+                            category="tactical_market",
+                            severity="high",
+                            title=title,
+                            body=body,
+                            action_hash="#/macro?tab=pillars",
+                        )
+                        if nudge:
+                            created_nudges.append(nudge)
+        except Exception:
+            pass
+
     # 6. Adaptive Sparks (jittered brain-candy, strictly in-app — zero Telegram push)
     if not (force_brief and req_btype):
         try:

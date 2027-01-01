@@ -1517,12 +1517,9 @@ def _emit_alpha_signal_nudges(
     pulse_res: Dict[str, Any],
     yt_res: Dict[str, Any],
 ) -> List[Dict[str, Any]]:
-    has_metis = (
-        conn.execute(
-            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'metis_nudges'"
-        ).fetchone()
-        is not None
-    )
+    from ...core.database import table_exists
+
+    has_metis = table_exists(conn, "metis_nudges")
     core_conn = conn
     close_core = False
     if not has_metis:

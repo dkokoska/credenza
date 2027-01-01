@@ -61,6 +61,7 @@ export interface ReelPlayerImperativeHandle {
   pause: () => void;
   setVolume?: (v: number) => void;
   setMuted?: (m: boolean) => void;
+  startAudioFromGesture?: (videoId: string, startSeconds: number) => void;
 }
 
 export interface ReelPlayerState {
@@ -68,7 +69,16 @@ export interface ReelPlayerState {
   title: string;
   channelId: string;
   channelTitle: string;
+  thumbnailUrl: string;
   startSeconds: number;
+  playbackMode: "video" | "audio";
+  isPlaying: boolean;
+  currentTime: number;
+  duration: number;
+  playbackRate: number;
+  audioLoading: boolean;
+  audioError: string | null;
+  miniPlayerVisible: boolean;
   sponsorBlockEnabled: boolean;
   sponsorSegments: ReelSponsorSegment[];
   queue: ReelQueueItem[];
@@ -109,6 +119,23 @@ export function volumePctToSlider(vol: number): number {
 const BRIGHTNESS_KEY = "reel_brightness";
 const VOLUME_KEY = "reel_volume";
 const POPOUT_SIZE_KEY = "reel_popout_size";
+const PLAYBACK_MODE_KEY = "reel_playback_mode";
+
+function readPlaybackMode(): "video" | "audio" {
+  try {
+    return window.localStorage.getItem(PLAYBACK_MODE_KEY) === "audio" ? "audio" : "video";
+  } catch {
+    return "video";
+  }
+}
+
+function savePlaybackMode(mode: "video" | "audio"): void {
+  try {
+    window.localStorage.setItem(PLAYBACK_MODE_KEY, mode);
+  } catch {
+    // ignore
+  }
+}
 
 function readVolume(): number {
   try {
@@ -181,7 +208,16 @@ let state: ReelPlayerState = {
   title: "",
   channelId: "",
   channelTitle: "",
+  thumbnailUrl: "",
   startSeconds: 0,
+  playbackMode: typeof window !== "undefined" ? readPlaybackMode() : "video",
+  isPlaying: false,
+  currentTime: 0,
+  duration: 0,
+  playbackRate: 1,
+  audioLoading: false,
+  audioError: null,
+  miniPlayerVisible: false,
   sponsorBlockEnabled: true,
   sponsorSegments: [],
   queue: [],
@@ -283,46 +319,144 @@ export const reelPlayerStore = {
       title?: string;
       channelId?: string;
       channelTitle?: string;
+      thumbnailUrl?: string;
       startSeconds?: number;
+      playbackMode?: "video" | "audio";
       returnHash?: string;
       returnLabel?: string;
       contextList?: ReelContextVideo[];
       inlineOverride?: boolean;
     }
   ): void => {
+    const nextMode = opts?.playbackMode ?? state.playbackMode;
+    const isSameVideo = state.videoId === videoId;
+    const nextStart =
+      opts?.startSeconds !== undefined
+        ? opts.startSeconds
+        : isSameVideo
+        ? state.currentTime || state.startSeconds
+        : 0;
     state = {
       ...state,
       videoId,
-      title: opts?.title !== undefined ? opts.title : (state.videoId === videoId ? state.title : ""),
-      channelId: opts?.channelId !== undefined ? opts.channelId : (state.videoId === videoId ? state.channelId : ""),
-      channelTitle: opts?.channelTitle !== undefined ? opts.channelTitle : (state.videoId === videoId ? state.channelTitle : ""),
-      startSeconds: opts?.startSeconds ?? 0,
+      title: opts?.title !== undefined ? opts.title : (isSameVideo ? state.title : ""),
+      channelId: opts?.channelId !== undefined ? opts.channelId : (isSameVideo ? state.channelId : ""),
+      channelTitle: opts?.channelTitle !== undefined ? opts.channelTitle : (isSameVideo ? state.channelTitle : ""),
+      thumbnailUrl:
+        opts?.thumbnailUrl !== undefined
+          ? opts.thumbnailUrl
+          : isSameVideo && state.thumbnailUrl
+          ? state.thumbnailUrl
+          : `https://i.ytimg.com/vi/${videoId}/hqdefault.jpg`,
+      startSeconds: nextStart,
+      currentTime: nextStart,
+      playbackMode: nextMode,
+      audioError: null,
+      miniPlayerVisible: true,
       returnHash: opts?.returnHash ?? state.returnHash,
       returnLabel: opts?.returnLabel ?? state.returnLabel,
       contextList: opts?.contextList ?? state.contextList,
-      inlineOverride: opts?.inlineOverride !== undefined ? opts.inlineOverride : state.inlineOverride,
+      inlineOverride: opts?.inlineOverride !== undefined ? opts.inlineOverride : true,
     };
+    if (opts?.playbackMode) {
+      savePlaybackMode(opts.playbackMode);
+    }
+    if (nextMode === "audio") {
+      try {
+        imperativeHandle?.startAudioFromGesture?.(videoId, nextStart);
+      } catch {
+        // ignore
+      }
+    }
     emit();
   },
 
-  updateActiveMeta: (meta: { title?: string; channelId?: string; channelTitle?: string }): void => {
+  setPlaybackMode: (mode: "video" | "audio", opts?: { preserveTime?: boolean }): void => {
+    if (state.playbackMode === mode) return;
+    savePlaybackMode(mode);
+    const preserve = opts?.preserveTime !== false;
+    const cur = preserve ? Math.max(0, imperativeHandle?.getCurrentTime() || state.currentTime || state.startSeconds || 0) : state.startSeconds;
+    const vid = state.videoId;
+    try {
+      imperativeHandle?.pause();
+    } catch {
+      // ignore
+    }
+    state = {
+      ...state,
+      playbackMode: mode,
+      startSeconds: cur,
+      currentTime: cur,
+      inlineOverride: true,
+      audioError: null,
+    };
+    if (mode === "audio" && vid) {
+      try {
+        imperativeHandle?.startAudioFromGesture?.(vid, cur);
+      } catch {
+        // ignore
+      }
+    }
+    emit();
+  },
+
+  setPlaybackProgress: (currentTime: number, duration: number, isPlaying: boolean): void => {
+    const ct = Number.isFinite(currentTime) && currentTime >= 0 ? currentTime : state.currentTime;
+    const dur = Number.isFinite(duration) && duration >= 0 ? duration : state.duration;
+    if (
+      Math.abs(ct - state.currentTime) < 0.2 &&
+      Math.abs(dur - state.duration) < 0.5 &&
+      isPlaying === state.isPlaying
+    ) {
+      return;
+    }
+    state = { ...state, currentTime: ct, duration: dur, isPlaying };
+    emit();
+  },
+
+  setPlaybackRate: (rate: number): void => {
+    const clamped = Math.max(0.5, Math.min(3, Math.round(rate * 100) / 100));
+    state = { ...state, playbackRate: clamped };
+    emit();
+  },
+
+  setAudioStatus: (loading: boolean, error: string | null): void => {
+    if (state.audioLoading === loading && state.audioError === error) return;
+    state = { ...state, audioLoading: loading, audioError: error };
+    emit();
+  },
+
+  updateActiveMeta: (meta: { title?: string; channelId?: string; channelTitle?: string; thumbnailUrl?: string }): void => {
     state = {
       ...state,
       title: meta.title ?? state.title,
       channelId: meta.channelId ?? state.channelId,
       channelTitle: meta.channelTitle ?? state.channelTitle,
+      thumbnailUrl: meta.thumbnailUrl ?? state.thumbnailUrl,
     };
     emit();
   },
 
   closePlayer: (): void => {
+    try {
+      imperativeHandle?.pause();
+    } catch {
+      // ignore
+    }
     state = {
       ...state,
       videoId: null,
       title: "",
       channelId: "",
       channelTitle: "",
+      thumbnailUrl: "",
       startSeconds: 0,
+      currentTime: 0,
+      duration: 0,
+      isPlaying: false,
+      audioLoading: false,
+      audioError: null,
+      miniPlayerVisible: false,
       sponsorSegments: [],
     };
     emit();

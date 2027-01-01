@@ -3,10 +3,13 @@ import {
   Activity,
   ArrowRight,
   BookOpen,
+  ChevronDown,
+  ChevronUp,
   Cloud,
   Compass,
   Cpu,
   HelpCircle,
+  Landmark,
   Layers,
   Loader2,
   RefreshCw,
@@ -27,17 +30,32 @@ import {
 } from "recharts";
 import { FolderTabShell } from "../../../core/components/FolderTabBar";
 import { api } from "../api";
+import { AiCreditTab } from "../components/AiCreditTab";
+import { AiDiffusionTab } from "../components/AiDiffusionTab";
 import { CmeFedWatchCard } from "../components/CmeFedWatchCard";
 import { EcbFxRatesCard } from "../components/EcbFxRatesCard";
 import { InfoTooltip } from "../components/InfoTooltip";
 import type {
+  AiCreditResponse,
+  AiDiffusionResponse,
   MacroAiForecastResponse,
   MacroHorizonResponse,
   MacroIndicatorItem,
   MacroPredictionMarketItem,
 } from "../types";
 
-type MacroTab = "brief" | "cycle_odds" | "pillars" | "playbook";
+type MacroTab = "brief" | "cycle_odds" | "pillars" | "diffusion" | "ai_credit" | "playbook";
+
+function readInitialMacroTab(): MacroTab {
+  if (typeof window === "undefined") return "brief";
+  const h = window.location.hash || "";
+  const m = h.match(/[?&]tab=([a-z_]+)/i);
+  const raw = (m?.[1] || "").toLowerCase();
+  if (raw === "diffusion" || raw === "ai_credit" || raw === "cycle_odds" || raw === "pillars" || raw === "playbook" || raw === "brief") {
+    return raw;
+  }
+  return "brief";
+}
 
 function pmCategoryCls(cat: string): string {
   const c = cat.toLowerCase();
@@ -394,31 +412,101 @@ const CycleClockSvg: React.FC<{ data: MacroHorizonResponse }> = ({ data }) => {
   );
 };
 
+const MACRO_PILLAR_HINTS: Record<
+  string,
+  { title: string; summary: string; ideal: string; why: string }
+> = {
+  liquidity: {
+    title: "Liquidity Plumbing (20% wt)",
+    summary:
+      "Tracks net dollar reserves (Fed − TGA − RRP with valve levels), SOFR–EFFR repo spreads, bank credit, M2 money supply YoY, and the Broad US Dollar.",
+    ideal: "Positive score: expanding reserves, tight repo (<3 bps), steady M2 (+3% to +7%), and a soft/stable USD.",
+    why: "Reserve liquidity and global dollar conditions feed equity P/E multiples 1–3 weeks ahead of headline macro turns.",
+  },
+  credit: {
+    title: "Credit & Lending (20% wt)",
+    summary:
+      "Monitors HY, CCC distress, and IG corporate bond spreads (plus CCC-vs-IG bifurcation alerts), Chicago Fed NFCI, and Fed SLOOS lending standards.",
+    ideal: "Positive score: tight IG (<105 bps) & HY (<350 bps), calm CCC, negative NFCI, and easing bank standards.",
+    why: "Bond investors reprice default and refinancing risk 2–8 weeks before stock indices react.",
+  },
+  growth_inflation: {
+    title: "Growth & Inflation (15% wt)",
+    summary:
+      "Balances real growth (GDPNow, WEI, OECD CLI, 10Y–2Y/3M yield curve, Freight) against realized Core PCE YoY, 10Y real yields, 5Y5Y inflation, and WTI crude oil.",
+    ideal: "Positive growth + un-inverted curve with Core PCE <=2.4% and WTI <$75 favors Goldilocks multiples.",
+    why: "Explains the Fed's real reaction function — sticky Core PCE or oil shocks drive hawkish hikes even when 5Y5Y looks calm.",
+  },
+  labor_wages: {
+    title: "Labor & Wages (15% wt)",
+    summary:
+      "Separates layoffs (Claims), rehiring friction (Continued Claims), recession onset (Sahm/U-3), the 6–9M Temp Help canary, JOLTS churn, and Goldilocks hourly wage growth.",
+    ideal: "Low claims (<225k), fast rehiring (<1.75M cont.), rising Temp Help, and wages in the 2.5%–3.7% YoY sweet spot.",
+    why: "Catches hiring freezes and cycle turns months before full-time payroll drops, and tells you whether tight jobs threaten a Fed wage-price spiral.",
+  },
+  positioning_odds: {
+    title: "Positioning & Forward Odds (15% wt)",
+    summary:
+      "Blends CFTC E-mini (HF + Asset Mgrs), 10Y Treasury & VIX futures positioning with active (non-expired) Recession odds and live Kalshi Fed Rate Path contracts.",
+    ideal: "Balanced HF/AM positioning, low recession odds (<25%), and no hawkish hike repricing.",
+    why: "Accounts for basis-trade crowding (AM longs vs. HF shorts) and directly prices Fed hike/cut gravity.",
+  },
+  cross_asset_internal: {
+    title: "Cross-Asset & Alpha Internals (15% wt)",
+    summary:
+      "Combines SKEW/VVIX tail hedging, cyclical canaries (XHB/KRE/SMH), Street confirmers (RSP/SPY, HYG/LQD, Copper/Gold, XLY/XLP), and Street-calibrated Alpha internals (20% Form 4 & 60% 10-Q baselines).",
+    ideal: "Positive score: RSP/SPY & HYG/LQD confirming, rising Copper/Gold, >50% above 50-DMA, and Form 4 buys >25%.",
+    why: "Separates narrow rate-bite rotation from true systemic breakdowns without false boilerplate drag.",
+  },
+};
+
 export const MacroHorizonPage: React.FC<{ onNavigateHash?: (hash: string) => void }> = ({
   onNavigateHash,
 }) => {
-  const [tab, setTab] = useState<MacroTab>("brief");
+  const [tab, setTab] = useState<MacroTab>(() => readInitialMacroTab());
+
+  useEffect(() => {
+    const onHash = () => {
+      const h = (window.location.hash || "").toLowerCase();
+      if (!h.startsWith("#/macro")) return;
+      setTab(readInitialMacroTab());
+    };
+    window.addEventListener("hashchange", onHash);
+    return () => window.removeEventListener("hashchange", onHash);
+  }, []);
   const [data, setData] = useState<MacroHorizonResponse | null>(null);
   const [forecast, setForecast] = useState<MacroAiForecastResponse | null>(null);
+  const [diffusion, setDiffusion] = useState<AiDiffusionResponse | null>(null);
+  const [aiCredit, setAiCredit] = useState<AiCreditResponse | null>(null);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [forecastLoading, setForecastLoading] = useState(false);
   const [localOnly, setLocalOnly] = useState(false);
   const [openEduKey, setOpenEduKey] = useState<string | null>(null);
+  const [pillarsGuideOpen, setPillarsGuideOpen] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [forecastError, setForecastError] = useState<string | null>(null);
+
+  const scrollToPillar = useCallback((key: string) => {
+    const el = document.getElementById(`macro-pillar-${key}`);
+    if (el) el.scrollIntoView({ behavior: "smooth", block: "start" });
+  }, []);
 
   const loadInitial = useCallback(async (forceRefresh = false) => {
     if (forceRefresh) setRefreshing(true);
     else setLoading(true);
     setError(null);
     try {
-      const [mh, fc] = await Promise.all([
+      const [mh, fc, diff, credit] = await Promise.all([
         api.getMacroHorizon(forceRefresh),
         api.getCachedMacroForecast().catch(() => null),
+        api.getAiDiffusion(false).catch(() => null),
+        api.getAiCredit(false).catch(() => null),
       ]);
       setData(mh);
       if (fc) setForecast(fc);
+      if (diff) setDiffusion(diff);
+      if (credit) setAiCredit(credit);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to load Macro Horizon");
     } finally {
@@ -463,6 +551,7 @@ export const MacroHorizonPage: React.FC<{ onNavigateHash?: (hash: string) => voi
             { id: "brief", label: "Brief & Forecast", icon: <Sparkles className="w-3.5 h-3.5" /> },
             { id: "cycle_odds", label: "Cycle & Odds", icon: <Compass className="w-3.5 h-3.5" /> },
             { id: "pillars", label: "Pillars", icon: <Layers className="w-3.5 h-3.5" /> },
+            { id: "diffusion", label: "AI Diffusion", icon: <Cpu className="w-3.5 h-3.5" /> },
             { id: "playbook", label: "Playbook", icon: <BookOpen className="w-3.5 h-3.5" /> },
           ]}
         />
@@ -535,10 +624,46 @@ export const MacroHorizonPage: React.FC<{ onNavigateHash?: (hash: string) => voi
               </span>
             ),
           },
+          {
+            id: "diffusion",
+            label: "AI Diffusion",
+            icon: <Cpu className="w-3.5 h-3.5" />,
+            badge: diffusion ? (
+              <span className="px-1.5 py-0.5 rounded bg-slate-950/80 text-[10px] text-slate-300 tabular-nums">
+                {diffusion.composite_score.toFixed(0)}
+              </span>
+            ) : undefined,
+          },
+          {
+            id: "ai_credit",
+            label: "AI Credit",
+            icon: <Landmark className="w-3.5 h-3.5" />,
+            badge: aiCredit ? (
+              <span className="px-1.5 py-0.5 rounded bg-slate-950/80 text-[10px] text-slate-300 tabular-nums">
+                {aiCredit.composite_score.toFixed(0)}
+              </span>
+            ) : undefined,
+          },
           { id: "playbook", label: "Playbook", icon: <BookOpen className="w-3.5 h-3.5" /> },
         ]}
         rightSlot={
           <div className="flex items-center gap-2 pb-1">
+            {diffusion && (
+              <button
+                type="button"
+                onClick={() => setTab("diffusion")}
+                title="Open AI Diffusion Monitor"
+                className={`hidden md:inline-flex items-center gap-1 px-2 py-0.5 rounded-full border text-[10.5px] font-bold hover:brightness-110 transition ${
+                  diffusion.tone === "bullish"
+                    ? "bg-emerald-500/15 border-emerald-500/40 text-emerald-300"
+                    : diffusion.tone === "bearish"
+                    ? "bg-rose-500/15 border-rose-500/40 text-rose-300"
+                    : "bg-amber-500/15 border-amber-500/40 text-amber-300"
+                }`}
+              >
+                AI: {diffusion.regime} · {diffusion.composite_score.toFixed(1)}
+              </button>
+            )}
             <span className={`px-2 py-0.5 rounded-full border text-[10.5px] font-bold ${qc.badge}`}>
               {data.quadrant} · {clamped >= 0 ? `+${clamped}` : clamped}
             </span>
@@ -563,6 +688,9 @@ export const MacroHorizonPage: React.FC<{ onNavigateHash?: (hash: string) => voi
           {error}
         </div>
       )}
+
+      {tab === "diffusion" && <AiDiffusionTab onNavigateHash={onNavigateHash} />}
+      {tab === "ai_credit" && <AiCreditTab onNavigateHash={onNavigateHash} />}
 
       {/* TAB 1: BRIEF & FORECAST (AI MACRO STRATEGIST ABOVE THE FOLD) */}
       {tab === "brief" && (
@@ -591,7 +719,16 @@ export const MacroHorizonPage: React.FC<{ onNavigateHash?: (hash: string) => voi
                           div.severity === "alert" ? "text-rose-200" : "text-amber-200"
                         }`}
                       >
-                        {div.title}
+                        <InfoTooltip
+                          term="macro_divergence_warning"
+                          title={
+                            div.severity === "alert"
+                              ? `${div.title} (Alert)`
+                              : `${div.title} (Warning)`
+                          }
+                        >
+                          <span>{div.title}</span>
+                        </InfoTooltip>
                       </div>
                       {div.action_hash && (
                         <button
@@ -617,12 +754,16 @@ export const MacroHorizonPage: React.FC<{ onNavigateHash?: (hash: string) => voi
           <div className="bg-[#0d1424] border border-slate-800 rounded-xl p-3.5 space-y-2.5">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex flex-wrap items-center gap-2 min-w-0">
-                <span className={`px-2 py-0.5 rounded-full border text-[10.5px] font-bold ${qc.badge}`}>
-                  {data.quadrant}
-                </span>
-                <span className={`text-lg font-extrabold tabular-nums leading-none ${toneTextCls(data.tone)}`}>
-                  {clamped >= 0 ? `+${clamped}` : clamped}
-                </span>
+                <InfoTooltip term="macro_quadrant_hurdle" showIcon>
+                  <span className="inline-flex items-center gap-2">
+                    <span className={`px-2 py-0.5 rounded-full border text-[10.5px] font-bold ${qc.badge}`}>
+                      {data.quadrant}
+                    </span>
+                    <span className={`text-lg font-extrabold tabular-nums leading-none ${toneTextCls(data.tone)}`}>
+                      {clamped >= 0 ? `+${clamped}` : clamped}
+                    </span>
+                  </span>
+                </InfoTooltip>
                 <span className={`px-2 py-0.5 rounded-full border text-[10.5px] font-bold ${toneBadgeCls(data.tone)}`}>
                   {data.regime_label}
                 </span>
@@ -646,7 +787,7 @@ export const MacroHorizonPage: React.FC<{ onNavigateHash?: (hash: string) => voi
                 <TrendingUp className="w-3.5 h-3.5 text-emerald-300 shrink-0 mt-0.5" />
                 <div className="text-[11px] leading-snug text-slate-200">
                   <span className="font-bold uppercase tracking-wider text-emerald-300 mr-1.5 text-[10px]">
-                    Entry:
+                    <InfoTooltip term="macro_entry_exit_rules">Entry:</InfoTooltip>
                   </span>
                   {data.action_posture.entry_rule}
                 </div>
@@ -655,7 +796,7 @@ export const MacroHorizonPage: React.FC<{ onNavigateHash?: (hash: string) => voi
                 <TrendingDown className="w-3.5 h-3.5 text-amber-300 shrink-0 mt-0.5" />
                 <div className="text-[11px] leading-snug text-slate-200">
                   <span className="font-bold uppercase tracking-wider text-amber-300 mr-1.5 text-[10px]">
-                    Exit:
+                    <InfoTooltip term="macro_entry_exit_rules">Exit:</InfoTooltip>
                   </span>
                   {data.action_posture.exit_rule}
                 </div>
@@ -699,10 +840,17 @@ export const MacroHorizonPage: React.FC<{ onNavigateHash?: (hash: string) => voi
                 <Sparkles className="w-4 h-4 text-cyan-400 shrink-0" />
                 <div>
                   <div className="text-xs font-bold uppercase tracking-wider text-cyan-300">
-                    AI Macro Strategist · 30–90D Perspective &amp; Forecast
+                    <InfoTooltip
+                      title="AI Macro Strategist (30–90D Synthesis)"
+                      summary="On-demand narrative synthesis reading all 6 macro pillars, active divergences, Labor & Wages, AI Diffusion (plus White-Collar pulse), CFTC positioning, and live prediction-market odds."
+                      why="Turns raw cross-asset telemetry into a single bull/base/bear playbook and concrete inflection triggers."
+                      showIcon
+                    >
+                      <span>AI Macro Strategist · 30–90D Perspective &amp; Forecast</span>
+                    </InfoTooltip>
                   </div>
                   <div className="text-[11px] text-slate-400">
-                    On-demand synthesis across all 6 pillars, CFTC crowding, and Kalshi/Polymarket probabilities
+                    On-demand synthesis across all 6 macro pillars, AI Diffusion, CFTC crowding, and Kalshi/Polymarket probabilities
                   </div>
                 </div>
               </div>
@@ -816,13 +964,15 @@ export const MacroHorizonPage: React.FC<{ onNavigateHash?: (hash: string) => voi
       {/* TAB 2: CYCLE & ODDS */}
       {tab === "cycle_odds" && (
         <div className="space-y-4">
-          {/* Cycle Clock + Composite Score & Action Posture */}
+          {/* Cycle Clock + Macro Regime Trajectory */}
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
             <div className="lg:col-span-5 bg-[#0d1424] border border-slate-800 rounded-xl p-4 space-y-3">
               <div className="flex items-center justify-between gap-2">
                 <div>
                   <div className="text-xs font-bold uppercase tracking-wider text-slate-100">
-                    4-Quadrant Cycle Clock
+                    <InfoTooltip term="cycle_clock" showIcon>
+                      4-Quadrant Cycle Clock
+                    </InfoTooltip>
                   </div>
                   <div className="text-[11px] text-cyan-300 font-medium">{data.drift_label}</div>
                 </div>
@@ -835,7 +985,11 @@ export const MacroHorizonPage: React.FC<{ onNavigateHash?: (hash: string) => voi
 
               <div className="grid grid-cols-2 gap-2 text-[11px] tabular-nums">
                 <div className="bg-slate-950/70 border border-slate-800 rounded-lg px-2.5 py-1.5 flex items-center justify-between">
-                  <span className="text-slate-400">Growth Axis</span>
+                  <span className="text-slate-400">
+                    <InfoTooltip term="growth_axis" showIcon>
+                      Growth Axis
+                    </InfoTooltip>
+                  </span>
                   <span className={data.growth_axis >= 0 ? "text-emerald-300 font-bold" : "text-amber-300 font-bold"}>
                     {data.growth_axis >= 0 ? `+${data.growth_axis}` : data.growth_axis}
                   </span>
@@ -855,129 +1009,71 @@ export const MacroHorizonPage: React.FC<{ onNavigateHash?: (hash: string) => voi
               </div>
             </div>
 
-            <div className="lg:col-span-7 bg-[#0d1424] border border-slate-800 rounded-xl p-4 space-y-3.5">
-              <div className="flex items-start justify-between gap-3">
+            <div className="lg:col-span-7 bg-[#0d1424] border border-slate-800 rounded-xl p-4 flex flex-col justify-between gap-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
                 <div>
-                  <div className="flex flex-wrap items-center gap-2">
-                    <span className="text-xs font-bold uppercase tracking-wider text-slate-100">
-                      <InfoTooltip term="macro_regime" showIcon>
-                        1–3M Macro Regime Score
-                      </InfoTooltip>
-                    </span>
-                    <span className={`px-2 py-0.5 rounded-full border text-[10.5px] font-bold ${toneBadgeCls(data.tone)}`}>
-                      {data.regime_label}
-                    </span>
+                  <div className="flex items-center gap-2 text-xs font-bold uppercase tracking-wider text-slate-200">
+                    <Activity className="w-4 h-4 text-cyan-400" />
+                    Macro Regime Trajectory
                   </div>
-                  <p className="text-xs text-slate-400 mt-1 leading-snug">
-                    {data.action_posture.education_summary}
-                  </p>
-                </div>
-                <div className="text-right shrink-0">
-                  <div className={`text-3xl font-extrabold tabular-nums leading-none ${toneTextCls(data.tone)}`}>
-                    {clamped >= 0 ? `+${clamped}` : clamped}
-                  </div>
-                  <div className="text-[10px] text-slate-400 mt-1 whitespace-nowrap">
-                    {data.action_posture.equity_exposure_band}
+                  <div className="text-[11px] text-slate-400 mt-0.5 tabular-nums">
+                    {chartHistory.length} daily snapshot{chartHistory.length === 1 ? "" : "s"} logged in SQLite
                   </div>
                 </div>
+                <button
+                  type="button"
+                  onClick={() => setTab("pillars")}
+                  className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full border text-[11px] font-bold hover:brightness-110 transition ${toneBadgeCls(data.tone)}`}
+                  title="Open Pillars tab for full Regime Score breakdown"
+                >
+                  <span>Regime {clamped >= 0 ? `+${clamped}` : clamped}</span>
+                  <ArrowRight className="w-3 h-3" />
+                </button>
               </div>
-
-              {/* Bipolar Bar */}
-              <div className="relative h-2 rounded-full bg-slate-950 border border-slate-800 overflow-hidden">
-                <div className="absolute left-1/2 top-0 bottom-0 w-px bg-slate-600 z-10" />
-                {clamped >= 0 ? (
-                  <div className="absolute top-0 bottom-0 left-1/2 bg-emerald-400" style={{ width: `${halfPct}%` }} />
-                ) : (
-                  <div className="absolute top-0 bottom-0 right-1/2 bg-rose-400" style={{ width: `${halfPct}%` }} />
-                )}
-              </div>
-
-              {/* 5 Pillar Mini-Grid */}
-              <div className="grid grid-cols-1 sm:grid-cols-5 gap-2">
-                {data.pillars.map((p) => (
-                  <button
-                    key={p.key}
-                    type="button"
-                    onClick={() => setTab("pillars")}
-                    className="text-left rounded-lg bg-slate-950/75 hover:bg-slate-900 border border-slate-800 p-2 transition space-y-1"
-                  >
-                    <div className="text-[10px] text-slate-400 truncate" title={p.name}>
-                      {p.name}
-                    </div>
-                    <div className="flex items-baseline justify-between gap-1">
-                      <span className={`text-sm font-bold tabular-nums ${toneTextCls(p.tone)}`}>
-                        {p.score >= 0 ? `+${p.score}` : p.score}
-                      </span>
-                      <span className="text-[9.5px] text-slate-500">{Math.round(p.weight * 100)}%</span>
-                    </div>
-                    <div className="text-[10px] text-slate-300 truncate">{p.status}</div>
-                  </button>
-                ))}
-              </div>
-
-              {/* Deterministic Entry & Exit Playbook */}
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 pt-1">
-                <div className="rounded-lg bg-emerald-500/[0.05] border border-emerald-500/25 p-2.5 space-y-1">
-                  <div className="text-[10px] font-bold uppercase tracking-wider text-emerald-300 flex items-center gap-1">
-                    <TrendingUp className="w-3 h-3" />
-                    Algo Entry Rule
-                  </div>
-                  <p className="text-[11px] text-slate-200 leading-snug">{data.action_posture.entry_rule}</p>
+              {chartHistory.length >= 2 ? (
+                <div className="relative isolate z-0 h-56 flex-1 min-h-[200px]">
+                  <ResponsiveContainer width="100%" height="100%">
+                    <AreaChart data={chartHistory} margin={{ top: 6, right: 12, bottom: 0, left: -12 }}>
+                      <CartesianGrid strokeDasharray="3 3" stroke="#1e293b" />
+                      <XAxis dataKey="date" tick={{ fill: "#64748b", fontSize: 10 }} />
+                      <YAxis domain={[-100, 100]} tick={{ fill: "#64748b", fontSize: 10 }} />
+                      <ReferenceLine y={0} stroke="#475569" strokeDasharray="3 3" />
+                      <Tooltip
+                        contentStyle={{
+                          backgroundColor: "#0f172a",
+                          borderColor: "#334155",
+                          borderRadius: "8px",
+                          fontSize: "11px",
+                        }}
+                      />
+                      <Area
+                        type="monotone"
+                        dataKey="score"
+                        stroke="#22d3ee"
+                        fill="#22d3ee"
+                        fillOpacity={0.18}
+                        strokeWidth={2}
+                      />
+                    </AreaChart>
+                  </ResponsiveContainer>
                 </div>
-                <div className="rounded-lg bg-amber-500/[0.05] border border-amber-500/25 p-2.5 space-y-1">
-                  <div className="text-[10px] font-bold uppercase tracking-wider text-amber-300 flex items-center gap-1">
-                    <TrendingDown className="w-3 h-3" />
-                    Algo Exit &amp; Stop Rule
-                  </div>
-                  <p className="text-[11px] text-slate-200 leading-snug">{data.action_posture.exit_rule}</p>
+              ) : (
+                <div className="flex-1 flex items-center text-xs text-slate-500">
+                  Today&apos;s baseline ({data.market_date_et} · {data.quadrant} · {clamped >= 0 ? `+${clamped}` : clamped}) is logged in SQLite. Daily trend charts unlock automatically after 2+ market sessions.
                 </div>
+              )}
+              <div className="text-[11px] text-slate-400 pt-2 border-t border-slate-800/70">
+                Composite Regime Score, 6-pillar rollup, and Algo Entry/Exit rules now live at the top of the{" "}
+                <button
+                  type="button"
+                  onClick={() => setTab("pillars")}
+                  className="text-cyan-300 font-semibold hover:underline"
+                >
+                  Pillars tab
+                </button>
+                .
               </div>
             </div>
-          </div>
-
-          {/* Macro Regime History */}
-          <div className="bg-[#0d1424] border border-slate-800 rounded-xl p-4 space-y-2.5">
-            <div className="flex items-center justify-between gap-2">
-              <div className="flex items-center gap-2 text-xs font-bold uppercase tracking-wider text-slate-200">
-                <Activity className="w-4 h-4 text-cyan-400" />
-                Macro Regime Trajectory
-              </div>
-              <span className="text-[11px] text-slate-400 tabular-nums">
-                {chartHistory.length} daily snapshot{chartHistory.length === 1 ? "" : "s"}
-              </span>
-            </div>
-            {chartHistory.length >= 2 ? (
-              <div className="relative isolate z-0 h-44">
-                <ResponsiveContainer width="100%" height="100%">
-                  <AreaChart data={chartHistory} margin={{ top: 6, right: 12, bottom: 0, left: -12 }}>
-                    <CartesianGrid strokeDasharray="3 3" stroke="#1e293b" />
-                    <XAxis dataKey="date" tick={{ fill: "#64748b", fontSize: 10 }} />
-                    <YAxis domain={[-100, 100]} tick={{ fill: "#64748b", fontSize: 10 }} />
-                    <ReferenceLine y={0} stroke="#475569" strokeDasharray="3 3" />
-                    <Tooltip
-                      contentStyle={{
-                        backgroundColor: "#0f172a",
-                        borderColor: "#334155",
-                        borderRadius: "8px",
-                        fontSize: "11px",
-                      }}
-                    />
-                    <Area
-                      type="monotone"
-                      dataKey="score"
-                      stroke="#22d3ee"
-                      fill="#22d3ee"
-                      fillOpacity={0.18}
-                      strokeWidth={2}
-                    />
-                  </AreaChart>
-                </ResponsiveContainer>
-              </div>
-            ) : (
-              <div className="text-xs text-slate-500">
-                Today&apos;s baseline ({data.market_date_et} · {data.quadrant} · {clamped >= 0 ? `+${clamped}` : clamped}) is logged in SQLite. Daily trend charts unlock automatically after 2+ market sessions.
-              </div>
-            )}
           </div>
 
           {/* CME Group FedWatch (FOMC Rate Probabilities via Firecrawl Alexandria) */}
@@ -990,14 +1086,18 @@ export const MacroHorizonPage: React.FC<{ onNavigateHash?: (hash: string) => voi
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
             <div className="bg-[#0d1424] border border-slate-800 rounded-xl p-4 space-y-2.5">
               <div className="text-xs font-bold uppercase tracking-wider text-cyan-300">
-                Real-Money Prediction Markets (Kalshi &amp; Polymarket)
+                <InfoTooltip term="macro_prediction_markets" showIcon>
+                  Real-Money Prediction Markets (Kalshi &amp; Polymarket)
+                </InfoTooltip>
               </div>
               <PredictionMarketsGrid markets={data.prediction_markets} />
             </div>
 
             <div className="bg-[#0d1424] border border-slate-800 rounded-xl p-4 space-y-2.5">
               <div className="text-xs font-bold uppercase tracking-wider text-indigo-300">
-                CFTC Institutional Futures Positioning (% of Open Interest)
+                <InfoTooltip term="macro_cftc_positioning" showIcon>
+                  CFTC Institutional Futures Positioning (% of Open Interest)
+                </InfoTooltip>
               </div>
               {data.cftc_positioning.length > 0 ? (
                 <div className="space-y-2">
@@ -1056,100 +1156,368 @@ export const MacroHorizonPage: React.FC<{ onNavigateHash?: (hash: string) => voi
       )}
 
       {/* TAB 3: PILLARS */}
-      {tab === "pillars" && (
-        <div className="space-y-4">
-          {data.pillars.map((pillar) => (
-            <section key={pillar.key} className="bg-[#0d1424] border border-slate-800 rounded-xl p-4 space-y-3">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div>
-                  <div className="flex items-center gap-2">
-                    <h2 className="text-sm font-bold text-slate-100">{pillar.name}</h2>
-                    <span className="text-[10.5px] text-slate-500">
-                      Weight {Math.round(pillar.weight * 100)}%
+      {tab === "pillars" && (() => {
+        const sortedPillars = [...data.pillars].sort((a, b) => b.score * b.weight - a.score * a.weight);
+        const topSupporters = sortedPillars.filter((p) => p.score > 0).slice(0, 2);
+        const topDraggers = [...sortedPillars].reverse().filter((p) => p.score < 0).slice(0, 2);
+        const driverParts: string[] = [];
+        if (topSupporters.length > 0) {
+          driverParts.push(
+            `Lifted by ${topSupporters
+              .map((p) => `${p.name} (${p.score >= 0 ? `+${p.score}` : p.score})`)
+              .join(" and ")}`
+          );
+        }
+        if (topDraggers.length > 0) {
+          driverParts.push(
+            `dragged by ${topDraggers
+              .map((p) => `${p.name} (${p.score})`)
+              .join(" and ")}`
+          );
+        }
+        const driverSummary =
+          driverParts.length > 0
+            ? `${driverParts.join("; ")}.`
+            : "All six macro pillars are hovering near neutral.";
+
+        return (
+          <div className="space-y-4">
+            {/* Top-Down 1-3M Macro Regime Score Hero */}
+            <div className="bg-[#0d1424] border border-slate-800 rounded-xl p-4 space-y-3.5">
+              <div className="flex flex-wrap items-start justify-between gap-3">
+                <div className="min-w-0 flex-1 space-y-1">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="text-sm font-black uppercase tracking-wider text-slate-100">
+                      <InfoTooltip term="macro_regime" showIcon>
+                        1–3M Macro Regime Score
+                      </InfoTooltip>
                     </span>
-                    <span className={`px-2 py-0.5 rounded-full border text-[10px] font-bold ${toneBadgeCls(pillar.tone)}`}>
-                      {pillar.status}
+                    <span className={`px-2.5 py-0.5 rounded-full border text-xs font-bold ${toneBadgeCls(data.tone)}`}>
+                      {data.regime_label}
                     </span>
                   </div>
-                  <p className="text-[11px] text-slate-400 mt-0.5">{pillar.summary}</p>
+                  <p className="text-xs text-slate-300 leading-relaxed max-w-3xl">
+                    {data.action_posture.education_summary}
+                  </p>
+                  <p className="text-[11px] text-slate-400 leading-snug max-w-3xl">
+                    <span className="font-semibold text-slate-200">What&apos;s driving this:</span>{" "}
+                    {driverSummary}
+                  </p>
                 </div>
-                <div className={`text-xl font-extrabold tabular-nums ${toneTextCls(pillar.tone)}`}>
-                  {pillar.score >= 0 ? `+${pillar.score}` : pillar.score}
+
+                <div className="flex items-center gap-3 shrink-0">
+                  <div className="text-right">
+                    <div className={`text-3xl font-extrabold tabular-nums leading-none ${toneTextCls(data.tone)}`}>
+                      {clamped >= 0 ? `+${clamped}` : clamped}
+                    </div>
+                    <div className="text-[11px] text-slate-400 mt-1 whitespace-nowrap">
+                      {data.action_posture.equity_exposure_band}
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setPillarsGuideOpen((v) => !v)}
+                    className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border text-xs font-semibold transition ${
+                      pillarsGuideOpen
+                        ? "border-amber-400/50 bg-amber-500/15 text-amber-200"
+                        : "border-slate-700/80 bg-slate-900/70 text-slate-300 hover:text-amber-200 hover:border-amber-400/40"
+                    }`}
+                  >
+                    <BookOpen className="w-3.5 h-3.5" />
+                    How to Read
+                    {pillarsGuideOpen ? (
+                      <ChevronUp className="w-3.5 h-3.5" />
+                    ) : (
+                      <ChevronDown className="w-3.5 h-3.5" />
+                    )}
+                  </button>
                 </div>
               </div>
 
-              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-2.5">
-                {pillar.indicators.map((ind: MacroIndicatorItem) => {
-                  const isOpen = openEduKey === ind.key;
+              {/* Bipolar Bar */}
+              <div className="relative h-2 rounded-full bg-slate-950 border border-slate-800 overflow-hidden">
+                <div className="absolute left-1/2 top-0 bottom-0 w-px bg-slate-600 z-10" />
+                {clamped >= 0 ? (
+                  <div className="absolute top-0 bottom-0 left-1/2 bg-emerald-400" style={{ width: `${halfPct}%` }} />
+                ) : (
+                  <div className="absolute top-0 bottom-0 right-1/2 bg-rose-400" style={{ width: `${halfPct}%` }} />
+                )}
+              </div>
+
+              {pillarsGuideOpen && (
+                <div className="grid grid-cols-1 md:grid-cols-3 gap-2.5 pt-1 border-t border-slate-800/70">
+                  <div className="rounded-lg border border-cyan-500/30 bg-cyan-950/20 p-3 space-y-1">
+                    <div className="text-xs font-bold text-cyan-300">Bipolar Score (−100 to +100)</div>
+                    <p className="text-[11px] text-slate-300 leading-snug">
+                      Above <strong className="text-emerald-300">+20</strong> = supportive tailwind; between{" "}
+                      <strong className="text-amber-300">−20 and +20</strong> = mixed/transitional; below{" "}
+                      <strong className="text-rose-300">−20</strong> = defensive headwind.
+                    </p>
+                  </div>
+                  <div className="rounded-lg border border-slate-700/80 bg-slate-950/60 p-3 space-y-1">
+                    <div className="text-xs font-bold text-slate-200">Weighted Contribution</div>
+                    <p className="text-[11px] text-slate-300 leading-snug">
+                      Each pillar contributes <span className="font-mono">score × weight</span> to the composite (Liquidity 20%, Credit 20%, Growth &amp; Inflation 15%, Labor &amp; Wages 15%, Positioning 15%, Cross-Asset 15%).
+                    </p>
+                  </div>
+                  <div className="rounded-lg border border-amber-500/30 bg-amber-950/20 p-3 space-y-1">
+                    <div className="text-xs font-bold text-amber-300">Fastest Action Rule</div>
+                    <p className="text-[11px] text-slate-300 leading-snug">
+                      Click any pillar card below to jump straight to its live indicators. Hover any title for what bullish vs. bearish readings mean.
+                    </p>
+                  </div>
+                </div>
+              )}
+
+              {/* Clickable 6-Pillar Rollup Strip */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
+                {data.pillars.map((p) => {
+                  const contrib = p.score * p.weight;
+                  const hint = MACRO_PILLAR_HINTS[p.key];
                   return (
-                    <div
-                      key={ind.key}
-                      className="rounded-lg bg-slate-950/75 border border-slate-800 p-3 space-y-2"
+                    <button
+                      key={p.key}
+                      type="button"
+                      onClick={() => scrollToPillar(p.key)}
+                      className="text-left rounded-lg bg-slate-950/75 hover:bg-slate-900 border border-slate-800 hover:border-cyan-500/40 p-2.5 transition flex flex-col justify-between gap-1.5"
                     >
-                      <div className="flex items-start justify-between gap-2">
-                        <div className="min-w-0">
-                          <div className="text-xs font-semibold text-slate-200 truncate">{ind.name}</div>
-                          <div className="text-[10px] text-slate-500 truncate">
-                            {ind.source}
-                            {ind.as_of ? ` · ${ind.as_of}` : ""}
-                          </div>
-                        </div>
-                        <button
-                          type="button"
-                          onClick={() => setOpenEduKey(isOpen ? null : ind.key)}
-                          title="Learn how this indicator leads stocks"
-                          className={`p-1 rounded border text-[10px] transition shrink-0 ${
-                            isOpen
-                              ? "bg-cyan-500/20 border-cyan-500/45 text-cyan-200"
-                              : "bg-slate-900 border-slate-700 text-slate-400 hover:text-cyan-300"
+                      <div className="text-[11px] font-semibold text-slate-200 leading-tight line-clamp-2 min-h-[2.1em]">
+                        {hint ? (
+                          <InfoTooltip
+                            title={hint.title}
+                            summary={hint.summary}
+                            ideal={hint.ideal}
+                            why={hint.why}
+                          >
+                            <span className="border-b border-dotted border-slate-600/70">{p.name}</span>
+                          </InfoTooltip>
+                        ) : (
+                          p.name
+                        )}
+                      </div>
+                      <div className="flex items-baseline justify-between gap-1">
+                        <span className={`text-base font-extrabold tabular-nums ${toneTextCls(p.tone)}`}>
+                          {p.score >= 0 ? `+${p.score}` : p.score}
+                        </span>
+                        <span className="text-[10.5px] font-mono text-slate-400 tabular-nums">
+                          {Math.round(p.weight * 100)}% wt
+                        </span>
+                      </div>
+                      <div className="flex items-center justify-between gap-1 text-[10.5px]">
+                        <span className="text-slate-300 truncate">{p.status}</span>
+                        <span
+                          className={`font-mono font-semibold tabular-nums shrink-0 ${
+                            contrib > 0
+                              ? "text-emerald-300"
+                              : contrib < 0
+                              ? "text-rose-300"
+                              : "text-slate-400"
                           }`}
                         >
-                          <HelpCircle className="w-3.5 h-3.5" />
-                        </button>
-                      </div>
-
-                      <div className="flex items-end justify-between gap-2">
-                        <div className="min-w-0">
-                          <div className={`text-base font-bold tabular-nums ${toneTextCls(ind.tone)}`}>
-                            {ind.display_value}
-                          </div>
-                          {ind.delta_label && (
-                            <div className="text-[10.5px] text-slate-400 truncate">{ind.delta_label}</div>
-                          )}
-                        </div>
-                        <SparklineMini values={ind.sparkline} tone={ind.tone} />
-                      </div>
-
-                      <div className="flex items-center justify-between text-[10px]">
-                        <span className={`px-1.5 py-0.5 rounded border font-semibold ${toneBadgeCls(ind.tone)}`}>
-                          {ind.status}
+                          {contrib >= 0 ? `+${contrib.toFixed(1)}` : contrib.toFixed(1)}
                         </span>
-                        {ind.lead_time && <span className="text-slate-500">Lead: {ind.lead_time}</span>}
                       </div>
-
-                      {isOpen && ind.why_it_matters && (
-                        <div className="pt-2 mt-1 border-t border-slate-800 space-y-1 text-[11px] text-slate-300">
-                          <p>{ind.why_it_matters}</p>
-                          {ind.bullish_rule && (
-                            <div className="text-emerald-300/90">
-                              <strong>Bullish:</strong> {ind.bullish_rule}
-                            </div>
-                          )}
-                          {ind.bearish_rule && (
-                            <div className="text-rose-300/90">
-                              <strong>Bearish:</strong> {ind.bearish_rule}
-                            </div>
-                          )}
-                        </div>
-                      )}
-                    </div>
+                    </button>
                   );
                 })}
               </div>
-            </section>
-          ))}
-        </div>
-      )}
+
+              {/* Deterministic Entry & Exit Playbook */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 pt-1">
+                <div className="rounded-lg bg-emerald-500/[0.05] border border-emerald-500/25 p-3 space-y-1">
+                  <div className="text-[10.5px] font-bold uppercase tracking-wider text-emerald-300 flex items-center gap-1">
+                    <TrendingUp className="w-3.5 h-3.5" />
+                    Algo Entry Rule
+                  </div>
+                  <p className="text-xs text-slate-200 leading-snug">{data.action_posture.entry_rule}</p>
+                </div>
+                <div className="rounded-lg bg-amber-500/[0.05] border border-amber-500/25 p-3 space-y-1">
+                  <div className="text-[10.5px] font-bold uppercase tracking-wider text-amber-300 flex items-center gap-1">
+                    <TrendingDown className="w-3.5 h-3.5" />
+                    Algo Exit &amp; Stop Rule
+                  </div>
+                  <p className="text-xs text-slate-200 leading-snug">{data.action_posture.exit_rule}</p>
+                </div>
+              </div>
+            </div>
+
+            {/* Individual Pillar Breakdowns */}
+            {data.pillars.map((pillar) => {
+              const pClamped = Math.max(-100, Math.min(100, pillar.score));
+              const pHalfPct = Math.abs(pClamped) / 2;
+              const pContrib = pillar.score * pillar.weight;
+              const pHint = MACRO_PILLAR_HINTS[pillar.key];
+              const bullCount = pillar.indicators.filter((i) => i.tone === "bullish").length;
+              const bearCount = pillar.indicators.filter((i) => i.tone === "bearish").length;
+              const neutCount = pillar.indicators.length - bullCount - bearCount;
+
+              return (
+                <section
+                  id={`macro-pillar-${pillar.key}`}
+                  key={pillar.key}
+                  className="bg-[#0d1424] border border-slate-800 rounded-xl p-4 space-y-3 scroll-mt-4"
+                >
+                  <div className="flex flex-wrap items-start justify-between gap-2.5">
+                    <div className="min-w-0 flex-1 space-y-1">
+                      <div className="flex flex-wrap items-center gap-2">
+                        {pHint ? (
+                          <InfoTooltip
+                            title={pHint.title}
+                            summary={pHint.summary}
+                            ideal={pHint.ideal}
+                            why={pHint.why}
+                            showIcon
+                          >
+                            <h2 className="text-sm font-bold text-slate-100">{pillar.name}</h2>
+                          </InfoTooltip>
+                        ) : (
+                          <h2 className="text-sm font-bold text-slate-100">{pillar.name}</h2>
+                        )}
+                        <span className="text-[11px] font-mono text-slate-400">
+                          {Math.round(pillar.weight * 100)}% wt
+                        </span>
+                        <span className={`px-2 py-0.5 rounded-full border text-[10.5px] font-bold ${toneBadgeCls(pillar.tone)}`}>
+                          {pillar.status}
+                        </span>
+                        <span
+                          className={`px-2 py-0.5 rounded-full border border-slate-800 bg-slate-950/80 text-[10.5px] font-mono font-semibold tabular-nums ${
+                            pContrib > 0
+                              ? "text-emerald-300"
+                              : pContrib < 0
+                              ? "text-rose-300"
+                              : "text-slate-300"
+                          }`}
+                        >
+                          {pContrib >= 0 ? `+${pContrib.toFixed(1)}` : pContrib.toFixed(1)} pts to regime
+                        </span>
+                      </div>
+                      <p className="text-xs text-slate-400 leading-snug">{pillar.summary}</p>
+                    </div>
+                    <div className="flex items-center gap-3 shrink-0">
+                      <div className="flex items-center gap-1 text-[10.5px] font-semibold tabular-nums">
+                        <span className="px-1.5 py-0.5 rounded bg-emerald-500/10 border border-emerald-500/25 text-emerald-300">
+                          {bullCount} Bull
+                        </span>
+                        <span className="px-1.5 py-0.5 rounded bg-amber-500/10 border border-amber-500/25 text-amber-300">
+                          {neutCount} Neut
+                        </span>
+                        <span className="px-1.5 py-0.5 rounded bg-rose-500/10 border border-rose-500/25 text-rose-300">
+                          {bearCount} Bear
+                        </span>
+                      </div>
+                      <div className={`text-xl font-extrabold tabular-nums ${toneTextCls(pillar.tone)}`}>
+                        {pillar.score >= 0 ? `+${pillar.score}` : pillar.score}
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Mini Bipolar Pillar Bar */}
+                  <div className="relative h-1.5 rounded-full bg-slate-950 border border-slate-800 overflow-hidden">
+                    <div className="absolute left-1/2 top-0 bottom-0 w-px bg-slate-600 z-10" />
+                    {pClamped >= 0 ? (
+                      <div
+                        className="absolute top-0 bottom-0 left-1/2 bg-emerald-400/90"
+                        style={{ width: `${pHalfPct}%` }}
+                      />
+                    ) : (
+                      <div
+                        className="absolute top-0 bottom-0 right-1/2 bg-rose-400/90"
+                        style={{ width: `${pHalfPct}%` }}
+                      />
+                    )}
+                  </div>
+
+                  <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-2.5">
+                    {pillar.indicators.map((ind: MacroIndicatorItem) => {
+                      const isOpen = openEduKey === ind.key;
+                      return (
+                        <div
+                          key={ind.key}
+                          className="rounded-lg bg-slate-950/75 border border-slate-800 p-3 space-y-2"
+                        >
+                          <div className="flex items-start justify-between gap-2">
+                            <div className="min-w-0">
+                              {ind.why_it_matters ? (
+                                <InfoTooltip
+                                  title={ind.name}
+                                  summary={ind.why_it_matters}
+                                  ideal={ind.bullish_rule || undefined}
+                                  why={
+                                    ind.bearish_rule
+                                      ? `Bearish: ${ind.bearish_rule}${ind.lead_time ? ` · Lead: ${ind.lead_time}` : ""}`
+                                      : undefined
+                                  }
+                                >
+                                  <div className="text-xs font-semibold text-slate-200 truncate border-b border-dotted border-slate-600/70 cursor-help">
+                                    {ind.name}
+                                  </div>
+                                </InfoTooltip>
+                              ) : (
+                                <div className="text-xs font-semibold text-slate-200 truncate">{ind.name}</div>
+                              )}
+                              <div className="text-[10.5px] text-slate-500 truncate mt-0.5">
+                                {ind.source}
+                                {ind.as_of ? ` · ${ind.as_of}` : ""}
+                              </div>
+                            </div>
+                            <button
+                              type="button"
+                              onClick={() => setOpenEduKey(isOpen ? null : ind.key)}
+                              title="Pin explanation open"
+                              className={`p-1 rounded border text-[10px] transition shrink-0 ${
+                                isOpen
+                                  ? "bg-cyan-500/20 border-cyan-500/45 text-cyan-200"
+                                  : "bg-slate-900 border-slate-700 text-slate-400 hover:text-cyan-300"
+                              }`}
+                            >
+                              <HelpCircle className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+
+                          <div className="flex items-end justify-between gap-2">
+                            <div className="min-w-0">
+                              <div className={`text-base font-bold tabular-nums ${toneTextCls(ind.tone)}`}>
+                                {ind.display_value}
+                              </div>
+                              {ind.delta_label && (
+                                <div className="text-[10.5px] text-slate-400 truncate">{ind.delta_label}</div>
+                              )}
+                            </div>
+                            <SparklineMini values={ind.sparkline} tone={ind.tone} />
+                          </div>
+
+                          <div className="flex items-center justify-between text-[10.5px]">
+                            <span className={`px-1.5 py-0.5 rounded border font-semibold ${toneBadgeCls(ind.tone)}`}>
+                              {ind.status}
+                            </span>
+                            {ind.lead_time && <span className="text-slate-500">Lead: {ind.lead_time}</span>}
+                          </div>
+
+                          {isOpen && ind.why_it_matters && (
+                            <div className="pt-2 mt-1 border-t border-slate-800 space-y-1 text-[11px] text-slate-300">
+                              <p>{ind.why_it_matters}</p>
+                              {ind.bullish_rule && (
+                                <div className="text-emerald-300/90">
+                                  <strong>Bullish:</strong> {ind.bullish_rule}
+                                </div>
+                              )}
+                              {ind.bearish_rule && (
+                                <div className="text-rose-300/90">
+                                  <strong>Bearish:</strong> {ind.bearish_rule}
+                                </div>
+                              )}
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                </section>
+              );
+            })}
+          </div>
+        );
+      })()}
 
       {/* TAB 4: MACRO PLAYBOOK (EDUCATION) */}
       {tab === "playbook" && (

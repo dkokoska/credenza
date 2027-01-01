@@ -24,6 +24,22 @@ _SCREEN_HASH_MAP: Dict[str, str] = {
     "pt_builder": "#/pt-builder",
     "target_lock": "#/pt-builder",
     "antechamber": "#/prebuy",
+    "macro": "#/macro",
+    "macro_horizon": "#/macro",
+    "macro_brief": "#/macro",
+    "macro_pillars": "#/macro?tab=pillars",
+    "pillars": "#/macro?tab=pillars",
+    "labor": "#/macro?tab=pillars",
+    "labor_wages": "#/macro?tab=pillars",
+    "macro_cycle": "#/macro?tab=cycle_odds",
+    "cycle_odds": "#/macro?tab=cycle_odds",
+    "ai_diffusion": "#/macro?tab=diffusion",
+    "diffusion": "#/macro?tab=diffusion",
+    "ai_credit": "#/macro?tab=ai_credit",
+    "private_credit": "#/macro?tab=ai_credit",
+    "macro_playbook": "#/macro?tab=playbook",
+    "metis_portfolio": "#/metis-portfolio",
+    "metis_book": "#/metis-portfolio",
     "media_coverage": "#/news",
     "briefing": "#/briefing",
     "chronicle": "#/briefing",
@@ -149,6 +165,7 @@ _SCREEN_HASH_MAP: Dict[str, str] = {
     "chef_agent": "#/chef/agent",
     "reel": "#/reel/inbox",
     "reel_inbox": "#/reel/inbox",
+    "reel_queue": "#/reel/queue",
     "reel_watch": "#/reel/watch",
     "reel_search": "#/reel/search",
     "reel_library": "#/reel/library",
@@ -335,7 +352,7 @@ METIS_TOOLS: List[Dict[str, Any]] = [
             "properties": {
                 "target_screen": {
                     "type": "STRING",
-                    "description": "Optional app/page key e.g. 'portfolio', 'endgame', 'prebuy', 'markets', 'sitroom', 'watchroom', 'baseball', 'photos', 'darkroom', 'trips', 'games', 'sidequest', 'system'.",
+                    "description": "Optional app/page key e.g. 'portfolio', 'endgame', 'prebuy', 'markets', 'macro', 'macro_pillars', 'ai_diffusion', 'ai_credit', 'metis_portfolio', 'sitroom', 'watchroom', 'reel', 'reel_queue', 'baseball', 'photos', 'darkroom', 'trips', 'games', 'sidequest', 'system'.",
                 },
                 "route_hash": {"type": "STRING", "description": "Optional explicit hash route e.g. '#/stock/NVDA' or '#/photos/timeline'."},
                 "desk_mode": {"type": "STRING", "description": "Monitor 2 Desk mode: 'desk', 'video', 'music', 'frame', or 'sidequest'."},
@@ -469,13 +486,13 @@ METIS_TOOLS: List[Dict[str, Any]] = [
     },
     {
         "name": "query_alpha_and_endgame",
-        "description": "Query Alpha stocks/markets/portfolio/pre-buy/calibration audit/swap simulator or Endgame retirement projection metrics (monte carlo, pensions, cash buffer, net worth).",
+        "description": "Query Alpha stocks/markets/6-pillar Macro Horizon (Labor & Wages, Inflation, Credit, Liquidity, Positioning, Cross-Asset)/AI diffusion monitor/AI private credit/Metis paper portfolio/pre-buy/calibration audit/swap simulator or Endgame retirement projection metrics (monte carlo, pensions, cash buffer, net worth).",
         "parameters": {
             "type": "OBJECT",
             "properties": {
                 "focus": {
                     "type": "STRING",
-                    "description": "One of: 'market_pulse', 'tactical_outlook', 'bargains', 'portfolio', 'prebuy', 'stock_detail', 'screen', 'calibration_audit', 'swap_simulate', 'endgame'.",
+                    "description": "One of: 'market_pulse', 'macro_horizon', 'ai_diffusion', 'ai_credit', 'metis_portfolio', 'tactical_outlook', 'bargains', 'portfolio', 'prebuy', 'stock_detail', 'screen', 'calibration_audit', 'swap_simulate', 'endgame'.",
                 },
                 "symbol": {"type": "STRING", "description": "Optional ticker symbol e.g. 'NVDA' (buy symbol for swap_simulate)."},
                 "sell_symbol": {"type": "STRING", "description": "Optional holding ticker to sell/exit when focus='swap_simulate'."},
@@ -533,6 +550,7 @@ METIS_TOOLS: List[Dict[str, Any]] = [
         "name": "query_suite_app",
         "description": (
             "Read data from any other Credenza app: 'watchroom'/'tube' (streaming queue, live sports, TV devices), "
+            "'reel' (YouTube video inbox, watch queue, channels, search), "
             "'sitroom' (OSINT/theaters/Polymarket/impact), 'baseball'/'bullpen' (valuations, Statcast breakouts, exposure, scratchpad), "
             "'chef' (Dinner Hopper, expiring Fridge & Pantry, tonight's meals, saved recipes, calorie/macro info, aisle grocery list), "
             "'photos'/'darkroom' (photo library overview, FTS search, On This Day memories, burst stacks), "
@@ -551,17 +569,18 @@ METIS_TOOLS: List[Dict[str, Any]] = [
                 "app_id": {
                     "type": "STRING",
                     "description": (
-                        "'watchroom' (or 'tube'), 'sitroom', 'baseball' (or 'bullpen'), 'chef', 'photos' (or 'darkroom'), 'trips' (or 'wayfinder'), 'games' (or 'parlor'), or "
+                        "'watchroom' (or 'tube'), 'reel', 'sitroom', 'baseball' (or 'bullpen'), 'chef', 'photos' (or 'darkroom'), 'trips' (or 'wayfinder'), 'games' (or 'parlor'), or "
                         + ", ".join(p.metis_app_id_hint for p in discover_app_plugins() if p.metis_app_id_hint)
                         + "."
                         if any(p.metis_app_id_hint for p in discover_app_plugins())
-                        else "'watchroom' (or 'tube'), 'sitroom', 'baseball' (or 'bullpen'), 'chef', 'photos' (or 'darkroom'), 'trips' (or 'wayfinder'), or 'games' (or 'parlor')."
+                        else "'watchroom' (or 'tube'), 'reel', 'sitroom', 'baseball' (or 'bullpen'), 'chef', 'photos' (or 'darkroom'), 'trips' (or 'wayfinder'), or 'games' (or 'parlor')."
                     ),
                 },
                 "action": {
                     "type": "STRING",
                     "description": (
                         "Optional sub-view: watchroom=('queue'|'sports'|'search'|'discover'|'devices'), "
+                        "reel=('inbox'|'queue'|'channels'|'search'), "
                         "sitroom=('overview'|'theater'|'wire'|'polymarket'|'impact'), "
                         "baseball=('valuations'|'breakouts'|'recommendations'|'exposure'|'scratchpad'), "
                         "chef=('hopper'|'pantry'|'tonight'|'plan'|'groceries'|'recipes'), "

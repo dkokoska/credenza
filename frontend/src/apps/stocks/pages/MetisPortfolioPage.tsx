@@ -29,6 +29,7 @@ import {
 } from "recharts";
 import { FolderTabShell } from "../../../core/components/FolderTabBar";
 import { api } from "../api";
+import { InfoTooltip } from "../components/InfoTooltip";
 import type {
   MetisPortfolioPosition,
   MetisPortfolioWorkspaceResponse,
@@ -253,7 +254,9 @@ export const MetisPortfolioPage: React.FC<Props> = ({
       <div className="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-6 gap-2.5">
         <div className="bg-[#0d1424] border border-slate-800 rounded-xl px-3 py-2.5 min-w-0">
           <div className="text-[10px] uppercase tracking-wider text-slate-400 font-semibold flex items-center justify-between">
-            <span>Equity</span>
+            <InfoTooltip term="metis_book_equity" showIcon>
+              <span>Equity</span>
+            </InfoTooltip>
             <span className="text-cyan-300">{data?.season.name ?? "Season 1"}</span>
           </div>
           <div className="text-lg font-bold tabular-nums text-slate-100 mt-0.5 truncate">
@@ -265,7 +268,11 @@ export const MetisPortfolioPage: React.FC<Props> = ({
         </div>
 
         <div className="bg-[#0d1424] border border-slate-800 rounded-xl px-3 py-2.5 min-w-0">
-          <div className="text-[10px] uppercase tracking-wider text-slate-400 font-semibold">Cash & Exposure</div>
+          <div className="text-[10px] uppercase tracking-wider text-slate-400 font-semibold">
+            <InfoTooltip term="metis_cash_exposure" showIcon>
+              <span>Cash &amp; Exposure</span>
+            </InfoTooltip>
+          </div>
           <div className="text-lg font-bold tabular-nums text-slate-100 mt-0.5 truncate">
             {fmtUsd(stats?.cash)}
           </div>
@@ -275,7 +282,11 @@ export const MetisPortfolioPage: React.FC<Props> = ({
         </div>
 
         <div className="bg-[#0d1424] border border-slate-800 rounded-xl px-3 py-2.5 min-w-0">
-          <div className="text-[10px] uppercase tracking-wider text-slate-400 font-semibold">vs. SPY</div>
+          <div className="text-[10px] uppercase tracking-wider text-slate-400 font-semibold">
+            <InfoTooltip term="metis_vs_spy" showIcon>
+              <span>vs. SPY</span>
+            </InfoTooltip>
+          </div>
           <div className={`text-lg font-bold tabular-nums mt-0.5 ${
             stats?.vs_spy_pct == null ? "text-slate-400" : stats.vs_spy_pct >= 0 ? "text-emerald-400" : "text-rose-400"
           }`}>
@@ -287,7 +298,11 @@ export const MetisPortfolioPage: React.FC<Props> = ({
         </div>
 
         <div className="bg-[#0d1424] border border-slate-800 rounded-xl px-3 py-2.5 min-w-0">
-          <div className="text-[10px] uppercase tracking-wider text-slate-400 font-semibold">vs. Your Book</div>
+          <div className="text-[10px] uppercase tracking-wider text-slate-400 font-semibold">
+            <InfoTooltip term="metis_vs_book" showIcon>
+              <span>vs. Your Book</span>
+            </InfoTooltip>
+          </div>
           <div className={`text-lg font-bold tabular-nums mt-0.5 ${
             stats?.vs_user_pct == null ? "text-slate-400" : stats.vs_user_pct >= 0 ? "text-emerald-400" : "text-rose-400"
           }`}>
@@ -299,7 +314,11 @@ export const MetisPortfolioPage: React.FC<Props> = ({
         </div>
 
         <div className="bg-[#0d1424] border border-slate-800 rounded-xl px-3 py-2.5 min-w-0">
-          <div className="text-[10px] uppercase tracking-wider text-slate-400 font-semibold">Hit Rate & Streak</div>
+          <div className="text-[10px] uppercase tracking-wider text-slate-400 font-semibold">
+            <InfoTooltip term="metis_hit_rate" showIcon>
+              <span>Hit Rate &amp; Streak</span>
+            </InfoTooltip>
+          </div>
           <div className="text-lg font-bold tabular-nums text-slate-100 mt-0.5">
             {stats?.win_rate != null ? `${Math.round(stats.win_rate * 100)}%` : "—"}
           </div>
@@ -312,7 +331,15 @@ export const MetisPortfolioPage: React.FC<Props> = ({
         </div>
 
         <div className="bg-[#0d1424] border border-slate-800 rounded-xl px-3 py-2.5 min-w-0">
-          <div className="text-[10px] uppercase tracking-wider text-slate-400 font-semibold">Slots & Next Run</div>
+          <div className="text-[10px] uppercase tracking-wider text-slate-400 font-semibold">
+            <InfoTooltip
+              title="Open Slots & Nightly Run"
+              summary="Maximum simultaneous Long and Short slots Metis can hold, plus when her next automated 6:00 PM ET review runs."
+              showIcon
+            >
+              <span>Slots &amp; Next Run</span>
+            </InfoTooltip>
+          </div>
           <div className="text-base font-bold tabular-nums text-slate-100 mt-0.5">
             <span className="text-emerald-400">{stats?.open_longs ?? 0}/{schedule?.max_longs ?? 5}L</span>
             <span className="text-slate-600 mx-1">·</span>
@@ -919,7 +946,11 @@ export const MetisPortfolioPage: React.FC<Props> = ({
                 </div>
               </div>
               <div className="bg-[#0d1424] border border-cyan-500/25 rounded-xl p-3 space-y-1">
-                <div className="text-[10px] font-bold uppercase tracking-wider text-cyan-300">L/S Spread & Sharpe</div>
+                <div className="text-[10px] font-bold uppercase tracking-wider text-cyan-300">
+                  <InfoTooltip term="metis_ls_spread" showIcon>
+                    <span>L/S Spread &amp; Sharpe</span>
+                  </InfoTooltip>
+                </div>
                 <div className="text-lg font-bold tabular-nums text-slate-100">
                   {stats?.long_short_spread_pct != null ? fmtSignedPct(stats.long_short_spread_pct) : "—"}
                 </div>

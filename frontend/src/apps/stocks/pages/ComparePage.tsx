@@ -36,6 +36,7 @@ import {
 } from "recharts";
 import { FolderTabShell } from "../../../core/components/FolderTabBar";
 import { api } from "../api";
+import { InfoTooltip } from "../components/InfoTooltip";
 import type { AcademyMetricContext } from "../components/AcademyMetricDrawer";
 import { AiRatingBadge } from "../components/AiRatingBadge";
 import { daysUntil } from "../components/CatalystsPanel";
@@ -1881,7 +1882,9 @@ export const ComparePage: React.FC<Props> = ({
                   <thead>
                     <tr className="border-b border-slate-800 bg-slate-950/60">
                       <th className="py-2.5 px-4 text-slate-400 uppercase text-[10px] tracking-wider w-60">
-                        Metric
+                        <InfoTooltip term="compare_factor_matrix" showIcon>
+                          <span>Metric</span>
+                        </InfoTooltip>
                       </th>
                       {items.map((s, idx) => (
                         <th key={s.symbol} className="py-2.5 px-4 text-right min-w-[140px]">

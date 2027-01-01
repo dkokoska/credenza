@@ -3,13 +3,17 @@ import {
   ArrowDown,
   ArrowLeft,
   ArrowUp,
+  BookmarkPlus,
   CheckCircle2,
   ExternalLink,
+  Headphones,
   ListPlus,
+  Loader2,
   Maximize2,
   MessageSquare,
   PictureInPicture2,
   Play,
+  Scale,
   Search,
   SkipBack,
   SkipForward,
@@ -20,6 +24,7 @@ import {
   Tv,
   UserCheck,
   UserPlus,
+  Video,
   Volume2,
   VolumeX,
   X,
@@ -96,6 +101,7 @@ export const WatchPage: React.FC<Props> = ({
   const [showPlaylistMenu, setShowPlaylistMenu] = useState(false);
   const [playlists, setPlaylists] = useState<ReelPlaylistItem[]>([]);
   const [actionMsg, setActionMsg] = useState<string | null>(null);
+  const [savingZettel, setSavingZettel] = useState(false);
 
   const isPlayingInPopout = Boolean(
     videoId && ps.popoutAlive && ps.popoutVideoId === videoId && !ps.inlineOverride
@@ -221,6 +227,36 @@ export const WatchPage: React.FC<Props> = ({
     setDetail({ ...detail, watched: next });
   };
 
+  const handleSaveZettel = async () => {
+    if (!videoId || savingZettel) return;
+    setSavingZettel(true);
+    try {
+      const res = await reelApi.saveToZettelkasten(videoId, true);
+      setActionMsg(res.used_brief ? "Saved AI Brief to Zettelkasten!" : "Saved video note to Zettelkasten!");
+      onSentToApp?.({
+        appLabel: "Zettelkasten",
+        message: `Saved "${res.title}" to Metis Zettelkasten`,
+        targetHash: res.target_hash || "#/metis?tab=zettel",
+      });
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : "Could not save to Zettelkasten.";
+      setActionMsg(msg);
+      onSendToAppError?.(msg);
+    } finally {
+      setSavingZettel(false);
+    }
+  };
+
+  const handleDebateWithMetis = () => {
+    const t = detail?.title || ps.title || videoId || "";
+    const ch = detail?.channel_title || ps.channelTitle || "YouTube";
+    const summarySnippet = (brief?.summary || "").trim().slice(0, 140);
+    const topic = summarySnippet
+      ? `${t} (${ch}) — ${summarySnippet}`
+      : `${t} (${ch})`;
+    onNavigateHash(`#/metis?tab=debate&mode=open&topic=${encodeURIComponent(topic.slice(0, 260))}&foil=contrarian`);
+  };
+
   const handleOpenPlaylistMenu = async () => {
     setShowPlaylistMenu((v) => !v);
     if (playlists.length === 0 && status?.oauth_connected) {
@@ -298,9 +334,9 @@ export const WatchPage: React.FC<Props> = ({
   const totalDur = detail?.duration_sec || 0;
 
   return (
-    <div className="space-y-2.5">
-      {/* Smart Theater Navigation Bar */}
-      <div className="flex flex-wrap items-center gap-2 text-xs">
+    <div className="flex flex-col gap-2.5">
+      {/* Smart Theater Navigation Bar (bottom on mobile, top on desktop) */}
+      <div className="order-last md:order-none flex flex-wrap items-center gap-2 pt-2 pb-2 md:pt-0 md:pb-0 text-xs">
         <button
           type="button"
           onClick={() => onNavigateHash(ps.returnHash || "#/reel/inbox")}
@@ -378,9 +414,32 @@ export const WatchPage: React.FC<Props> = ({
           </div>
         ) : (
           <>
+            <button
+              type="button"
+              onClick={() => reelPlayerStore.setPlaybackMode(ps.playbackMode === "audio" ? "video" : "audio")}
+              className={`ml-auto inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border font-semibold transition touch-manipulation ${
+                ps.playbackMode === "audio"
+                  ? "bg-emerald-500/20 border-emerald-500/50 text-emerald-200 hover:bg-emerald-500/30"
+                  : "bg-slate-900 border-slate-700 text-emerald-300 hover:bg-emerald-500/15"
+              }`}
+              title="Toggle Screen-Off Audio Mode (lock-screen controls & SponsorBlock)"
+            >
+              {ps.playbackMode === "audio" ? (
+                <>
+                  <Video className="w-3.5 h-3.5" />
+                  <span>Video Mode</span>
+                </>
+              ) : (
+                <>
+                  <Headphones className="w-3.5 h-3.5" />
+                  <span>Audio Mode</span>
+                </>
+              )}
+            </button>
+
             {/* Low-Range Tapered Volume Slider */}
             <div
-              className="ml-auto flex items-center gap-2 px-2.5 py-1 rounded-lg bg-slate-900/90 border border-slate-800"
+              className="hidden sm:flex items-center gap-2 px-2.5 py-1 rounded-lg bg-slate-900/90 border border-slate-800"
               onWheel={(e) => {
                 e.preventDefault();
                 reelPlayerStore.nudgeVolume(e.deltaY < 0 ? 1 : -1);
@@ -414,7 +473,7 @@ export const WatchPage: React.FC<Props> = ({
             </div>
 
             {/* Pure Brightness Slider */}
-            <div className="flex items-center gap-2 px-2.5 py-1 rounded-lg bg-slate-900/90 border border-slate-800">
+            <div className="hidden md:flex items-center gap-2 px-2.5 py-1 rounded-lg bg-slate-900/90 border border-slate-800">
               <button
                 type="button"
                 onClick={() => reelPlayerStore.setBrightness(100)}
@@ -440,7 +499,7 @@ export const WatchPage: React.FC<Props> = ({
               <button
                 type="button"
                 onClick={() => void reelPlayerStore.openDocumentPiP()}
-                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-rose-500/15 hover:bg-rose-500/25 border border-rose-500/40 text-rose-200 font-semibold transition"
+                className="hidden md:inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-rose-500/15 hover:bg-rose-500/25 border border-rose-500/40 text-rose-200 font-semibold transition"
                 title="Float always-on-top with no URL bar (Document Picture-in-Picture)"
               >
                 <PictureInPicture2 className="w-3.5 h-3.5" />
@@ -451,7 +510,7 @@ export const WatchPage: React.FC<Props> = ({
             <button
               type="button"
               onClick={() => reelPlayerStore.openPopoutWindow()}
-              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-800 text-cyan-300 font-semibold transition"
+              className="hidden md:inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-800 text-cyan-300 font-semibold transition"
               title="Detach video into the Popout window"
             >
               <ExternalLink className="w-3.5 h-3.5" />
@@ -503,10 +562,34 @@ export const WatchPage: React.FC<Props> = ({
               </div>
             </div>
           ) : (
-            <div
-              ref={slotRef}
-              className="w-full aspect-video rounded-xl bg-black border border-slate-800"
-            />
+            <div className="sticky top-0 z-20 -mx-4 px-0 sm:mx-0 lg:static bg-[#060a14]">
+              <div
+                ref={slotRef}
+                className="w-full aspect-video sm:rounded-xl bg-black border-y sm:border border-slate-800"
+              />
+              {ps.playbackMode === "video" ? (
+                <button
+                  type="button"
+                  onClick={() => reelPlayerStore.setPlaybackMode("audio")}
+                  className="md:hidden w-full flex items-center justify-center gap-2 py-2 px-3 bg-emerald-500/15 hover:bg-emerald-500/25 border-b border-emerald-500/40 text-emerald-200 text-xs font-semibold touch-manipulation active:bg-emerald-500/30 transition"
+                >
+                  <Headphones className="w-3.5 h-3.5 shrink-0" />
+                  <span>Tap for Screen-Off Audio Mode (keeps playing when locked)</span>
+                </button>
+              ) : (
+                <div className="md:hidden w-full flex items-center justify-between gap-2 py-1.5 px-3 bg-emerald-500/10 border-b border-emerald-500/35 text-[11px] text-emerald-200">
+                  <span className="font-semibold truncate">Screen-Off Audio Active — safe to lock your phone</span>
+                  <button
+                    type="button"
+                    onClick={() => reelPlayerStore.setPlaybackMode("video")}
+                    className="shrink-0 inline-flex items-center gap-1 px-2 py-0.5 rounded bg-slate-900/90 border border-slate-700 text-slate-200 font-semibold"
+                  >
+                    <Video className="w-3 h-3 text-rose-400" />
+                    Video
+                  </button>
+                </div>
+              )}
+            </div>
           )}
 
           {/* SponsorBlock segment timeline bar */}
@@ -649,6 +732,27 @@ export const WatchPage: React.FC<Props> = ({
                     Send to TV
                   </button>
                 )}
+
+                <button
+                  type="button"
+                  disabled={savingZettel}
+                  onClick={() => void handleSaveZettel()}
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/40 text-[11px] font-semibold text-amber-200 disabled:opacity-50 transition"
+                  title="Distill AI Brief / takeaways into Metis Zettelkasten"
+                >
+                  {savingZettel ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <BookmarkPlus className="w-3.5 h-3.5" />}
+                  Save Zettel
+                </button>
+
+                <button
+                  type="button"
+                  onClick={handleDebateWithMetis}
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-violet-500/15 hover:bg-violet-500/25 border border-violet-500/40 text-[11px] font-semibold text-violet-200 transition"
+                  title="Launch Metis Debate Desk seeded with this video"
+                >
+                  <Scale className="w-3.5 h-3.5" />
+                  Debate
+                </button>
 
                 <SendToAppMenu
                   variant="button"

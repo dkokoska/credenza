@@ -52,12 +52,77 @@ def _sample_raw_sources(*, goldilocks: bool = True, diverge: bool = False):
     t5_pts = [(dt, (2.10 - idx * 0.002) if goldilocks else (2.75 + idx * 0.005)) for idx, dt in enumerate(dates)]
     dfii_pts = [(dt, (1.65 - idx * 0.003) if goldilocks else (2.65 + idx * 0.008)) for idx, dt in enumerate(dates)]
     icsa_pts = [(dt, 195000.0 if goldilocks else 275000.0) for dt in dates]
+    ccsa_pts = (
+        [("2025-11-01", 1840000.0), ("2026-08-30", 1740000.0), ("2026-10-30", 1680000.0), ("2026-11-30", 1640000.0)]
+        if goldilocks
+        else [("2025-11-01", 1720000.0), ("2026-08-30", 1820000.0), ("2026-10-30", 1920000.0), ("2026-11-30", 2010000.0)]
+    )
+    unrate_pts = (
+        [("2025-11-01", 4.4), ("2026-11-01", 4.0)]
+        if goldilocks
+        else [("2025-11-01", 4.0), ("2026-11-01", 4.7)]
+    )
     sahm_pts = [("2026-10-01", -0.02 if goldilocks else 0.52)]
+    temp_pts = (
+        [("2025-11-01", 2465.0), ("2026-08-01", 2490.0), ("2026-11-01", 2520.0)]
+        if goldilocks
+        else [("2025-11-01", 2560.0), ("2026-08-01", 2500.0), ("2026-11-01", 2440.0)]
+    )
+    jolts_open_pts = (
+        [("2025-11-01", 7200.0), ("2026-11-01", 7750.0)]
+        if goldilocks
+        else [("2025-11-01", 7800.0), ("2026-11-01", 6800.0)]
+    )
+    jolts_quits_pts = (
+        [("2025-11-01", 2.0), ("2026-08-01", 2.0), ("2026-11-01", 2.1)]
+        if goldilocks
+        else [("2025-11-01", 2.1), ("2026-08-01", 1.8), ("2026-11-01", 1.6)]
+    )
+    ahe_pts = (
+        [("2025-11-01", 37.00), ("2026-11-01", 38.11)]  # +3.0% YoY Goldilocks
+        if goldilocks
+        else [("2025-11-01", 37.00), ("2026-11-01", 38.74)]  # +4.7% YoY Wage Heat
+    )
+    m2_pts = (
+        [("2025-11-01", 22000.0), ("2026-11-01", 23100.0)]  # +5.0% YoY Expanding
+        if goldilocks
+        else [("2025-11-01", 22000.0), ("2026-11-01", 21600.0)]  # -1.8% YoY Contracting
+    )
+    usd_pts = (
+        [("2025-11-01", 124.0), ("2026-08-30", 121.0), ("2026-11-30", 119.0)]  # easing USD
+        if goldilocks
+        else [("2025-11-01", 118.0), ("2026-08-30", 122.0), ("2026-11-30", 127.0)]  # tightening USD
+    )
+    ig_pts = [(dt, 0.90 - idx * 0.001 if not diverge else 1.10 + idx * 0.004) for idx, dt in enumerate(dates)]
+    t10y2y_pts = (
+        [("2026-08-30", 0.35), ("2026-11-30", 0.65)]
+        if goldilocks
+        else [("2026-08-30", 0.40), ("2026-11-30", -0.25)]
+    )
+    t10y3m_pts = [("2026-11-30", 0.70 if goldilocks else -0.35)]
+    pce_pts = (
+        [("2025-11-01", 125.0), ("2026-11-01", 127.75)]  # +2.2% YoY On Target
+        if goldilocks
+        else [("2025-11-01", 125.0), ("2026-11-01", 129.0)]  # +3.2% YoY Sticky
+    )
+    wti_pts = (
+        [("2025-11-01", 72.0), ("2026-08-30", 67.0), ("2026-11-30", 64.0)]  # Disinflationary
+        if goldilocks
+        else [("2025-11-01", 58.0), ("2026-08-30", 74.0), ("2026-11-30", 88.0)]  # Inflation Tax
+    )
     bk_pts = [(dt, 20100.0 + idx * 5.0) for idx, dt in enumerate(dates)]
 
     spx_close = pd.Series([5900.0 + idx * 2.0 for idx in range(len(dates))], index=pd.to_datetime(dates))
     xhb_close = pd.Series([115.0 + idx * 0.15 for idx in range(len(dates))], index=pd.to_datetime(dates))
     spy_close = pd.Series([590.0 + idx * 0.2 for idx in range(len(dates))], index=pd.to_datetime(dates))
+    rsp_close = pd.Series([180.0 + idx * 0.12 for idx in range(len(dates))], index=pd.to_datetime(dates))
+    hyg_close = pd.Series([78.0 + idx * 0.02 for idx in range(len(dates))], index=pd.to_datetime(dates))
+    lqd_close = pd.Series([108.0 + idx * 0.01 for idx in range(len(dates))], index=pd.to_datetime(dates))
+    hg_close = pd.Series([4.5 + idx * 0.008 for idx in range(len(dates))], index=pd.to_datetime(dates))
+    gc_close = pd.Series([2800.0 - idx * 0.5 for idx in range(len(dates))], index=pd.to_datetime(dates))
+    xly_close = pd.Series([200.0 + idx * 0.15 for idx in range(len(dates))], index=pd.to_datetime(dates))
+    xlp_close = pd.Series([80.0 + idx * 0.02 for idx in range(len(dates))], index=pd.to_datetime(dates))
+    vix_close = pd.Series([15.0 if not diverge else 24.0] * len(dates), index=pd.to_datetime(dates))
     vvix_close = pd.Series([92.0] * len(dates), index=pd.to_datetime(dates))
     skew_close = pd.Series([128.0] * len(dates), index=pd.to_datetime(dates))
 
@@ -66,14 +131,27 @@ def _sample_raw_sources(*, goldilocks: bool = True, diverge: bool = False):
             "WALCL": walcl,
             "RRPONTSYD": rrp,
             "TOTBKCR": bk_pts,
+            "M2SL": m2_pts,
+            "DTWEXBGS": usd_pts,
             "BAMLH0A0HYM2": hy,
             "BAMLH0A3HYC": ccc,
+            "BAMLC0A0CM": ig_pts,
             "NFCI": nfci,
             "DRTSCILM": sloos,
             "GDPNOW": [("2026-10-01", gdp_val - 0.3), ("2026-11-15", gdp_val)],
             "WEI": wei_pts,
+            "T10Y2Y": t10y2y_pts,
+            "T10Y3M": t10y3m_pts,
+            "PCEPILFE": pce_pts,
+            "DCOILWTICO": wti_pts,
             "SAHMREALTIME": sahm_pts,
             "ICSA": icsa_pts,
+            "CCSA": ccsa_pts,
+            "UNRATE": unrate_pts,
+            "TEMPHELPS": temp_pts,
+            "JTSJOL": jolts_open_pts,
+            "JTSQUR": jolts_quits_pts,
+            "CES0500000003": ahe_pts,
             "T5YIFR": t5_pts,
             "DFII10": dfii_pts,
             "TSIFRGHT": [("2026-08-01", 132.0), ("2026-11-01", 136.0 if goldilocks else 128.0)],
@@ -108,10 +186,30 @@ def _sample_raw_sources(*, goldilocks: bool = True, diverge: bool = False):
                 "report_date": "2026-11-28",
                 "open_interest": 2500000,
                 "lev_net_pct": -11.5 if not diverge else 21.0,
-                "am_net_pct": 38.0,
+                "am_net_pct": 30.0 if not diverge else 48.0,
                 "lev_chg_4w": -2.0,
                 "am_chg_4w": 1.2,
-            }
+            },
+            {
+                "key": "ust10y",
+                "label": "10Y US Treasury",
+                "report_date": "2026-11-28",
+                "open_interest": 4200000,
+                "lev_net_pct": -35.0,
+                "am_net_pct": 42.0,
+                "lev_chg_4w": -1.5,
+                "am_chg_4w": 2.0,
+            },
+            {
+                "key": "vix",
+                "label": "VIX Futures",
+                "report_date": "2026-11-28",
+                "open_interest": 450000,
+                "lev_net_pct": -4.0 if not diverge else -22.0,
+                "am_net_pct": -1.0,
+                "lev_chg_4w": 2.0,
+                "am_chg_4w": 0.0,
+            },
         ],
         "odds": [
             {
@@ -120,27 +218,42 @@ def _sample_raw_sources(*, goldilocks: bool = True, diverge: bool = False):
                 "category": "Recession",
                 "probability_pct": 18.0 if not diverge else 48.0,
                 "volume_usd": 120000.0,
-            }
+            },
+            {
+                "source": "Kalshi",
+                "title": "Will the Federal Reserve Cut rates by 25bps at next meeting?" if not diverge else "Will the Federal Reserve Hike rates by 25bps at their January 2027 meeting?",
+                "category": "FOMC Next",
+                "probability_pct": 62.0 if not diverge else 88.0,
+                "volume_usd": 210000.0,
+            },
         ],
         "xasset": {
             "^GSPC": spx_close,
             "XHB": xhb_close,
             "SPY": spy_close,
+            "RSP": rsp_close,
+            "HYG": hyg_close,
+            "LQD": lqd_close,
+            "HG=F": hg_close,
+            "GC=F": gc_close,
+            "XLY": xly_close,
+            "XLP": xlp_close,
+            "^VIX": vix_close,
             "^VVIX": vvix_close,
             "^SKEW": skew_close,
         },
         "internal": {
             "universe_count": 50,
             "pct_above_50dma": 64.0 if not diverge else 36.0,
-            "pct_above_200dma": 68.0,
+            "pct_above_200dma": 68.0 if not diverge else 42.0,
             "upgrades_7d": 18,
             "downgrades_7d": 4,
-            "breadth_net_7d": 14,
+            "breadth_net_7d": 14 if not diverge else -10,
             "insider_buys": 8,
             "insider_sells": 4,
-            "insider_buy_pct": 66.7,
-            "filings_checked": 4,
-            "escalating_risk_pct": 0.0 if not diverge else 50.0,
+            "insider_buy_pct": 30.0 if not diverge else 8.0,
+            "filings_checked": 6,
+            "escalating_risk_pct": 55.0 if not diverge else 80.0,
         },
     }
 
@@ -200,7 +313,18 @@ def test_macro_horizon_quadrants_divergences_cache_history_and_forecast(macro_cl
     assert calls["n"] == 1
     assert b1["quadrant"] == "Goldilocks"
     assert b1["composite_score"] > 10
-    assert len(b1["pillars"]) == 5
+    assert len(b1["pillars"]) == 6
+    assert round(sum(p["weight"] for p in b1["pillars"]), 4) == 1.0
+    labor_p = next(p for p in b1["pillars"] if p["key"] == "labor_wages")
+    assert {ind["key"] for ind in labor_p["indicators"]} == {
+        "claims",
+        "continued_claims",
+        "sahm_rule",
+        "temp_help",
+        "jolts_quits",
+        "wage_growth",
+    }
+    assert b1["labor_pulse"]["status"] == "Healthy"
     assert b1["divergences"] == []
     assert len(b1["history"]) == 1
 
@@ -225,6 +349,8 @@ def test_macro_horizon_quadrants_divergences_cache_history_and_forecast(macro_cl
     assert "repo_plumbing" in div_ids
     assert "credit_equity_div" in div_ids
     assert "sahm_trigger" in div_ids
+    assert "temp_help_canary" in div_ids
+    assert "wage_inflation_heat" in div_ids
     assert "cfo_risk_drift" in div_ids
 
     # 4. On-demand AI Macro Forecast generates & caches in SQLite
@@ -533,3 +659,161 @@ def test_portfolio_macro_alignment_and_ai_audit_context(macro_client, monkeypatc
     assert len(captured_prompts) == 1
     assert '"macro_horizon":' in captured_prompts[0]
     assert '"Goldilocks"' in captured_prompts[0]
+
+
+def test_labor_wages_goldilocks_vs_freeze_and_metis_proactive_nudges(macro_client, monkeypatch):
+    # 1. Goldilocks wages (3.0% YoY) score bullish; overheating wages (4.7% YoY) score bearish and push inflation axis up
+    with database.get_connection() as conn:
+        gold = me._synthesize_macro_horizon(conn, _sample_raw_sources(goldilocks=True, diverge=False))
+        hot = me._synthesize_macro_horizon(conn, _sample_raw_sources(goldilocks=False, diverge=True))
+
+    gold_labor = next(p for p in gold["pillars"] if p["key"] == "labor_wages")
+    gold_wage = next(i for i in gold_labor["indicators"] if i["key"] == "wage_growth")
+    assert gold_wage["status"] == "Goldilocks"
+    assert gold_wage["tone"] == "bullish"
+
+    hot_labor = next(p for p in hot["pillars"] if p["key"] == "labor_wages")
+    hot_wage = next(i for i in hot_labor["indicators"] if i["key"] == "wage_growth")
+    assert hot_wage["status"] == "Wage Heat"
+    assert hot_wage["tone"] == "bearish"
+    assert hot["inflation_axis"] > gold["inflation_axis"]
+
+    # 2. Low-Fire / Low-Hire divergence when initial claims stay calm (195k) while continued claims surge (+13% 13W)
+    freeze_raw = _sample_raw_sources(goldilocks=True, diverge=False)
+    freeze_raw["fred"]["CCSA"] = [
+        ("2025-11-01", 1700000.0),
+        ("2026-08-30", 1750000.0),
+        ("2026-10-30", 1880000.0),
+        ("2026-11-30", 1980000.0),
+    ]
+    with database.get_connection() as conn:
+        freeze_snap = me._synthesize_macro_horizon(conn, freeze_raw)
+    assert any(d["id"] == "low_fire_low_hire" for d in freeze_snap["divergences"])
+
+    # 3. Metis high-severity proactive labor nudges respect market-day gate & 7d cooldown
+    import sqlite3
+    from app.core import metis_db, metis_proactive
+
+    mconn = sqlite3.connect(":memory:")
+    mconn.row_factory = sqlite3.Row
+    mconn.execute("CREATE TABLE core_settings (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
+    metis_db.init_metis_schema(mconn)
+
+    # Save hot labor snapshot in macro_client DB and redirect alpha_conn_for to read from it
+    monkeypatch.setattr(me, "_collect_all_macro_sources", lambda _c: _sample_raw_sources(goldilocks=False, diverge=True))
+    macro_client.get("/api/markets/macro-horizon?force_refresh=true")
+
+    from contextlib import contextmanager
+
+    @contextmanager
+    def _fake_alpha_conn(_c):
+        with database.get_connection() as aconn:
+            yield aconn
+
+    monkeypatch.setattr("app.apps.stocks.db.alpha_conn_for", _fake_alpha_conn)
+    monkeypatch.setattr(metis_proactive, "is_briefcase_standalone", lambda: False)
+    monkeypatch.setattr(metis_proactive, "_is_us_market_day", lambda _dt: True)
+    monkeypatch.setattr("app.core.metis_sparks.maybe_emit_spark_nudge", lambda *a, **kw: None)
+
+    now_t = datetime(2027, 1, 5, 16, 0, tzinfo=timezone.utc)
+    res1 = metis_proactive.run_metis_proactive_pulse(mconn, now_utc=now_t)
+    titles1 = [n["title"] for n in res1.get("nudges", []) if n.get("title", "").startswith("Macro Labor Break:")]
+    assert len(titles1) == 3  # sahm, temp_help (-4.7% <= -3.0%), wage_heat (+4.7% >= 4.2%)
+    assert all(n["action_hash"] == "#/macro?tab=pillars" for n in res1.get("nudges", []) if n.get("title", "").startswith("Macro Labor Break:"))
+
+    # Immediate rerun within 7d cooldown emits 0 duplicate labor alerts
+    res2 = metis_proactive.run_metis_proactive_pulse(mconn, now_utc=now_t)
+    titles2 = [n["title"] for n in res2.get("nudges", []) if n.get("title", "").startswith("Macro Labor Break:")]
+    assert titles2 == []
+    mconn.close()
+
+
+def test_parse_fred_multicolumn_csv_same_frequency_and_cutoff():
+    raw_csv = (
+        "observation_date,TEMPHELPS,JTSJOL,JTSQUR,CES0500000003\n"
+        "2024-12-01,2500.0,7300,2.0,35.70\n"
+        "2025-11-01,2465.5,7170,1.9,37.00\n"
+        "2026-10-01,.,7739,2.1,37.98\n"
+        "2026-11-01,2510.1,,.,38.10\n"
+    )
+    parsed = me._parse_fred_multicolumn_csv(
+        raw_csv,
+        ["TEMPHELPS", "JTSJOL", "JTSQUR", "CES0500000003"],
+        "2025-01-01",
+    )
+    assert parsed["TEMPHELPS"] == [("2025-11-01", 2465.5), ("2026-11-01", 2510.1)]
+    assert parsed["JTSJOL"] == [("2025-11-01", 7170.0), ("2026-10-01", 7739.0)]
+    assert parsed["JTSQUR"] == [("2025-11-01", 1.9), ("2026-10-01", 2.1)]
+    assert parsed["CES0500000003"] == [("2025-11-01", 37.0), ("2026-10-01", 37.98), ("2026-11-01", 38.1)]
+
+
+def test_five_pillar_street_refinements_and_expired_odds_filter(macro_client):
+    raw = _sample_raw_sources(goldilocks=True, diverge=False)
+    # Inject an expired prior-year Polymarket recession contract (must be ignored!)
+    raw["odds"].append(
+        {
+            "source": "Polymarket",
+            "title": "US recession by end of 2026?",
+            "category": "Recession",
+            "probability_pct": 0.4,
+            "volume_usd": 2600000.0,
+        }
+    )
+    # Trigger credit bifurcation (CCC >= 1100 bps while IG <= 115 bps)
+    raw["fred"]["BAMLH0A3HYC"] = [("2026-10-01", 12.80), ("2026-11-30", 13.40)]
+    raw["fred"]["BAMLC0A0CM"] = [("2026-10-01", 0.92), ("2026-11-30", 0.96)]
+    # Test AM crowded long tempering HF short squeeze
+    raw["cftc"][0]["lev_net_pct"] = -23.3
+    raw["cftc"][0]["am_net_pct"] = 50.1
+
+    with database.get_connection() as conn:
+        snap = me._synthesize_macro_horizon(conn, raw)
+
+    by_key = {p["key"]: p for p in snap["pillars"]}
+    # Pillar 1: 5 cards with TGA/RRP sub-text
+    assert {i["key"] for i in by_key["liquidity"]["indicators"]} == {
+        "net_liquidity", "sofr_spread", "bank_credit", "m2_supply", "broad_usd"
+    }
+    nl_ind = next(i for i in by_key["liquidity"]["indicators"] if i["key"] == "net_liquidity")
+    assert "TGA $" in nl_ind["delta_label"] and "RRP $" in nl_ind["delta_label"]
+
+    # Pillar 2: 5 cards + CCC-vs-IG bifurcation divergence
+    assert {i["key"] for i in by_key["credit"]["indicators"]} == {
+        "hy_oas", "ccc_oas", "ig_oas", "nfci", "sloos"
+    }
+    assert any(d["id"] == "credit_quality_bifurcation" for d in snap["divergences"])
+
+    # Pillar 3: 9 cards including yield_curve, core_pce, wti_crude
+    assert {i["key"] for i in by_key["growth_inflation"]["indicators"]} == {
+        "gdpnow", "wei", "oecd_cli", "yield_curve", "freight", "real_yield", "core_pce", "t5yifr", "wti_crude"
+    }
+
+    # Pillar 4: 4 cards, expired 2026 recession contract excluded (18.0%, NOT 9.2%), AM+HF mixed status
+    assert {i["key"] for i in by_key["positioning_odds"]["indicators"]} == {
+        "cftc_spx", "cftc_rates_vol", "prediction_odds", "fed_rate_odds"
+    }
+    rec_ind = next(i for i in by_key["positioning_odds"]["indicators"] if i["key"] == "prediction_odds")
+    assert rec_ind["value"] == 18.0
+    spx_ind = next(i for i in by_key["positioning_odds"]["indicators"] if i["key"] == "cftc_spx")
+    assert spx_ind["status"] == "Mixed (AM Crowded / HF Short)"
+
+    # Pillar 5: 5 cards including breadth_credit_confirm & copper_gold
+    assert {i["key"] for i in by_key["cross_asset_internal"]["indicators"]} == {
+        "cross_asset_vol", "housing_banks_semis", "breadth_credit_confirm", "copper_gold", "alpha_micro_macro"
+    }
+    # Verify Street-calibrated baselines: 60% 10-Q drift & 20% Form 4 buy shouldn't drag negative
+    raw_neutral = _sample_raw_sources(goldilocks=True, diverge=False)
+    raw_neutral["internal"].update({"pct_above_50dma": 50.0, "pct_above_200dma": 50.0, "breadth_net_7d": 0, "insider_buy_pct": 20.0, "escalating_risk_pct": 60.0})
+    with database.get_connection() as conn:
+        snap_n = me._synthesize_macro_horizon(conn, raw_neutral)
+    ca_n = next(p for p in snap_n["pillars"] if p["key"] == "cross_asset_internal")
+    alpha_n = next(i for i in ca_n["indicators"] if i["key"] == "alpha_micro_macro")
+    assert alpha_n["tone"] == "neutral"
+
+    # Hawkish hike divergence fires when FOMC hike odds >= 55%
+    hot_raw = _sample_raw_sources(goldilocks=False, diverge=True)
+    with database.get_connection() as conn:
+        hot_snap = me._synthesize_macro_horizon(conn, hot_raw)
+    assert any(d["id"] == "hawkish_fed_repricing" for d in hot_snap["divergences"])
+    assert me._is_expired_or_prior_year_contract("US recession by end of 2026?", None, datetime(2027, 1, 2, tzinfo=timezone.utc)) is True
+    assert me._is_expired_or_prior_year_contract("Will there be a recession in 2027?", None, datetime(2027, 1, 2, tzinfo=timezone.utc)) is False

@@ -867,6 +867,8 @@ export function useMetisController({
             setTasks(res.tasks || []);
             setOpenTaskCount((res.tasks || []).filter((t) => t.status === "open").length);
           }).catch(() => undefined);
+        } else if (String(cmd.type) === "reel_queue_changed") {
+          window.dispatchEvent(new CustomEvent("reel:queue-changed", { detail: cmd }));
         }
       }
     },

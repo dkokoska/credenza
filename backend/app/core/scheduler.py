@@ -638,6 +638,18 @@ def _execute_job_handler(
                 get_macro_horizon(aconn, force_refresh=False)
             except Exception:
                 pass
+            try:
+                from ..apps.stocks.ai_diffusion import get_ai_diffusion
+
+                get_ai_diffusion(aconn, force_refresh=False)
+            except Exception:
+                pass
+            try:
+                from ..apps.stocks.ai_credit import get_ai_credit
+
+                get_ai_credit(aconn, force_refresh=False)
+            except Exception:
+                pass
         msg = f"{res.get('refreshed', 0)} stocks rescored"
         if res.get("failed"):
             msg += f" ({res['failed']} failed)"

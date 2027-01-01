@@ -431,6 +431,84 @@ def compose_executive_briefing(
     if opp_lines:
         parts.append("**Pre-Buy & Watchlist**\n" + "\n".join(opp_lines))
 
+    if not is_briefcase_standalone():
+        try:
+            from ..apps.stocks.db import alpha_conn_for
+            from ..apps.stocks.macro_engine import get_cached_macro_horizon
+
+            with alpha_conn_for(conn) as aconn:
+                msnap = get_cached_macro_horizon(aconn)
+            if isinstance(msnap, dict):
+                pscores = {
+                    str(p.get("key")): int(p.get("score") or 0)
+                    for p in (msnap.get("pillars") or [])
+                    if isinstance(p, dict) and p.get("key")
+                }
+                m_bits = [
+                    f"{msnap.get('quadrant')} ({int(msnap.get('composite_score') or 0):+d})",
+                    f"G {int(msnap.get('growth_axis') or 0):+d} / I {int(msnap.get('inflation_axis') or 0):+d}",
+                ]
+                if pscores:
+                    m_bits.append("Pillars " + ", ".join(f"{k}={v:+d}" for k, v in pscores.items()))
+                divs = [str(d.get("title") or "") for d in (msnap.get("divergences") or [])[:4] if isinstance(d, dict) and d.get("title")]
+                if divs:
+                    m_bits.append("Alerts: " + "; ".join(divs))
+                parts.append("**Macro Horizon**\n- " + " · ".join(m_bits))
+            lp = (msnap or {}).get("labor_pulse") if isinstance(msnap, dict) else None
+            if isinstance(lp, dict):
+                lbits = [f"{lp.get('status')} ({int(lp.get('score') or 0):+d})"]
+                if lp.get("claims_k") is not None:
+                    lbits.append(f"Claims {float(lp['claims_k']):.0f}k")
+                if lp.get("continued_claims_m") is not None:
+                    lbits.append(f"Cont {float(lp['continued_claims_m']):.2f}M")
+                if lp.get("unemp_pct") is not None:
+                    lbits.append(f"U-3 {float(lp['unemp_pct']):.1f}%")
+                if lp.get("temp_help_yoy_pct") is not None:
+                    lbits.append(f"TempHelp {float(lp['temp_help_yoy_pct']):+.1f}% YoY")
+                if lp.get("wage_yoy_pct") is not None:
+                    lbits.append(f"Wages {float(lp['wage_yoy_pct']):+.1f}% YoY")
+                parts.append("**Labor & Wages**\n- " + " · ".join(lbits))
+        except Exception:
+            pass
+        try:
+            from ..apps.stocks.ai_credit import get_cached_ai_credit, summarize_ai_credit_for_ai
+            from ..apps.stocks.db import alpha_conn_for
+
+            with alpha_conn_for(conn) as aconn:
+                cred = summarize_ai_credit_for_ai(get_cached_ai_credit(aconn))
+            if cred:
+                cbits = [f"{cred.get('regime')} ({cred.get('composite_score')}/100)"]
+                if cred.get("total_tracked_b") is not None:
+                    cbits.append(f"${cred['total_tracked_b']:.1f}B tracked")
+                if cred.get("bdc_median_price_to_nav") is not None:
+                    cbits.append(f"BDC P/NAV {cred['bdc_median_price_to_nav']:.2f}x")
+                if cred.get("signals"):
+                    cbits.append(str(cred["signals"][0]))
+                parts.append("**AI Private Credit**\n- " + " · ".join(cbits))
+        except Exception:
+            pass
+        try:
+            from ..apps.stocks.ai_diffusion import get_cached_ai_diffusion, summarize_ai_diffusion_for_ai
+            from ..apps.stocks.db import alpha_conn_for
+
+            with alpha_conn_for(conn) as aconn:
+                diff = summarize_ai_diffusion_for_ai(get_cached_ai_diffusion(aconn))
+            if diff:
+                bits = [f"{diff.get('regime')} ({diff.get('composite_score')}/100)"]
+                if diff.get("btos_business_ai_pct") is not None:
+                    bits.append(f"BTOS {diff['btos_business_ai_pct']}%")
+                if diff.get("hyperscaler_capex_yoy_pct") is not None and diff.get("saas_rev_yoy_pct") is not None:
+                    bits.append(
+                        f"CapEx {diff['hyperscaler_capex_yoy_pct']:+.1f}% vs SaaS {diff['saas_rev_yoy_pct']:+.1f}%"
+                    )
+                if diff.get("labor_productivity_yoy_pct") is not None:
+                    bits.append(f"Prod {diff['labor_productivity_yoy_pct']:+.1f}%")
+                if diff.get("info_payrolls_yoy_pct") is not None:
+                    bits.append(f"USINFO {diff['info_payrolls_yoy_pct']:+.1f}%")
+                parts.append("**AI Diffusion**\n- " + " · ".join(bits))
+        except Exception:
+            pass
+
     if not is_alpha_standalone():
         try:
             from ..apps.sitroom.crosscheck import (

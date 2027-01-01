@@ -1,10 +1,12 @@
 import { request } from "../../core/http";
 import type {
   ReelAiBriefResponse,
+  ReelAudioInfoResponse,
   ReelAutoCategorizeAssignment,
   ReelAutoCategorizeProposal,
   ReelChannelItem,
   ReelCommentsResponse,
+  ReelContinueWatchingResponse,
   ReelFeedResponse,
   ReelFolderItem,
   ReelLocalSearchResponse,
@@ -12,6 +14,7 @@ import type {
   ReelPlaylistItemsResponse,
   ReelQueueItem,
   ReelResolveUrlResponse,
+  ReelSaveZettelResponse,
   ReelSavedQueryItem,
   ReelSearchResponse,
   ReelSettingsUpdate,
@@ -309,4 +312,26 @@ export const reelApi = {
 
   getSavedBriefs: (limit = 80) =>
     request<ReelAiBriefResponse[]>(`/api/reel/library/briefs?limit=${limit}`),
+
+  getContinueWatching: (limit = 12) =>
+    request<ReelContinueWatchingResponse>(`/api/reel/continue-watching?limit=${limit}`),
+
+  getAudioInfo: (videoId: string, force = false) =>
+    request<ReelAudioInfoResponse>(
+      `/api/reel/videos/${encodeURIComponent(videoId)}/audio-info${force ? "?force=true" : ""}`,
+      { timeoutMs: 30000 }
+    ),
+
+  getAudioStreamUrl: (videoId: string) =>
+    `/api/reel/videos/${encodeURIComponent(videoId)}/audio-stream`,
+
+  saveToZettelkasten: (videoId: string, generateBrief = true) =>
+    request<ReelSaveZettelResponse>(
+      `/api/reel/videos/${encodeURIComponent(videoId)}/save-zettel`,
+      {
+        method: "POST",
+        body: JSON.stringify({ generate_brief: generateBrief }),
+        timeoutMs: 180000,
+      }
+    ),
 };

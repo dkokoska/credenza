@@ -35,11 +35,9 @@ def _utc_now_iso() -> str:
 
 
 def _table_exists(conn: sqlite3.Connection, name: str) -> bool:
-    row = conn.execute(
-        "SELECT 1 FROM sqlite_master WHERE type='table' AND name=? LIMIT 1",
-        (name,),
-    ).fetchone()
-    return row is not None
+    from .database import table_exists
+
+    return table_exists(conn, name)
 
 
 def _safe_json(raw: Any, fallback: Any) -> Any:

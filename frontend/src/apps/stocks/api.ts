@@ -5,6 +5,11 @@ import type {
   AcademyReferenceData,
   AcademyTickerLabResponse,
   AcademyTickerWalkthrough,
+  AiCreditBorrowerDetailResponse,
+  AiCreditBorrowerProbeResponse,
+  AiCreditPromotePayload,
+  AiCreditResponse,
+  AiDiffusionResponse,
   CatalystsResponse,
   CopilotMessage,
   CopilotResponse,
@@ -184,6 +189,33 @@ export const api = {
     request<MarketsOverviewResponse>(`/api/markets/overview?force_refresh=${forceRefresh ? "true" : "false"}`),
   getMacroHorizon: (forceRefresh = false) =>
     request<MacroHorizonResponse>(`/api/markets/macro-horizon?force_refresh=${forceRefresh ? "true" : "false"}`),
+  getAiDiffusion: (forceRefresh = false) =>
+    request<AiDiffusionResponse>(`/api/markets/ai-diffusion?force_refresh=${forceRefresh ? "true" : "false"}`),
+  getAiCredit: (forceRefresh = false) =>
+    request<AiCreditResponse>(`/api/markets/ai-credit?force_refresh=${forceRefresh ? "true" : "false"}`),
+  getAiCreditBorrower: (slug: string, forceRefresh = false) =>
+    request<AiCreditBorrowerDetailResponse>(
+      `/api/markets/ai-credit/borrower/${encodeURIComponent(slug)}?force_refresh=${forceRefresh ? "true" : "false"}`
+    ),
+  probeAiCreditBorrower: (payload: { query: string; ticker?: string; bucket?: string }) =>
+    request<AiCreditBorrowerProbeResponse>("/api/markets/ai-credit/borrower/probe", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  promoteAiCreditEntrant: (payload: AiCreditPromotePayload) =>
+    request<{ slug: string; name: string; status: string }>("/api/markets/ai-credit/entrants/promote", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  dismissAiCreditEntrant: (slug: string) =>
+    request<{ dismissed: string[] }>("/api/markets/ai-credit/entrants/dismiss", {
+      method: "POST",
+      body: JSON.stringify({ slug }),
+    }),
+  deleteCustomAiCreditBorrower: (slug: string) =>
+    request<{ slug: string; status: string }>(`/api/markets/ai-credit/borrower/${encodeURIComponent(slug)}`, {
+      method: "DELETE",
+    }),
   getFedWatch: (forceRefresh = false) =>
     request<CmeFedWatchResponse>(`/api/markets/fedwatch?force_refresh=${forceRefresh ? "true" : "false"}`),
   getEcbFx: (forceRefresh = false) =>

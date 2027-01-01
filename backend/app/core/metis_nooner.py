@@ -43,6 +43,10 @@ _CHAPTER_DEFAULT_TITLES = {
 
 
 def init_metis_nooner_schema(conn: sqlite3.Connection) -> None:
+    from .database import table_exists
+
+    if table_exists(conn, "metis_nooner_editions"):
+        return
     conn.execute(
         """
         CREATE TABLE IF NOT EXISTS metis_nooner_editions (
@@ -393,6 +397,62 @@ def collect_nooner_context(
                 ][:5]
             except Exception:
                 pass
+            try:
+                from ..apps.stocks.ai_diffusion import get_cached_ai_diffusion, summarize_ai_diffusion_for_ai
+                from ..apps.stocks.db import alpha_conn_for
+
+                with alpha_conn_for(conn) as aconn:
+                    diff = summarize_ai_diffusion_for_ai(get_cached_ai_diffusion(aconn))
+                if diff:
+                    markets_out["ai_diffusion"] = diff
+            except Exception:
+                pass
+            try:
+                from ..apps.stocks.db import alpha_conn_for
+                from ..apps.stocks.macro_engine import get_cached_macro_horizon
+
+                with alpha_conn_for(conn) as aconn:
+                    msnap = get_cached_macro_horizon(aconn)
+                if isinstance(msnap, dict):
+                    pscores = {
+                        str(p.get("key")): p.get("score")
+                        for p in (msnap.get("pillars") or [])
+                        if isinstance(p, dict) and p.get("key")
+                    }
+                    divs = [
+                        str(d.get("title") or "")
+                        for d in (msnap.get("divergences") or [])[:5]
+                        if isinstance(d, dict) and d.get("title")
+                    ]
+                    markets_out["macro_horizon"] = {
+                        "quadrant": msnap.get("quadrant"),
+                        "composite_score": msnap.get("composite_score"),
+                        "growth_axis": msnap.get("growth_axis"),
+                        "inflation_axis": msnap.get("inflation_axis"),
+                        "pillar_scores": pscores,
+                        "divergences": divs,
+                        "labor_pulse": msnap.get("labor_pulse"),
+                    }
+                    if msnap.get("labor_pulse"):
+                        markets_out["macro_labor"] = {
+                            "quadrant": msnap.get("quadrant"),
+                            "composite_score": msnap.get("composite_score"),
+                            "pillar_scores": pscores,
+                            "divergences": divs,
+                            "labor_pulse": msnap.get("labor_pulse"),
+                        }
+            except Exception:
+                pass
+            try:
+                from ..apps.stocks.ai_credit import get_cached_ai_credit, summarize_ai_credit_for_ai
+                from ..apps.stocks.db import alpha_conn_for
+
+                with alpha_conn_for(conn) as aconn:
+                    cred = summarize_ai_credit_for_ai(get_cached_ai_credit(aconn))
+                if cred:
+                    markets_out["ai_credit"] = cred
+            except Exception:
+                pass
         ctx["markets"] = markets_out
 
     # Pillar 2: Morning YouTube Highlights (Alpha + Briefcase cached feeds & analyses)
@@ -686,11 +746,12 @@ def _build_fallback_nooner(ctx: Dict[str, Any]) -> Dict[str, Any]:
         chg = mv.get("day_change_pct")
         if sym and chg is not None:
             mkt_bullets.append(f"{sym} moved {float(chg):+.2f}% (${float(mv.get('price') or 0):,.2f}).")
-    for pb in prebuy[:2]:
-        sym = str(pb.get("symbol") or "").upper()
-        state = "in Buy Zone" if pb.get("in_buy_zone") else "near Buy Zone"
-        if sym:
-            mkt_bullets.append(f"{sym} is {state} at ${float(pb.get('price') or 0):,.2f}.")
+    if prebuy:
+        for pb in prebuy[:2]:
+            sym = str(pb.get("symbol") or "").upper()
+            state = "in Buy Zone" if pb.get("in_buy_zone") else "near Buy Zone"
+            if sym:
+                mkt_bullets.append(f"{sym} is {state} at ${float(pb.get('price') or 0):,.2f}.")
     if not mkt_bullets:
         mkt_bullets.append(
             "Weekend macro preview — regular markets reopen Monday."

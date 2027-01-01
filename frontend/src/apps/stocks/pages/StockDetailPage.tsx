@@ -33,6 +33,7 @@ import {
   Youtube,
 } from "lucide-react";
 import { api } from "../api";
+import { InfoTooltip } from "../components/InfoTooltip";
 import type { AcademyMetricContext } from "../components/AcademyMetricDrawer";
 import { sitroomApi } from "../../sitroom/api";
 import type { SymbolGeoExposureResponse } from "../../sitroom/types";
@@ -995,7 +996,11 @@ export const StockDetailPage: React.FC<Props> = ({
               </div>
 
               <div className="px-3.5 py-1.5 flex flex-col justify-center items-center text-center min-w-[96px]">
-                <div className="text-[10px] uppercase tracking-wider text-slate-400 font-semibold">Buy Score</div>
+                <div className="text-[10px] uppercase tracking-wider text-slate-400 font-semibold">
+                  <InfoTooltip term="detail_buy_score" showIcon>
+                    <span>Buy Score</span>
+                  </InfoTooltip>
+                </div>
                 <div className={`text-lg font-bold tabular-nums leading-tight ${scoreTextColor(s.composite_score)}`}>
                   {s.composite_score?.toFixed(1) ?? "—"}
                 </div>
@@ -1034,7 +1039,7 @@ export const StockDetailPage: React.FC<Props> = ({
                   >
                     <div className="flex items-center justify-center gap-1 text-[10px] uppercase tracking-wider text-indigo-300 font-semibold">
                       <Target className="w-2.5 h-2.5" />
-                      Model PT
+                      <InfoTooltip term="detail_model_pt">Model PT</InfoTooltip>
                       {(durability.price_target.is_custom || s.model_pt_is_custom) && (
                         <span className="px-1 py-0.5 rounded text-[8.5px] bg-indigo-500/25 border border-indigo-400/45 text-indigo-200 normal-case tracking-normal">
                           Custom
@@ -1441,7 +1446,9 @@ export const StockDetailPage: React.FC<Props> = ({
               <div className="flex flex-wrap items-center gap-1.5 min-w-0">
                 <Radar className="w-4 h-4 text-emerald-400 shrink-0" />
                 <span className="text-[11px] font-bold uppercase tracking-wider text-slate-200 mr-0.5">
-                  Signals &amp; Guard
+                  <InfoTooltip term="detail_signals_guards" showIcon>
+                    <span>Signals &amp; Guard</span>
+                  </InfoTooltip>
                 </span>
 
                 {!s.is_benchmark && symbolGuard && (

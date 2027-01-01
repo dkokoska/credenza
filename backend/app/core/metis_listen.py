@@ -47,6 +47,10 @@ _HALLUCINATION_EXACT = {
 
 
 def init_metis_listen_schema(conn: sqlite3.Connection) -> None:
+    from .database import table_exists
+
+    if table_exists(conn, "metis_live_transcript_pins"):
+        return
     conn.execute(
         """
         CREATE TABLE IF NOT EXISTS metis_live_transcript_pins (

@@ -224,6 +224,16 @@ def get_connection(db_path: Path | None = None) -> sqlite3.Connection:
             _WAL_INITIALIZED.add(resolved_key)
     conn.execute("PRAGMA synchronous=NORMAL;")
     conn.execute("PRAGMA foreign_keys=ON;")
+    # Transparently attach dedicated metis.db when configured for this core DB
+    try:
+        from . import metis_store
+
+        metis_path = metis_store.resolve_metis_db_path(Path(target))
+        if metis_path is not None and metis_path.resolve() != Path(target).resolve():
+            metis_store.init_metis_db(metis_path, legacy_source_db_path=Path(target))
+            conn.execute("ATTACH DATABASE ? AS metis", (str(metis_path),))
+    except Exception:
+        pass
     return conn
 
 
@@ -232,7 +242,26 @@ def _table_exists(conn: sqlite3.Connection, table_name: str) -> bool:
         "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?",
         (table_name,),
     ).fetchone()
-    return row is not None
+    if row is not None:
+        return True
+    try:
+        attached = {
+            str(r[1]) for r in conn.execute("PRAGMA database_list").fetchall()
+        }
+        if "metis" in attached:
+            row_m = conn.execute(
+                "SELECT 1 FROM metis.sqlite_master WHERE type = 'table' AND name = ?",
+                (table_name,),
+            ).fetchone()
+            return row_m is not None
+    except Exception:
+        pass
+    return False
+
+
+def table_exists(conn: sqlite3.Connection, table_name: str) -> bool:
+    """Public schema-aware table existence check (checks main and attached metis DB)."""
+    return _table_exists(conn, table_name)
 
 
 def _default_core_settings() -> Dict[str, Any]:
@@ -371,6 +400,13 @@ def init_db(db_path: Path | None = None) -> None:
         except Exception:
             alpha_shares_core = True
 
+        from . import metis_store
+
+        target_core = Path(db_path or DB_PATH)
+        metis_target = metis_store.resolve_metis_db_path(target_core)
+        separate_metis = (
+            metis_target is not None and metis_target.resolve() != target_core.resolve()
+        )
         for init_fn in _SCHEMA_INITIALIZERS:
             if (
                 is_active_core_db
@@ -378,7 +414,12 @@ def init_db(db_path: Path | None = None) -> None:
                 and getattr(init_fn, "__module__", "") == "app.apps.stocks.schema"
             ):
                 continue
+            if separate_metis and getattr(init_fn, "__module__", "") == "app.core.metis_db":
+                continue
             init_fn(conn)
+
+        if separate_metis and metis_target is not None:
+            metis_store.init_metis_db(metis_target, legacy_source_db_path=target_core)
 
         from .curated_lists import init_curated_lists_schema
         init_curated_lists_schema(conn)

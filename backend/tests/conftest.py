@@ -11,7 +11,7 @@ from app.apps.photos import db as photos_db
 from app.apps.sidequest import db as sidequest_db
 from app.apps.stocks import db as stocks_db
 from app.apps.trips import db as trips_db
-from app.core import database, metis_nooner, runtime_scope
+from app.core import database, metis_nooner, metis_store, runtime_scope
 
 
 _LOOPBACK_HOSTS = {"", "localhost", "127.0.0.1", "::1", "testserver"}
@@ -37,6 +37,9 @@ def _isolate_test_environment(tmp_path, monkeypatch):
     monkeypatch.setattr(database, "DB_PATH", tmp_path / "core_default.db")
     monkeypatch.setattr(stocks_db, "ALPHA_DB_PATH", None)
     monkeypatch.delenv("ALPHA_DB_PATH", raising=False)
+    monkeypatch.setattr(metis_store, "METIS_DB_PATH", None)
+    monkeypatch.delenv("METIS_DB_PATH", raising=False)
+    metis_store.reset_metis_db_state()
     monkeypatch.delenv("ALPHA_STANDALONE", raising=False)
     monkeypatch.delenv("CREDENZA_APP_SCOPE", raising=False)
     runtime_scope.set_app_scope_override(None)

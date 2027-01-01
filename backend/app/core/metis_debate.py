@@ -78,6 +78,10 @@ _FOIL_ORDER = ("contrarian", "realist", "futurist")
 
 def init_metis_debate_schema(conn: sqlite3.Connection) -> None:
     """Idempotently initialize the saved Debate Desk table."""
+    from .database import table_exists
+
+    if table_exists(conn, "metis_debates"):
+        return
     conn.execute(
         """
         CREATE TABLE IF NOT EXISTS metis_debates (
@@ -485,11 +489,9 @@ def choose_default_foil(mode: str, topic: str) -> str:
 
 
 def _safe_table_exists(conn: sqlite3.Connection, table_name: str) -> bool:
-    row = conn.execute(
-        "SELECT 1 FROM sqlite_master WHERE type='table' AND name=? LIMIT 1",
-        (table_name,),
-    ).fetchone()
-    return row is not None
+    from .database import table_exists
+
+    return table_exists(conn, table_name)
 
 
 def get_debate_launchers(conn: sqlite3.Connection) -> Dict[str, Any]:
@@ -834,6 +836,79 @@ def gather_debate_context(
                         sources.append("Briefcase OSINT Wire")
                 except Exception:
                     pass
+
+    # AI Diffusion Monitor context (public macro/sector telemetry, safe to share in stock/general debates)
+    if m in ("stock", "general") and not is_briefcase_standalone():
+        try:
+            from ..apps.stocks.ai_diffusion import get_cached_ai_diffusion, summarize_ai_diffusion_for_ai
+            from ..apps.stocks.db import alpha_conn_for
+
+            with alpha_conn_for(conn) as aconn:
+                diff = summarize_ai_diffusion_for_ai(get_cached_ai_diffusion(aconn))
+            if diff:
+                d_lines = [
+                    f"AI Diffusion Monitor: Regime={diff.get('regime')} ({diff.get('composite_score')}/100) | Pillars={diff.get('pillar_scores')}",
+                    f"Census BTOS ({diff.get('btos_period')}): Business AI={diff.get('btos_business_ai_pct')}%, Employee GenAI={diff.get('btos_employee_genai_pct')}%, 6M Intent={diff.get('btos_intent_6m_pct')}%, Non-Tech Median={diff.get('btos_non_tech_median_pct')}%",
+                    f"FRED: BizApps YoY={diff.get('biz_apps_yoy_pct')}%, HighProp YoY={diff.get('high_propensity_apps_yoy_pct')}%, LaborProd YoY={diff.get('labor_productivity_yoy_pct')}%, ElecOrders YoY={diff.get('electronics_orders_yoy_pct')}%, PowerIP YoY={diff.get('power_generation_yoy_pct')}%",
+                    f"Baskets: Hyperscaler CapEx=${diff.get('hyperscaler_capex_ttm_b')}B ({diff.get('hyperscaler_capex_yoy_pct')}% YoY) vs SaaS Rev={diff.get('saas_rev_yoy_pct')}% YoY (Spread={diff.get('capex_monetization_spread_pp')} pp), SMB={diff.get('smb_rev_yoy_pct')}%, Gig={diff.get('gig_rev_yoy_pct')}%, EdgeHW={diff.get('edge_hw_rev_yoy_pct')}%",
+                    f"4-Layer 3M Returns: {diff.get('layers_3m_pct')} | L3-Infra Spread={diff.get('diffusion_rotation_spread_3m')} pp",
+                ]
+                if diff.get("info_payrolls_yoy_pct") is not None or diff.get("bachelors_unemp_pct") is not None:
+                    d_lines.append(
+                        f"White-Collar AI Labor ({diff.get('white_collar_status')}): USINFO YoY={diff.get('info_payrolls_yoy_pct')}%, USPBS YoY={diff.get('prof_services_yoy_pct')}%, Bach+ Unemp={diff.get('bachelors_unemp_pct')}% vs U-3={diff.get('headline_unemp_pct')}%"
+                    )
+                if diff.get("divergences"):
+                    d_lines.append("Divergences: " + " | ".join(diff["divergences"]))
+                chunks.append("\n".join(d_lines))
+                sources.append("Alpha AI Diffusion")
+        except Exception:
+            pass
+        try:
+            from ..apps.stocks.db import alpha_conn_for
+            from ..apps.stocks.macro_engine import get_cached_macro_horizon
+
+            with alpha_conn_for(conn) as aconn:
+                msnap = get_cached_macro_horizon(aconn)
+            if isinstance(msnap, dict):
+                pscores = {
+                    str(p.get("key")): p.get("score")
+                    for p in (msnap.get("pillars") or [])
+                    if isinstance(p, dict) and p.get("key")
+                }
+                divs = [str(d.get("title") or "") for d in (msnap.get("divergences") or [])[:5] if isinstance(d, dict) and d.get("title")]
+                m_lines = [
+                    f"Macro Horizon: Quadrant={msnap.get('quadrant')} (Score={msnap.get('composite_score')}, Growth={msnap.get('growth_axis')}, Inflation={msnap.get('inflation_axis')}) | Pillars={pscores}",
+                ]
+                if divs:
+                    m_lines.append("Macro Divergences: " + " | ".join(divs))
+                lp = msnap.get("labor_pulse")
+                if isinstance(lp, dict):
+                    m_lines.append(
+                        f"Labor & Wages ({lp.get('status')}, {lp.get('score')}): "
+                        f"Claims={lp.get('claims_k')}k, Cont={lp.get('continued_claims_m')}M, U-3={lp.get('unemp_pct')}%, "
+                        f"Sahm={lp.get('sahm')}, TempHelp YoY={lp.get('temp_help_yoy_pct')}%, "
+                        f"Quits={lp.get('jolts_quits_pct')}%, Openings={lp.get('jolts_openings_m')}M, Wages YoY={lp.get('wage_yoy_pct')}%"
+                    )
+                chunks.append("\n".join(m_lines))
+                sources.append("Alpha Macro Horizon")
+        except Exception:
+            pass
+        try:
+            from ..apps.stocks.ai_credit import get_cached_ai_credit, summarize_ai_credit_for_ai
+            from ..apps.stocks.db import alpha_conn_for
+
+            with alpha_conn_for(conn) as aconn:
+                cred = summarize_ai_credit_for_ai(get_cached_ai_credit(aconn))
+            if cred:
+                c_lines = [
+                    f"AI Private Credit Monitor: Regime={cred.get('regime')} ({cred.get('composite_score')}/100) | Tracked=${cred.get('total_tracked_b')}B ({cred.get('deal_count')} deals) | BDC P/NAV={cred.get('bdc_median_price_to_nav')}",
+                ]
+                if cred.get("signals"):
+                    c_lines.append("Credit Signals: " + " | ".join(cred["signals"]))
+                chunks.append("\n".join(c_lines))
+                sources.append("Alpha AI Credit")
+        except Exception:
+            pass
 
     # Public web search (never pass private/financial data)
     if use_web_search and topic:

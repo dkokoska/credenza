@@ -175,7 +175,7 @@ def discover_backup_databases() -> List[Dict[str, Any]]:
     _register(core_db.DB_PATH.name, core_db.DB_PATH)
     if is_briefcase_standalone():
         return entries
-    for fname in ("alpha.db", "alpha_core.db", "chef.db", "trips.db", "games.db", "sidequest.db", "reel.db"):
+    for fname in ("metis.db", "alpha.db", "alpha_core.db", "chef.db", "trips.db", "games.db", "sidequest.db", "reel.db"):
         _register(fname, backend_dir / fname)
 
     try:

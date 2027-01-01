@@ -394,6 +394,142 @@ def execute_metis_tool(
 
         focus = str(args.get("focus") or "market_pulse").strip().lower()
         with alpha_conn_for(conn) as conn:
+            if focus in ("macro_horizon", "macro", "labor", "labor_wages"):
+                from ..apps.stocks.macro_engine import (
+                    get_cached_macro_horizon,
+                    get_macro_horizon,
+                )
+
+                fast_cache = bool(_ma()._PREFER_FAST_CACHE.get())
+                raw_macro = get_cached_macro_horizon(conn) if fast_cache else None
+                if raw_macro is None:
+                    raw_macro = get_macro_horizon(conn, force_refresh=False)
+                macro = raw_macro.model_dump() if hasattr(raw_macro, "model_dump") else dict(raw_macro or {})
+                quad = str(macro.get("quadrant") or "Unknown")
+                score = int(macro.get("composite_score") or 0)
+                summary_obj: Dict[str, Any] = {
+                    "market_date_et": macro.get("market_date_et"),
+                    "quadrant": quad,
+                    "composite_score": score,
+                    "regime_label": macro.get("regime_label"),
+                    "tone": macro.get("tone"),
+                    "growth_axis": macro.get("growth_axis"),
+                    "inflation_axis": macro.get("inflation_axis"),
+                    "drift_label": macro.get("drift_label"),
+                    "action_posture": macro.get("action_posture"),
+                    "labor_pulse": macro.get("labor_pulse"),
+                    "divergences": list(macro.get("divergences") or [])[:8],
+                    "pillars": [
+                        {
+                            "key": p.get("key"),
+                            "name": p.get("name"),
+                            "weight": p.get("weight"),
+                            "score": p.get("score"),
+                            "status": p.get("status"),
+                            "indicators": [
+                                {
+                                    "name": i.get("name"),
+                                    "value": i.get("display_value"),
+                                    "delta": i.get("delta_label"),
+                                    "status": i.get("status"),
+                                }
+                                for i in (p.get("indicators") or [])
+                                if isinstance(i, dict)
+                            ],
+                        }
+                        for p in (macro.get("pillars") or [])
+                        if isinstance(p, dict)
+                    ],
+                    "prediction_markets": list(macro.get("prediction_markets") or [])[:8],
+                    "cftc_positioning": list(macro.get("cftc_positioning") or [])[:4],
+                }
+                try:
+                    from ..apps.stocks.ai_diffusion import (
+                        get_cached_ai_diffusion,
+                        summarize_ai_diffusion_for_ai,
+                    )
+
+                    summary_obj["ai_diffusion"] = summarize_ai_diffusion_for_ai(get_cached_ai_diffusion(conn))
+                except Exception:
+                    pass
+                try:
+                    from ..apps.stocks.ai_credit import (
+                        get_cached_ai_credit,
+                        summarize_ai_credit_for_ai,
+                    )
+
+                    summary_obj["ai_credit"] = summarize_ai_credit_for_ai(get_cached_ai_credit(conn))
+                except Exception:
+                    pass
+                add_action_card(
+                    cards,
+                    {
+                        "id": "metis-macro-horizon",
+                        "title": f"Macro Horizon: {quad} ({score:+d})",
+                        "subtitle": str(macro.get("regime_label") or "6-pillar macro regime synthesis"),
+                        "badge": "Macro",
+                        "action_hash": "#/macro?tab=pillars",
+                    },
+                )
+                return summary_obj, f"Macro Horizon: {quad} ({score:+d})"
+
+            if focus in ("metis_portfolio", "metis_book"):
+                from .agent_toolkits import _exec_stocks_tool
+
+                return _exec_stocks_tool(conn, "inspect_metis_portfolio", {}, cards)
+
+            if focus == "ai_diffusion":
+                from ..apps.stocks.ai_diffusion import (
+                    get_ai_diffusion,
+                    get_cached_ai_diffusion,
+                    summarize_ai_diffusion_for_ai,
+                )
+
+                fast_cache = bool(_ma()._PREFER_FAST_CACHE.get())
+                snap = get_cached_ai_diffusion(conn) if fast_cache else None
+                if snap is None:
+                    snap = get_ai_diffusion(conn, force_refresh=False)
+                summary_obj = summarize_ai_diffusion_for_ai(snap) or {}
+                regime = str(snap.get("regime") or "Buildout")
+                score = snap.get("composite_score")
+                add_action_card(
+                    cards,
+                    {
+                        "id": "metis-ai-diffusion",
+                        "title": f"AI Diffusion: {regime} ({score}/100)",
+                        "subtitle": str(snap.get("verdict") or "")[:120],
+                        "badge": "AI Diffusion",
+                        "action_hash": "#/macro?tab=diffusion",
+                    },
+                )
+                return summary_obj, f"AI Diffusion: {regime} ({score}/100)"
+
+            if focus == "ai_credit":
+                from ..apps.stocks.ai_credit import (
+                    get_ai_credit,
+                    get_cached_ai_credit,
+                    summarize_ai_credit_for_ai,
+                )
+
+                fast_cache = bool(_ma()._PREFER_FAST_CACHE.get())
+                snap = get_cached_ai_credit(conn) if fast_cache else None
+                if snap is None:
+                    snap = get_ai_credit(conn, force_refresh=False)
+                summary_obj = summarize_ai_credit_for_ai(snap) or {}
+                regime = str(snap.get("regime") or "Selective / Bifurcated")
+                score = snap.get("composite_score")
+                add_action_card(
+                    cards,
+                    {
+                        "id": "metis-ai-credit",
+                        "title": f"AI Private Credit: {regime} ({score}/100)",
+                        "subtitle": str(snap.get("verdict") or "")[:120],
+                        "badge": "AI Credit",
+                        "action_hash": "#/macro?tab=ai_credit",
+                    },
+                )
+                return summary_obj, f"AI Private Credit: {regime} ({score}/100)"
+
             if focus == "calibration_audit":
                 from ..apps.stocks.pt_builder import get_pt_calibration_audit
 
@@ -492,7 +628,61 @@ def execute_metis_tool(
                 ),
             }
             mapped_fn, mapped_args = tool_map.get(focus, tool_map["market_pulse"])
-            return _exec_stocks_tool(conn, mapped_fn, mapped_args, cards)
+            res_obj, res_summary = _exec_stocks_tool(conn, mapped_fn, mapped_args, cards)
+            if mapped_fn == "get_insider_and_market_pulse" and isinstance(res_obj, dict):
+                try:
+                    from ..apps.stocks.ai_diffusion import (
+                        get_cached_ai_diffusion,
+                        summarize_ai_diffusion_for_ai,
+                    )
+
+                    diff_summary = summarize_ai_diffusion_for_ai(get_cached_ai_diffusion(conn))
+                    if diff_summary:
+                        res_obj["ai_diffusion"] = diff_summary
+                except Exception:
+                    pass
+                try:
+                    from ..apps.stocks.ai_credit import (
+                        get_cached_ai_credit,
+                        summarize_ai_credit_for_ai,
+                    )
+
+                    credit_summary = summarize_ai_credit_for_ai(get_cached_ai_credit(conn))
+                    if credit_summary:
+                        res_obj["ai_credit"] = credit_summary
+                except Exception:
+                    pass
+                try:
+                    from ..apps.stocks.macro_engine import get_cached_macro_horizon
+
+                    msnap = get_cached_macro_horizon(conn)
+                    if isinstance(msnap, dict):
+                        res_obj["macro_horizon"] = {
+                            "quadrant": msnap.get("quadrant"),
+                            "composite_score": msnap.get("composite_score"),
+                            "growth_axis": msnap.get("growth_axis"),
+                            "inflation_axis": msnap.get("inflation_axis"),
+                            "pillar_scores": {
+                                str(p.get("key")): p.get("score")
+                                for p in (msnap.get("pillars") or [])
+                                if isinstance(p, dict) and p.get("key")
+                            },
+                            "divergences": [
+                                str(d.get("title") or "")
+                                for d in (msnap.get("divergences") or [])[:6]
+                                if isinstance(d, dict) and d.get("title")
+                            ],
+                            "labor_pulse": msnap.get("labor_pulse"),
+                        }
+                        if msnap.get("labor_pulse"):
+                            res_obj["macro_labor"] = {
+                                "quadrant": msnap.get("quadrant"),
+                                "composite_score": msnap.get("composite_score"),
+                                "labor_pulse": msnap.get("labor_pulse"),
+                            }
+                except Exception:
+                    pass
+            return res_obj, res_summary
 
     if fn == "socratic_stress_test":
         return _ma()._exec_socratic_stress_test(conn, args)
@@ -1099,6 +1289,50 @@ def execute_metis_tool(
                 }, f"Loaded Chef ({total_recipes:,} recipes): {len(hopper_active)} in Hopper, {len(tonight)} pinned tonight, {len(expiring_pantry)} expiring pantry, {len(groceries)} grocery items"
             finally:
                 cconn.close()
+
+        if app_id == "reel":
+            from .toolkits.reel_tools import _exec_reel_tool
+
+            if act == "queue" or "queue" in ql:
+                import sqlite3 as _sq
+                from ..apps.reel.db import REEL_DB_PATH, list_queue
+
+                items: List[Dict[str, Any]] = []
+                if REEL_DB_PATH.exists():
+                    rconn = _sq.connect(f"file:{REEL_DB_PATH}?mode=ro", uri=True)
+                    rconn.row_factory = _sq.Row
+                    try:
+                        items = list_queue(rconn)
+                    finally:
+                        rconn.close()
+                for it in items[:4]:
+                    add_action_card(
+                        cards,
+                        {
+                            "id": f"reel-q:{it.get('video_id')}",
+                            "title": str(it.get("title") or "Queued Video"),
+                            "subtitle": str(it.get("channel_title") or "YouTube"),
+                            "badge": "Queue",
+                            "action_hash": f"#/reel/watch/{it.get('video_id')}",
+                        },
+                    )
+                if not items:
+                    add_action_card(
+                        cards,
+                        {
+                            "id": "reel-queue-empty",
+                            "title": "Reel Watch Queue (0 videos)",
+                            "subtitle": "Queue is currently empty",
+                            "badge": "Reel",
+                            "action_hash": "#/reel/queue",
+                        },
+                    )
+                return {"count": len(items), "queue": items}, f"Loaded Reel watch queue ({len(items)} video(s))"
+            if act == "channels" or "channel" in ql or "folder" in ql:
+                return _exec_reel_tool(conn, "list_reel_channels_and_folders", {}, cards)
+            if (act == "search" or "search" in ql) and q:
+                return _exec_reel_tool(conn, "search_reel_youtube", {"query": q}, cards)
+            return _exec_reel_tool(conn, "get_reel_inbox", {"query": q, "limit": 10}, cards)
 
         _plugin = get_app_plugin(app_id)
         if _plugin is not None and _plugin.metis_query is not None:

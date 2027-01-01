@@ -25,3 +25,4 @@ psutil>=7.0.0
 faster-whisper>=1.2.1
 fastembed>=0.10.1
 mcp>=2.4.1
+yt-dlp>=2025.1.0

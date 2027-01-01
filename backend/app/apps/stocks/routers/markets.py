@@ -50,6 +50,100 @@ def read_macro_horizon(force_refresh: bool = Query(default=False)):
         conn.close()
 
 
+@router.get("/ai-diffusion")
+def read_ai_diffusion(force_refresh: bool = Query(default=False)):
+    from ..ai_diffusion import get_ai_diffusion
+
+    conn = get_connection()
+    try:
+        return get_ai_diffusion(conn, force_refresh=force_refresh)
+    finally:
+        conn.close()
+
+
+@router.get("/ai-credit")
+def read_ai_credit(force_refresh: bool = Query(default=False)):
+    from ..ai_credit import get_ai_credit
+
+    conn = get_connection()
+    try:
+        return get_ai_credit(conn, force_refresh=force_refresh)
+    finally:
+        conn.close()
+
+
+@router.post("/ai-credit/borrower/probe")
+def probe_ai_credit_borrower_route(payload: dict):
+    from ..ai_credit import probe_ai_credit_borrower
+
+    query = str((payload or {}).get("query") or "").strip()
+    ticker = (payload or {}).get("ticker")
+    bucket = (payload or {}).get("bucket")
+    conn = get_connection()
+    try:
+        return probe_ai_credit_borrower(conn, query=query, ticker=ticker, bucket=bucket)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    finally:
+        conn.close()
+
+
+@router.post("/ai-credit/entrants/promote")
+def promote_ai_credit_entrant_route(payload: dict):
+    from ..ai_credit import promote_ai_credit_entrant
+
+    conn = get_connection()
+    try:
+        return promote_ai_credit_entrant(conn, payload or {})
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    finally:
+        conn.close()
+
+
+@router.post("/ai-credit/entrants/dismiss")
+def dismiss_ai_credit_entrant_route(payload: dict):
+    from ..ai_credit import dismiss_ai_credit_entrant
+
+    slug = str((payload or {}).get("slug") or "").strip()
+    if not slug:
+        raise HTTPException(status_code=400, detail="slug is required")
+    conn = get_connection()
+    try:
+        dismissed = dismiss_ai_credit_entrant(conn, slug)
+        return {"dismissed": dismissed}
+    finally:
+        conn.close()
+
+
+@router.get("/ai-credit/borrower/{slug}")
+def read_ai_credit_borrower(slug: str, force_refresh: bool = Query(default=False)):
+    from ..ai_credit import get_ai_credit_borrower_detail
+
+    conn = get_connection()
+    try:
+        return get_ai_credit_borrower_detail(conn, slug=slug, force_refresh=force_refresh)
+    except KeyError:
+        raise HTTPException(status_code=404, detail=f"Unknown AI credit borrower: {slug}")
+    finally:
+        conn.close()
+
+
+@router.delete("/ai-credit/borrower/{slug}")
+def delete_ai_credit_borrower_route(slug: str):
+    from ..ai_credit import delete_custom_ai_credit_borrower
+
+    conn = get_connection()
+    try:
+        return delete_custom_ai_credit_borrower(conn, slug)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    except KeyError:
+        raise HTTPException(status_code=404, detail=f"Custom borrower not found: {slug}")
+    finally:
+        conn.close()
+
+
 @router.get("/fedwatch")
 def read_cme_fedwatch(force_refresh: bool = Query(default=False)):
     return get_cme_fedwatch(force=force_refresh)

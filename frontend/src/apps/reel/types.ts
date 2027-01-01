@@ -280,6 +280,31 @@ export interface ReelSavedQueryItem {
   created_at: string;
 }
 
+export interface ReelAudioInfoResponse {
+  video_id: string;
+  available: boolean;
+  content_type?: string;
+  content_length?: number | null;
+  duration_sec?: number | null;
+  title?: string;
+  channel_title?: string;
+  thumbnail_url?: string;
+  stream_url?: string;
+  error?: string;
+}
+
+export interface ReelSaveZettelResponse {
+  ok: boolean;
+  memory_id: number;
+  title: string;
+  used_brief: boolean;
+  target_hash: string;
+}
+
+export interface ReelContinueWatchingResponse {
+  items: ReelVideoItem[];
+}
+
 export interface ReelTranscriptSearchHit {
   video_id: string;
   title: string;

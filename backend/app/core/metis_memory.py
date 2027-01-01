@@ -173,10 +173,9 @@ def retrieve_relevant_memories(
     # 1-hop associative Zettelkasten recall: surface up to 2 strongly linked neighbors
     if query_text.strip() and recalled:
         try:
-            has_links = conn.execute(
-                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='metis_memory_links' LIMIT 1"
-            ).fetchone()
-            if has_links is not None:
+            from .database import table_exists
+
+            if table_exists(conn, "metis_memory_links"):
                 seen_ids = {int(m["id"]) for m in pinned} | {int(m["id"]) for m in recalled}
                 anchor_ids = [int(m["id"]) for m in recalled[:5]]
                 placeholders = ",".join("?" for _ in anchor_ids)

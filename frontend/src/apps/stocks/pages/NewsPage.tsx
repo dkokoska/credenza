@@ -23,6 +23,7 @@ import { FolderTabShell } from "../../../core/components/FolderTabBar";
 import { DeepReadModal } from "../../../core/components/DeepReadModal";
 import { api } from "../api";
 import { CongressTapePanel } from "../components/CongressTapePanel";
+import { InfoTooltip } from "../components/InfoTooltip";
 import { InsiderForm4FeedPanel } from "../components/InsiderForm4FeedPanel";
 import { PreBuyPillButton } from "../components/PreBuyPillButton";
 import { SecFilingsFeedPanel } from "../components/SecFilingsFeedPanel";
@@ -505,7 +506,9 @@ export const NewsPage: React.FC<Props> = ({
             <div className="flex flex-wrap items-center gap-2">
               <Sparkles className="w-4 h-4 text-cyan-400" />
               <span className="text-xs font-bold uppercase tracking-wider text-cyan-300">
-                AI News Pulse
+                <InfoTooltip term="news_catalyst_triage" showIcon>
+                  <span>AI News Pulse</span>
+                </InfoTooltip>
               </span>
               <span
                 className={`px-2 py-0.5 rounded border text-[10px] font-bold ${toneBadgeClass(

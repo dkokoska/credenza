@@ -10,6 +10,7 @@ import {
 } from "lucide-react";
 import { AiRatingBadge } from "../components/AiRatingBadge";
 import { daysUntil } from "../components/CatalystsPanel";
+import { InfoTooltip } from "../components/InfoTooltip";
 import { PreBuyPillButton } from "../components/PreBuyPillButton";
 import type { PreBuyItem, PreBuyStage, StockSummary } from "../types";
 import {
@@ -806,12 +807,12 @@ export const StockListsPage: React.FC<Props> = ({
                   </th>
                   <th className="py-3 px-3 text-right">
                     <button onClick={() => toggleSort("composite_score")} className="inline-flex items-center gap-1 hover:text-slate-200">
-                      Score <SortIcon col="composite_score" />
+                      <InfoTooltip term="composite_score">Score</InfoTooltip> <SortIcon col="composite_score" />
                     </button>
                   </th>
                   <th className="py-3 px-3 text-left">
                     <div className="flex items-center gap-2">
-                      <span>Signals</span>
+                      <InfoTooltip term="lists_conviction">Signals</InfoTooltip>
                       <button
                         type="button"
                         onClick={() => toggleSort("bargain_score")}

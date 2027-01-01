@@ -1,5 +1,5 @@
 import React, { useState } from "react";
-import { Check, CheckCircle2, FileText, ListPlus, Play, Sparkles, Tv, Youtube } from "lucide-react";
+import { Check, CheckCircle2, FileText, Headphones, ListPlus, Play, Sparkles, Tv, Youtube } from "lucide-react";
 import { formatDuration, formatRelativeDate, formatViews, type ReelVideoItem } from "../types";
 import { SendToAppMenu, type ReelSendResult } from "./SendToAppMenu";
 
@@ -7,6 +7,7 @@ interface Props {
   video: ReelVideoItem;
   hasActiveTv?: boolean;
   onPlay: (video: ReelVideoItem) => void;
+  onListenAudio?: (video: ReelVideoItem) => void;
   onQueue?: (video: ReelVideoItem) => void;
   onOpenDetails?: (video: ReelVideoItem) => void;
   onToggleWatched?: (video: ReelVideoItem) => void;
@@ -20,6 +21,7 @@ export const VideoCard: React.FC<Props> = ({
   video,
   hasActiveTv = false,
   onPlay,
+  onListenAudio,
   onQueue,
   onOpenDetails,
   onToggleWatched,
@@ -175,18 +177,30 @@ export const VideoCard: React.FC<Props> = ({
           <button
             type="button"
             onClick={() => onPlay(video)}
-            className="inline-flex items-center gap-1 px-2 py-1 rounded-md bg-rose-500/15 hover:bg-rose-500/25 border border-rose-500/35 text-[10.5px] font-semibold text-rose-200 transition"
+            className="inline-flex items-center gap-1 px-2.5 py-1.5 sm:px-2 sm:py-1 min-h-[34px] sm:min-h-0 rounded-md bg-rose-500/15 hover:bg-rose-500/25 border border-rose-500/35 text-[10.5px] font-semibold text-rose-200 transition touch-manipulation"
           >
             <Play className="w-3 h-3" />
             Watch
           </button>
+
+          {onListenAudio && (
+            <button
+              type="button"
+              onClick={() => onListenAudio(video)}
+              title="Listen in Screen-Off Audio Mode"
+              aria-label="Listen in Screen-Off Audio Mode"
+              className="inline-flex items-center justify-center px-2 py-1.5 sm:px-1.5 sm:py-1 min-h-[34px] sm:min-h-0 rounded-md bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/35 text-emerald-300 transition touch-manipulation"
+            >
+              <Headphones className="w-3.5 h-3.5" />
+            </button>
+          )}
 
           {onQueue && (
             <button
               type="button"
               onClick={() => onQueue(video)}
               title={video.in_queue ? "In queue" : "Add to Up Next queue"}
-              className={`inline-flex items-center gap-1 px-2 py-1 rounded-md border text-[10.5px] font-medium transition ${
+              className={`inline-flex items-center gap-1 px-2.5 py-1.5 sm:px-2 sm:py-1 min-h-[34px] sm:min-h-0 rounded-md border text-[10.5px] font-medium transition touch-manipulation ${
                 video.in_queue
                   ? "bg-emerald-500/15 border-emerald-500/35 text-emerald-300"
                   : "bg-slate-950 hover:bg-slate-800 border-slate-800 text-slate-300"

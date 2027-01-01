@@ -822,6 +822,19 @@ export interface MacroHorizonResponse {
   fedwatch?: CmeFedWatchData | null;
   fx_ecb?: EcbFxData | null;
   internal_pulse: Record<string, number | null>;
+  labor_pulse?: {
+    score: number;
+    tone: string;
+    status: string;
+    claims_k?: number | null;
+    continued_claims_m?: number | null;
+    unemp_pct?: number | null;
+    sahm?: number | null;
+    temp_help_yoy_pct?: number | null;
+    jolts_quits_pct?: number | null;
+    jolts_openings_m?: number | null;
+    wage_yoy_pct?: number | null;
+  } | null;
   action_posture: MacroActionPosture;
   playbooks: MacroActionPosture[];
   history: MacroHistoryPoint[];
@@ -3949,6 +3962,532 @@ export interface MetisPortfolioHomeSummary {
   latest_floundering?: string | null;
   ran_today: boolean;
 }
+
+export interface AiDiffusionSeriesPoint {
+  date: string;
+  value: number;
+}
+
+export interface AiDiffusionBtosHistoryPoint {
+  period: string;
+  pct: number;
+}
+
+export interface AiDiffusionBtosSeries {
+  question_id: string;
+  latest_period: string;
+  latest_pct: number;
+  delta_6p_pp?: number | null;
+  history: AiDiffusionBtosHistoryPoint[];
+}
+
+export interface AiDiffusionSector {
+  code: string;
+  name: string;
+  pct: number;
+  period: string;
+  delta_3p_pp?: number | null;
+  is_tech: boolean;
+}
+
+export interface AiDiffusionFredSeries {
+  id: string;
+  label: string;
+  unit: string;
+  freq: string;
+  latest_date: string;
+  latest_value: number;
+  yoy_pct?: number | null;
+  yoy_pp?: number | null;
+  delta_6m_pct?: number | null;
+  history: AiDiffusionSeriesPoint[];
+}
+
+export interface AiDiffusionLayerTicker {
+  symbol: string;
+  price: number;
+  ret_1m_pct?: number | null;
+  ret_3m_pct?: number | null;
+}
+
+export interface AiDiffusionLayer {
+  id: string;
+  label: string;
+  layer_tag: string;
+  ret_1m_pct?: number | null;
+  ret_3m_pct?: number | null;
+  tickers: AiDiffusionLayerTicker[];
+}
+
+export interface AiDiffusionBasketTicker {
+  symbol: string;
+  latest_quarter?: string | null;
+  revenue_q_b?: number | null;
+  revenue_yoy_pct?: number | null;
+  gross_margin_pct?: number | null;
+  capex_q_b?: number | null;
+  capex_ttm_b?: number | null;
+  capex_yoy_pct?: number | null;
+}
+
+export interface AiDiffusionPillar {
+  id: string;
+  label: string;
+  subtitle: string;
+  score: number;
+  weight_pct: number;
+  metrics: Array<{ label: string; value: string; delta?: string | null }>;
+}
+
+export interface AiDiffusionDivergence {
+  id: string;
+  kind: "bullish" | "bearish" | "watch" | string;
+  title: string;
+  detail: string;
+  metric_badge: string;
+}
+
+export interface AiDiffusionResponse {
+  generated_at: string;
+  composite_score: number;
+  regime: "Diffusing" | "Buildout" | "CapEx Air Pocket" | string;
+  tone: "bullish" | "neutral" | "bearish" | string;
+  verdict: string;
+  capex_monetization_spread_pp?: number | null;
+  white_collar_labor?: {
+    status: string;
+    tone: string;
+    summary: string;
+    info_payrolls_k?: number | null;
+    info_payrolls_yoy_pct?: number | null;
+    info_payrolls_6m_pct?: number | null;
+    info_date?: string | null;
+    prof_services_k?: number | null;
+    prof_services_yoy_pct?: number | null;
+    prof_services_date?: string | null;
+    bachelors_unemp_pct?: number | null;
+    bachelors_unemp_yoy_pp?: number | null;
+    headline_unemp_pct?: number | null;
+    headline_unemp_yoy_pp?: number | null;
+    bachelors_vs_headline_pp?: number | null;
+    unemp_date?: string | null;
+    productivity_yoy_pct?: number | null;
+  } | null;
+  pillars: AiDiffusionPillar[];
+  divergences: AiDiffusionDivergence[];
+  btos: {
+    latest_period: string;
+    business_ai?: AiDiffusionBtosSeries | null;
+    employee_genai?: AiDiffusionBtosSeries | null;
+    intent_6m?: AiDiffusionBtosSeries | null;
+    sectors: AiDiffusionSector[];
+    non_tech_median_pct?: number | null;
+    non_tech_breadth_20_pct?: number | null;
+  };
+  fred: Record<string, AiDiffusionFredSeries>;
+  hn: {
+    ai_launches_30d?: number;
+    ai_launches_prior_30d?: number;
+    mom_pct?: number | null;
+    total_show_hn_30d?: number;
+    ai_share_pct?: number | null;
+  };
+  value_chain: {
+    layers: AiDiffusionLayer[];
+    diffusion_rotation_spread_3m?: number | null;
+  };
+  baskets: {
+    hyperscalers: {
+      tickers: AiDiffusionBasketTicker[];
+      capex_ttm_total_b?: number | null;
+      capex_q_total_b?: number | null;
+      capex_yoy_median_pct?: number | null;
+      revenue_yoy_median_pct?: number | null;
+    };
+    enterprise_saas: {
+      tickers: AiDiffusionBasketTicker[];
+      revenue_yoy_median_pct?: number | null;
+    };
+    smb_gig: {
+      tickers: AiDiffusionBasketTicker[];
+      smb_revenue_yoy_median_pct?: number | null;
+      gig_revenue_yoy_median_pct?: number | null;
+      combined_revenue_yoy_median_pct?: number | null;
+    };
+    edge_hardware: {
+      tickers: AiDiffusionBasketTicker[];
+      revenue_yoy_median_pct?: number | null;
+      gross_margin_median_pct?: number | null;
+    };
+  };
+}
+
+export interface AiCreditFredSeries {
+  id: string;
+  label: string;
+  unit: string;
+  freq: string;
+  latest_date: string;
+  latest_value: number;
+  delta_1m?: number | null;
+  delta_3m?: number | null;
+  yoy_pct?: number | null;
+  history: Array<{ date: string; value: number }>;
+}
+
+export interface AiCreditMarketTicker {
+  symbol: string;
+  name: string;
+  price?: number | null;
+  ret_1m_pct?: number | null;
+  ret_3m_pct?: number | null;
+  drawdown_52w_pct?: number | null;
+  price_to_nav?: number | null;
+  div_yield_pct?: number | null;
+}
+
+export interface AiCreditBasketGroup {
+  tickers: AiCreditMarketTicker[];
+  ret_1m_median_pct?: number | null;
+  ret_3m_median_pct?: number | null;
+  drawdown_52w_median_pct?: number | null;
+  vs_spy_3m_pp?: number | null;
+  median_price_to_nav?: number | null;
+  median_div_yield_pct?: number | null;
+}
+
+export interface AiCreditDeal {
+  id: string;
+  borrower: string;
+  borrower_slug?: string | null;
+  ticker?: string | null;
+  is_custom?: boolean;
+  bucket: "arr_software" | "gpu_neocloud" | "dc_infra_jv" | string;
+  bucket_label: string;
+  structure: string;
+  size_b: number;
+  date: string;
+  lead_lenders: string[];
+  pricing_label: string;
+  spread_bps?: number | null;
+  est_all_in_yield_pct?: number | null;
+  maturity: string;
+  collateral: string;
+  purpose: string;
+  status: "Performing" | "Bifurcated" | "Watch / Stress" | string;
+  how_it_works: string;
+  risk_note: string;
+  source_label: string;
+  source_url: string;
+}
+
+export interface AiCreditBucketStat {
+  id: string;
+  label: string;
+  short_label: string;
+  volume_b: number;
+  share_pct: number;
+  deal_count: number;
+  typical_spread: string;
+  collateral_summary: string;
+  key_risk: string;
+  anchor_example: string;
+}
+
+export interface AiCreditStructureStat {
+  structure: string;
+  volume_b: number;
+  share_pct: number;
+  deal_count: number;
+}
+
+export interface AiCreditLenderRow {
+  name: string;
+  ticker?: string | null;
+  ret_3m_pct?: number | null;
+  deal_count: number;
+  participated_volume_b: number;
+  primary_bucket: string;
+  role_note: string;
+}
+
+export interface AiCreditEdgarFiling {
+  fund_name: string;
+  cik: string;
+  form: string;
+  file_date: string;
+  accession: string;
+  url: string;
+}
+
+export interface AiCreditEdgarBorrower {
+  borrower: string;
+  bucket: string;
+  total_filings: number;
+  distinct_funds: number;
+  latest_file_date?: string | null;
+  recent_filings: AiCreditEdgarFiling[];
+}
+
+export interface AiCreditPillar {
+  id: string;
+  title: string;
+  subtitle: string;
+  score: number;
+  weight_pct: number;
+  metrics: Array<{ label: string; value: string; delta?: string | null }>;
+}
+
+export interface AiCreditSignal {
+  id: string;
+  kind: "bullish" | "watch" | "bearish" | string;
+  title: string;
+  detail: string;
+  metric_badge: string;
+}
+
+export interface AiCreditGlossaryItem {
+  term: string;
+  category: string;
+  definition: string;
+}
+
+export interface AiCreditBdcMark {
+  borrower: string;
+  borrower_slug?: string | null;
+  bucket: string;
+  fund_name: string;
+  form: string;
+  file_date: string;
+  filing_url: string;
+  instrument: string;
+  spread_label?: string | null;
+  interest_rate_pct?: number | null;
+  maturity?: string | null;
+  par_k: number;
+  cost_k: number;
+  fair_value_k: number;
+  mark_to_par_cents: number;
+  mark_vs_cost_cents: number;
+  mark_status: "Healthy" | "Watch" | "Distressed" | string;
+  pik: boolean;
+}
+
+export interface AiCreditBdcMarksSummary {
+  count: number;
+  median_mark_to_par_cents?: number | null;
+  pik_count: number;
+  below_97_count: number;
+  total_fair_value_m: number;
+}
+
+export interface AiCreditWireItem {
+  id: string;
+  title: string;
+  source: string;
+  published_date: string;
+  url: string;
+  amount_badge?: string | null;
+  bucket: string;
+  tag: "Deal / Facility" | "Stress / Risk" | "CMBS / ABS" | "Market Pulse" | string;
+}
+
+export interface AiCreditBorrowerSummary {
+  slug: string;
+  name: string;
+  ticker?: string | null;
+  bucket: string;
+  status_badge: string;
+  latest_valuation_b?: number | null;
+  arr_or_rev_b?: number | null;
+  tracked_debt_b: number;
+  fcf_status: string;
+  is_custom?: boolean;
+}
+
+export interface AiCreditValuationPoint {
+  date: string;
+  label: string;
+  valuation_b: number;
+  arr_b?: number | null;
+}
+
+export interface AiCreditXbrlQuarter {
+  period_end: string;
+  form: string;
+  revenue_m?: number | null;
+  operating_income_m?: number | null;
+  operating_margin_pct?: number | null;
+  net_income_m?: number | null;
+}
+
+export interface AiCreditFormDFiling {
+  entity_name: string;
+  form: string;
+  file_date: string;
+  cik: string;
+  url: string;
+}
+
+export interface AiCreditGateEvaluation {
+  passes_gate: boolean;
+  stage: "Active Eligible" | "Pipeline / Rumored" | "Below Gate" | string;
+  size_floor_b: number;
+  checks: {
+    size_ok: boolean;
+    lender_ok: boolean;
+    closed_ok: boolean;
+  };
+  reasons: string[];
+}
+
+export interface AiCreditEmergingEntrant {
+  slug: string;
+  name: string;
+  ticker?: string | null;
+  bucket: string;
+  detected_amount_b?: number | null;
+  detected_lenders: string[];
+  is_rumor_only: boolean;
+  headline: string;
+  source: string;
+  published_date: string;
+  url: string;
+  gate: AiCreditGateEvaluation;
+}
+
+export interface AiCreditBorrowerProbeResponse {
+  slug: string;
+  name: string;
+  sec_title?: string | null;
+  ticker?: string | null;
+  cik?: string | null;
+  bucket: string;
+  already_tracked: boolean;
+  sec_10q_count: number;
+  form_d_count: number;
+  form_d_filings: AiCreditFormDFiling[];
+  xbrl: {
+    quarters: AiCreditXbrlQuarter[];
+    cash_m?: number | null;
+    long_term_debt_m?: number | null;
+    bs_period_end?: string | null;
+  };
+  headlines: AiCreditWireItem[];
+  detected_amount_b?: number | null;
+  detected_lenders: string[];
+  is_rumor_only: boolean;
+  gate: AiCreditGateEvaluation;
+}
+
+export interface AiCreditPromotePayload {
+  name: string;
+  slug?: string;
+  ticker?: string | null;
+  cik?: string | null;
+  bucket?: string;
+  facility_size_b?: number | null;
+  structure?: string;
+  pricing_label?: string;
+  lenders?: string[];
+  is_rumor_only?: boolean;
+  valuation_b?: number | null;
+  arr_b?: number | null;
+  summary?: string;
+  source_url?: string;
+  headline?: string;
+}
+
+export interface AiCreditBorrowerDetailResponse {
+  generated_at: string;
+  slug: string;
+  name: string;
+  is_custom?: boolean;
+  ticker?: string | null;
+  cik?: string | null;
+  bucket: string;
+  status_badge: string;
+  hq: string;
+  founded: string;
+  ceo: string;
+  summary: string;
+  latest_valuation_b?: number | null;
+  valuation_note: string;
+  arr_or_rev_b?: number | null;
+  arr_label: string;
+  gross_margin_note: string;
+  fcf_status: string;
+  ndr_note: string;
+  valuation_history: AiCreditValuationPoint[];
+  ownership_note: string;
+  lead_investors: string[];
+  strategic_backers: string[];
+  why_credit_cares: string;
+  credit_metrics: {
+    tracked_debt_b: number;
+    debt_to_valuation_pct?: number | null;
+    debt_to_arr_x?: number | null;
+    ev_to_arr_x?: number | null;
+    audited_marks_count: number;
+    median_mark_cents?: number | null;
+    live_price?: number | null;
+    live_ret_3m_pct?: number | null;
+  };
+  xbrl_quarters: AiCreditXbrlQuarter[];
+  cash_m?: number | null;
+  long_term_debt_m?: number | null;
+  bs_period_end?: string | null;
+  form_d_filings: AiCreditFormDFiling[];
+  deals: AiCreditDeal[];
+  bdc_marks: AiCreditBdcMark[];
+  edgar_summary?: AiCreditEdgarBorrower | null;
+  related_wire: AiCreditWireItem[];
+}
+
+export interface AiCreditResponse {
+  generated_at: string;
+  composite_score: number;
+  regime: "Abundant Fuel" | "Selective / Bifurcated" | "Credit Treadmill Stress" | string;
+  tone: "bullish" | "neutral" | "bearish" | string;
+  verdict: string;
+  pillars: AiCreditPillar[];
+  signals: AiCreditSignal[];
+  volume_summary: {
+    total_tracked_b: number;
+    deal_count: number;
+    stress_deal_count: number;
+    bifurcated_deal_count: number;
+    buckets: AiCreditBucketStat[];
+    structures: AiCreditStructureStat[];
+  };
+  fred: Record<string, AiCreditFredSeries>;
+  baskets: {
+    benchmarks: {
+      spy_ret_3m_pct?: number | null;
+      hyg_ret_3m_pct?: number | null;
+      jpm_ret_3m_pct?: number | null;
+      ms_ret_3m_pct?: number | null;
+    };
+    lenders: AiCreditBasketGroup;
+    bdcs: AiCreditBasketGroup;
+    borrowers: AiCreditBasketGroup;
+  };
+  lender_matrix: AiCreditLenderRow[];
+  deals: AiCreditDeal[];
+  deal_wire?: AiCreditWireItem[];
+  edgar_filings: AiCreditEdgarBorrower[];
+  bdc_marks?: AiCreditBdcMark[];
+  bdc_marks_summary?: AiCreditBdcMarksSummary;
+  borrower_directory?: AiCreditBorrowerSummary[];
+  emerging_entrants?: AiCreditEmergingEntrant[];
+  gate_policy?: {
+    min_arr_software_b: number;
+    min_gpu_or_infra_b: number;
+    rule_summary: string;
+  };
+  glossary: AiCreditGlossaryItem[];
+}
+
 
 
 

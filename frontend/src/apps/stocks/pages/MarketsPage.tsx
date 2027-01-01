@@ -22,6 +22,7 @@ import {
 } from "recharts";
 import { api } from "../api";
 import { EcbFxRatesCard } from "../components/EcbFxRatesCard";
+import { InfoTooltip } from "../components/InfoTooltip";
 import { CandlestickChart } from "../components/CandlestickChart";
 import { MarketHeatmap } from "../components/MarketHeatmap";
 import { PerformanceStrip } from "../components/PerformanceStrip";
@@ -216,7 +217,11 @@ const AssetTableCard: React.FC<{
   return (
     <section className="bg-[#0d1424] border border-slate-800 rounded-xl overflow-hidden">
       <div className="px-5 py-3.5 border-b border-slate-800 flex items-center justify-between gap-2">
-        <h3 className="text-xs font-bold uppercase tracking-wider text-slate-300">{title}</h3>
+        <h3 className="text-xs font-bold uppercase tracking-wider text-slate-300">
+          <InfoTooltip term="markets_heatmap_internals" showIcon>
+            <span>{title}</span>
+          </InfoTooltip>
+        </h3>
         <span className="text-[10px] text-slate-500">Click row to chart</span>
       </div>
       <div className="overflow-x-auto">

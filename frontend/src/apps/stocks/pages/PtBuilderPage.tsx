@@ -13,6 +13,7 @@ import {
   Target,
 } from "lucide-react";
 import { api } from "../api";
+import { InfoTooltip } from "../components/InfoTooltip";
 import type { SwapSimulatorSeed } from "../components/SwapSimulatorModal";
 import type {
   InvestorProfileSettings,
@@ -333,7 +334,9 @@ export const PtBuilderPage: React.FC<Props> = ({
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
         <div className="bg-slate-900/70 border border-slate-800 rounded-xl p-3.5 space-y-0.5">
           <div className="text-[10px] uppercase tracking-wider text-slate-400 font-semibold">
-            Custom PT Coverage
+            <InfoTooltip term="pt_builder_coverage" showIcon>
+              <span>Custom PT Coverage</span>
+            </InfoTooltip>
           </div>
           <div className="text-xl font-bold tabular-nums text-slate-100">
             {kpis.lockedCount}
@@ -346,7 +349,9 @@ export const PtBuilderPage: React.FC<Props> = ({
 
         <div className="bg-slate-900/70 border border-slate-800 rounded-xl p-3.5 space-y-0.5">
           <div className="text-[10px] uppercase tracking-wider text-slate-400 font-semibold">
-            Avg Implied Upside (Locked)
+            <InfoTooltip term="detail_model_pt" showIcon>
+              <span>Avg Implied Upside (Locked)</span>
+            </InfoTooltip>
           </div>
           <div
             className={`text-xl font-bold tabular-nums ${
@@ -364,7 +369,13 @@ export const PtBuilderPage: React.FC<Props> = ({
 
         <div className="bg-slate-900/70 border border-slate-800 rounded-xl p-3.5 space-y-0.5">
           <div className="text-[10px] uppercase tracking-wider text-slate-400 font-semibold">
-            Calibration Alerts
+            <InfoTooltip
+              title="Calibration Alerts"
+              summary="Flags locked targets that have grown stale, sit far from current spot, or diverge sharply from updated fundamentals/filings."
+              showIcon
+            >
+              <span>Calibration Alerts</span>
+            </InfoTooltip>
           </div>
           <div className="text-xl font-bold tabular-nums text-amber-300">
             {auditQueue.length}
@@ -379,7 +390,9 @@ export const PtBuilderPage: React.FC<Props> = ({
         <div className="bg-slate-900/70 border border-slate-800 rounded-xl p-3.5 space-y-1">
           <div className="flex items-center justify-between">
             <span className="text-[10px] uppercase tracking-wider text-slate-400 font-semibold">
-              Investor Hurdles
+              <InfoTooltip term="hurdle_max_buy" showIcon>
+                <span>Investor Hurdles</span>
+              </InfoTooltip>
             </span>
             {playbook && (
               <button

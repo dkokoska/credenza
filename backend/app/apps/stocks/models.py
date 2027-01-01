@@ -750,6 +750,7 @@ class MacroHorizonResponse(BaseModel):
     fedwatch: Optional[Dict[str, Any]] = None
     fx_ecb: Optional[Dict[str, Any]] = None
     internal_pulse: Dict[str, Any] = Field(default_factory=dict)
+    labor_pulse: Optional[Dict[str, Any]] = None
     action_posture: MacroActionPosture
     playbooks: List[MacroActionPosture] = Field(default_factory=list)
     history: List[MacroHistoryPoint] = Field(default_factory=list)

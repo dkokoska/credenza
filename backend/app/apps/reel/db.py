@@ -1157,6 +1157,61 @@ def clear_queue(conn: sqlite3.Connection) -> int:
     return int(cur.rowcount or 0)
 
 
+def list_continue_watching(conn: sqlite3.Connection, limit: int = 12) -> List[Dict[str, Any]]:
+    rows = conn.execute(
+        """
+        SELECT s.video_id, s.position_sec, s.duration_sec AS state_duration_sec,
+               s.watched, s.watched_at, s.last_played_at, s.rating,
+               v.channel_id, v.channel_title, v.title, v.thumbnail_url,
+               v.published_at, v.duration_sec, v.is_short, v.live_status,
+               v.view_count, v.like_count,
+               c.folder_id, f.name AS folder_name,
+               CASE WHEN q.video_id IS NOT NULL THEN 1 ELSE 0 END AS in_queue,
+               CASE WHEN b.video_id IS NOT NULL THEN 1 ELSE 0 END AS has_brief
+        FROM reel_video_state s
+        LEFT JOIN reel_videos v ON v.video_id = s.video_id
+        LEFT JOIN reel_channels c ON c.channel_id = v.channel_id
+        LEFT JOIN reel_folders f ON f.id = c.folder_id
+        LEFT JOIN reel_queue q ON q.video_id = s.video_id
+        LEFT JOIN reel_ai_briefs b ON b.video_id = s.video_id
+        WHERE s.watched = 0
+          AND s.position_sec >= 5
+          AND (
+            COALESCE(v.duration_sec, s.duration_sec, 0) = 0
+            OR s.position_sec < COALESCE(v.duration_sec, s.duration_sec) * 0.95
+          )
+        ORDER BY COALESCE(s.last_played_at, v.published_at) DESC
+        LIMIT ?
+        """,
+        (max(1, min(limit, 50)),),
+    ).fetchall()
+    items = []
+    for r in rows:
+        d = dict(r)
+        d["channel_id"] = d.get("channel_id") or ""
+        d["title"] = d.get("title") or d["video_id"]
+        d["channel_title"] = d.get("channel_title") or "YouTube"
+        d["thumbnail_url"] = d.get("thumbnail_url") or f"https://i.ytimg.com/vi/{d['video_id']}/hqdefault.jpg"
+        d["duration_sec"] = d.get("duration_sec") or d.get("state_duration_sec")
+        d["watched"] = bool(d["watched"])
+        d["is_short"] = bool(d.get("is_short"))
+        d["in_queue"] = bool(d["in_queue"])
+        d["has_brief"] = bool(d["has_brief"])
+        d["position_sec"] = float(d["position_sec"] or 0.0)
+        items.append(d)
+    return items
+
+
+def get_suite_pulse(conn: sqlite3.Connection) -> Dict[str, Any]:
+    queue = list_queue(conn)
+    continue_watching = list_continue_watching(conn, limit=3)
+    return {
+        "queue_count": len(queue),
+        "queue_head": queue[0] if queue else None,
+        "continue_watching": continue_watching,
+    }
+
+
 # ── Library Helpers (History & Briefs) ────────────────────────────────────────
 
 
