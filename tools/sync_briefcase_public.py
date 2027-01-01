@@ -47,25 +47,31 @@ BACKEND_CORE_FILES: tuple[str, ...] = (
     "metis_cowatch.py",
     "metis_db.py",
     "metis_debate.py",
+    "metis_desk_pad_notes.py",
     "metis_gmail.py",
     "metis_listen.py",
     "metis_memory.py",
+    "metis_mnemosyne.py",
     "metis_mood.py",
     "metis_nooner.py",
     "metis_tools.py",
     "metis_proactive.py",
     "metis_rituals.py",
     "metis_router.py",
+    "metis_semantic.py",
     "metis_shows.py",
     "metis_slash_commands.py",
+    "metis_sleep_v2.py",
     "metis_sparks.py",
     "metis_socratic.py",
+    "metis_store.py",
     "metis_suite_tools.py",
     "metis_tasks.py",
     "metis_telegram.py",
     "metis_tool_pruning.py",
     "metis_tts.py",
     "metis_web_search.py",
+    "metis_zettel.py",
     "omnisearch.py",
     "registry.py",
     "runtime_scope.py",
@@ -753,7 +759,7 @@ def export_standalone_briefcase(out_dir: Path, *, clean: bool = False) -> dict:
     # Trim package.json to Briefcase-only metadata & scripts
     pkg = json.loads((REPO_ROOT / "frontend/package.json").read_text(encoding="utf-8"))
     pkg["name"] = "briefcase-standalone-frontend"
-    pkg["version"] = "1.4.0"
+    pkg["version"] = "1.6.0"
     pkg["scripts"] = {
         "dev": "vite --config vite.briefcase.config.ts",
         "dev:briefcase": "vite --config vite.briefcase.config.ts",
