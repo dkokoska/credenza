@@ -2,8 +2,6 @@ import React, { useEffect, useRef, useState } from "react";
 import {
   Bell,
   BellOff,
-  Check,
-  Copy,
   Cpu,
   Pause,
   Play,
@@ -14,8 +12,8 @@ import {
   Star,
   StickyNote,
   Timer as TimerIcon,
-  Trash2,
 } from "lucide-react";
+import { DeskPadEditor } from "../components/DeskPadEditor";
 import type { DebateStageState } from "../metis/types";
 import type { SystemVitalsResponse } from "../types";
 import type { DeskTheme } from "./deskThemes";
@@ -270,10 +268,8 @@ interface DeskPadOrTasksSectionProps {
 function DeskPadOrTasksSection({
   theme,
   scratchpad,
-  copiedNote,
   padUpdatedByMetis,
   onChangeScratchpad,
-  onCopyScratchpad,
   onClearScratchpad,
   controlledPaneMode,
   onChangePaneMode,
@@ -482,25 +478,13 @@ function DeskPadOrTasksSection({
         </div>
 
         {paneMode === "pad" ? (
-          <div className="flex items-center gap-2 text-xs">
-            <button
-              type="button"
-              onClick={onCopyScratchpad}
-              className={`${theme.accentText} hover:underline inline-flex items-center gap-1`}
-            >
-              {copiedNote ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
-              {copiedNote ? "Copied" : "Copy"}
-            </button>
-            {scratchpad && (
-              <button
-                type="button"
-                onClick={onClearScratchpad}
-                className={`${theme.textMuted} hover:text-rose-400 inline-flex items-center gap-1`}
-              >
-                <Trash2 className="w-3.5 h-3.5" /> Clear
-              </button>
-            )}
-          </div>
+          padUpdatedByMetis ? (
+            <span className="px-2 py-0.5 rounded-full border border-emerald-500/40 bg-emerald-500/15 text-emerald-300 text-[11px] font-semibold shrink-0 animate-pulse">
+              Metis updated
+            </span>
+          ) : (
+            <span className={`text-[11px] ${theme.textMuted}`}>Synced</span>
+          )
         ) : paneMode === "timer" ? (
           <button
             type="button"
@@ -717,11 +701,15 @@ function DeskPadOrTasksSection({
           onOpenDebate={onFocusDebateDeck}
         />
       ) : paneMode === "pad" || !tasksCtx ? (
-        <textarea
+        <DeskPadEditor
           value={scratchpad}
-          onChange={(e) => onChangeScratchpad(e.target.value)}
-          placeholder="Quick phone numbers, watch tickers, quest coordinates, meeting notes..."
-          className={`flex-1 min-h-[78px] w-full resize-none rounded-xl border p-3 text-xl focus:outline-none select-text ${theme.inputBg}`}
+          onChange={onChangeScratchpad}
+          onClear={onClearScratchpad}
+          updatedByMetis={padUpdatedByMetis}
+          showTitle={false}
+          theme={theme}
+          placeholder="Quick phone numbers, watch tickers, checklists, notes… (Markdown supported)"
+          className="flex-1 min-h-0"
         />
       ) : (
         <div className="flex-1 min-h-0 flex flex-col gap-2">

@@ -66,6 +66,7 @@ def test_system_settings_defaults_and_updates(system_client):
         "chef_local_photo_painter",
         "metis_proactive_pulse",
         "metis_memory_consolidation",
+        "metis_mnemosyne_cycle",
     }
     for plugin in plugins:
         if plugin.app_definition is not None:

@@ -5,6 +5,7 @@ export interface FormattedMarkdownProps {
   size?: "compact" | "drawer" | "stage";
   isLight?: boolean;
   onNavigateHash?: (hash: string) => void;
+  onToggleCheckbox?: (lineIndex: number, nextChecked: boolean) => void;
 }
 
 const MAX_INLINE_DEPTH = 6;
@@ -140,7 +141,22 @@ function isTableSeparator(line: string): boolean {
 
 function parseListLine(
   line: string
-): { kind: "ul" | "ol"; indentSpaces: number; marker?: string; text: string } | null {
+): {
+  kind: "ul" | "ol";
+  indentSpaces: number;
+  marker?: string;
+  checked?: boolean;
+  text: string;
+} | null {
+  const cb = line.match(/^([ \t]*)[-*•]\s+\[([ xX])\]\s+(.*)$/);
+  if (cb) {
+    return {
+      kind: "ul",
+      indentSpaces: cb[1].replace(/\t/g, "  ").length,
+      checked: cb[2].toLowerCase() === "x",
+      text: cb[3],
+    };
+  }
   const m = line.match(/^([ \t]*)(?:([-*•])|(\d+[.)]))\s+(.+)$/);
   if (!m) return null;
   const rawIndent = m[1].replace(/\t/g, "  ").length;
@@ -155,6 +171,7 @@ export const FormattedMarkdown: React.FC<FormattedMarkdownProps> = ({
   size = "drawer",
   isLight = false,
   onNavigateHash,
+  onToggleCheckbox,
 }) => {
   const lines = (content || "").split(/\r?\n/);
   const opts = { isLight, onNavigateHash };
@@ -333,14 +350,14 @@ export const FormattedMarkdown: React.FC<FormattedMarkdownProps> = ({
       continue;
     }
 
-    // Bullet / numbered list group
+    // Bullet / numbered / checklist group
     const listFirst = parseListLine(line);
     if (listFirst) {
-      const listItems: NonNullable<ReturnType<typeof parseListLine>>[] = [];
+      const listItems: Array<NonNullable<ReturnType<typeof parseListLine>> & { lineIndex: number }> = [];
       while (i < lines.length) {
         const parsed = parseListLine(lines[i]);
         if (!parsed) break;
-        listItems.push(parsed);
+        listItems.push({ ...parsed, lineIndex: i });
         i += 1;
       }
       blocks.push(
@@ -350,6 +367,48 @@ export const FormattedMarkdown: React.FC<FormattedMarkdownProps> = ({
             const indentCls =
               level === 0 ? "pl-1" : level === 1 ? "pl-5" : level === 2 ? "pl-9" : "pl-12";
             const bulletChar = level > 0 ? "◦" : "•";
+            if (it.checked !== undefined) {
+              const isChecked = it.checked;
+              return (
+                <div key={idx} className={`flex items-start gap-2 ${indentCls}`}>
+                  {onToggleCheckbox ? (
+                    <button
+                      type="button"
+                      onClick={() => onToggleCheckbox(it.lineIndex, !isChecked)}
+                      aria-label={isChecked ? "Mark item unchecked" : "Mark item checked"}
+                      className={`mt-[2px] w-3.5 h-3.5 rounded-[4px] border flex items-center justify-center shrink-0 transition ${
+                        isChecked
+                          ? "border-cyan-400 bg-cyan-500/25 text-cyan-200"
+                          : isLight
+                          ? "border-slate-400 bg-white hover:border-sky-600"
+                          : "border-slate-600 bg-slate-950/70 hover:border-cyan-400"
+                      }`}
+                    >
+                      {isChecked ? <span className="text-[9px] leading-none font-bold">✓</span> : null}
+                    </button>
+                  ) : (
+                    <span
+                      className={`mt-[2px] w-3.5 h-3.5 rounded-[4px] border flex items-center justify-center shrink-0 ${
+                        isChecked
+                          ? "border-cyan-400/70 bg-cyan-500/20 text-cyan-200"
+                          : isLight
+                          ? "border-slate-400 bg-white"
+                          : "border-slate-600 bg-slate-950/70"
+                      }`}
+                    >
+                      {isChecked ? <span className="text-[9px] leading-none font-bold">✓</span> : null}
+                    </span>
+                  )}
+                  <span
+                    className={`flex-1 min-w-0 leading-relaxed ${
+                      isChecked ? "line-through opacity-60" : ""
+                    }`}
+                  >
+                    {renderInline(it.text, opts)}
+                  </span>
+                </div>
+              );
+            }
             return (
               <div key={idx} className={`flex items-start gap-2 ${indentCls}`}>
                 <span

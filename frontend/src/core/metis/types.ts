@@ -17,6 +17,8 @@ export interface MetisConfig {
   nooner_hour?: number;
   nooner_telegram_voice?: boolean;
   proactive_close_wrap: boolean;
+  closeout_telegram_enabled?: boolean;
+  dreaming_enabled?: boolean;
   close_wrap_hour: number;
   proactive_prebuy_alerts: boolean;
   proactive_holding_alerts: boolean;
@@ -70,6 +72,8 @@ export interface MetisConfigUpdate {
   nooner_hour?: number;
   nooner_telegram_voice?: boolean;
   proactive_close_wrap?: boolean;
+  closeout_telegram_enabled?: boolean;
+  dreaming_enabled?: boolean;
   close_wrap_hour?: number;
   proactive_prebuy_alerts?: boolean;
   proactive_holding_alerts?: boolean;
@@ -235,6 +239,9 @@ export interface MetisMemory {
   recall_count?: number;
   last_recalled_at?: string | null;
   contradicts_id?: number | null;
+  valid_from?: string | null;
+  valid_to?: string | null;
+  superseded_by_id?: number | null;
   created_at: string;
   updated_at: string;
 }
@@ -748,4 +755,386 @@ export interface MetisCoWatchAnalyzeResponse {
   footnotes: MetisCoWatchFootnote[];
   matched_tickers: string[];
   matched_theaters: string[];
+}
+
+export type MnemosyneSubTab = "episodes" | "decisions" | "handoffs" | "dreams" | "memory";
+
+export interface MetisDecision {
+  id: number;
+  title: string;
+  rationale: string;
+  source: "manual" | "chat" | "prebuy" | "target_lock" | "debate" | string;
+  symbol: string;
+  entry_price?: number | null;
+  target_price?: number | null;
+  current_price?: number | null;
+  price_delta_pct?: number | null;
+  review_at: string;
+  is_due: boolean;
+  status: "open" | "played_out" | "changed_mind" | "archived" | string;
+  outcome_note: string;
+  action_hash: string;
+  created_at: string;
+  updated_at: string;
+  reviewed_at?: string | null;
+}
+
+export interface MetisActivityEvent {
+  id: number;
+  app_id: string;
+  kind: string;
+  title: string;
+  detail: string;
+  symbol: string;
+  action_hash: string;
+  created_at: string;
+}
+
+export interface CrossSuitePulse {
+  atlas: {
+    online: boolean;
+    scraper_online: boolean;
+    adguard_online: boolean;
+    adguard_protection: boolean;
+  };
+  cogworks: {
+    online: boolean;
+    due_total: number;
+    streak_days: number;
+    mastery_pct: number;
+  };
+  dude_page: {
+    online: boolean;
+    live_count: number;
+    upcoming_count: number;
+  };
+}
+
+export interface MetisEpisodePickSummary {
+  trade_date?: string;
+  rising_star?: string;
+  floundering?: string;
+  journal_entry?: string;
+}
+
+export interface MetisEpisode {
+  id: number;
+  episode_date: string;
+  title: string;
+  narrative: string;
+  highlights: string[];
+  carry_forward: string[];
+  pick_summary: MetisEpisodePickSummary;
+  stats: {
+    messages?: number;
+    debates?: number;
+    tasks_completed?: number;
+    tasks_open?: number;
+    tasks_overdue?: number;
+    memories_added?: number;
+  };
+  source_model: string;
+  delivered_telegram: boolean;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface MetisMnemosyneSource {
+  label: string;
+  kind: string;
+  hash?: string;
+  url?: string;
+}
+
+export interface MetisHandoff {
+  id: number;
+  title: string;
+  prompt: string;
+  engine: "local" | "gemini" | string;
+  status: "queued" | "running" | "done" | "error" | string;
+  memo_markdown: string;
+  summary: string;
+  sources: MetisMnemosyneSource[];
+  suggested_actions: string[];
+  model_used: string;
+  error_text: string;
+  source_channel: string;
+  created_at: string;
+  started_at?: string | null;
+  completed_at?: string | null;
+}
+
+export interface MetisDreamConnection {
+  title: string;
+  insight: string;
+  angle: string;
+  sources: MetisMnemosyneSource[];
+  debate_topic: string;
+  handoff_prompt: string;
+}
+
+export interface MetisDream {
+  id: number;
+  dream_date: string;
+  title: string;
+  temperature: number;
+  connections: MetisDreamConnection[];
+  sampled_inputs: MetisMnemosyneSource[];
+  model_used: string;
+  created_at: string;
+}
+
+export interface MnemosyneOverviewResponse {
+  episodes: MetisEpisode[];
+  decisions?: MetisDecision[];
+  due_decisions_count?: number;
+  handoffs: MetisHandoff[];
+  dreams: MetisDream[];
+  activity?: MetisActivityEvent[];
+  cross_suite?: CrossSuitePulse;
+  pocket_briefs?: MetisPocketBrief[];
+  nightmares?: MetisNightmare[];
+  hygiene_proposals?: MetisHygieneProposal[];
+  playbooks?: MetisPlaybook[];
+  semantic_status?: MetisSemanticStatus;
+  vault_path?: string;
+  config: {
+    closeout_telegram_enabled: boolean;
+    dreaming_enabled: boolean;
+  };
+}
+
+export interface MetisPocketBrief {
+  id: number;
+  brief_date: string;
+  target_key: string;
+  kind: string;
+  symbol: string;
+  title: string;
+  summary: string;
+  brief_markdown: string;
+  model_used: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface MetisNightmare {
+  id: number;
+  run_date: string;
+  title: string;
+  shock_scenario: string;
+  vulnerabilities: Array<{ target?: string; impact?: string }>;
+  broken_rules: string[];
+  mitigations: string[];
+  debate_topic: string;
+  model_used: string;
+  created_at: string;
+}
+
+export interface MetisHygieneProposal {
+  id: number;
+  kind: "merge" | "contradiction" | "expire" | string;
+  source_ids: number[];
+  proposed_title: string;
+  proposed_content: string;
+  proposed_category: string;
+  reason: string;
+  status: string;
+  created_at: string;
+  resolved_at?: string | null;
+}
+
+export interface MetisPlaybook {
+  id: number;
+  slug: string;
+  name: string;
+  description: string;
+  steps_markdown: string;
+  engine: "local" | "gemini" | string;
+  run_count: number;
+  last_run_at?: string | null;
+  upvotes: number;
+  downvotes: number;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface MetisSemanticStatus {
+  available: boolean;
+  model: string;
+  indexed_count: number;
+  active_count: number;
+  links_count: number;
+}
+
+export interface MorningHuddleBullet {
+  id: string;
+  kind: string;
+  label: string;
+  detail: string;
+  tone: "rose" | "amber" | "violet" | "emerald" | "cyan" | string;
+  action_hash: string;
+}
+
+export interface MorningHuddleResponse {
+  date_et: string;
+  greeting: string;
+  latest_episode?: MetisEpisode | null;
+  latest_dream?: MetisDream | null;
+  due_decisions: MetisDecision[];
+  recent_memos: MetisHandoff[];
+  open_tasks: {
+    open_count: number;
+    overdue_count: number;
+    top_items: MetisTask[];
+  };
+  alpha_movers: Array<{ symbol: string; price: number; change_pct: number }>;
+  buy_zone_count: number;
+  cross_suite: CrossSuitePulse;
+  bullets: MorningHuddleBullet[];
+  spoken_script: string;
+  summary_markdown: string;
+}
+
+export interface PlaybookPushbackFlag {
+  severity: "high" | "warn" | string;
+  rule_title: string;
+  message: string;
+  source: string;
+}
+
+export interface PlaybookPushbackResponse {
+  triggered: boolean;
+  symbols: string[];
+  flags: PlaybookPushbackFlag[];
+  matched_rules: Array<{ id: number; category: string; title: string; content: string }>;
+  open_decisions: MetisDecision[];
+}
+
+export type ZettelRelation =
+  | "supports"
+  | "tensions_with"
+  | "applies_to"
+  | "analogy_to"
+  | "evolved_from"
+  | "semantic";
+
+export interface ZettelNode {
+  id: number;
+  title: string;
+  category: string;
+  content: string;
+  importance: number;
+  entity_tags: string;
+  valid_from: string;
+  link_count: number;
+  cluster_id: number;
+}
+
+export interface ZettelEdge {
+  src_id: number;
+  dst_id: number;
+  score: number;
+  relation: ZettelRelation | string;
+  rationale: string;
+}
+
+export interface ZettelMoc {
+  id: number;
+  label: string;
+  size: number;
+  node_ids: number[];
+  top_category: string;
+}
+
+export interface ZettelBridgeCandidate {
+  a_id: number;
+  a_title: string;
+  a_category: string;
+  b_id: number;
+  b_title: string;
+  b_category: string;
+}
+
+export interface ZettelGraphResponse {
+  nodes: ZettelNode[];
+  edges: ZettelEdge[];
+  mocs: ZettelMoc[];
+  bridge_candidates: ZettelBridgeCandidate[];
+  stats: {
+    node_count: number;
+    edge_count: number;
+    typed_edge_count: number;
+    moc_count: number;
+  };
+}
+
+export interface ZettelSeedResult {
+  ok: boolean;
+  source: string;
+  created: number;
+  skipped_duplicates: number;
+  model_used?: string;
+  memories: MetisMemory[];
+  note?: string;
+}
+
+export interface ZettelInterviewSuggestion {
+  label: string;
+  topic: string;
+  bridge_ids?: number[];
+}
+
+export interface ZettelInterviewDeck {
+  id: "holdings" | "projects" | "mental_models" | "bridge" | string;
+  name: string;
+  tagline: string;
+  accent: string;
+  suggestions: ZettelInterviewSuggestion[];
+}
+
+export interface ZettelInterviewTurn {
+  role: "metis" | "user" | string;
+  text: string;
+  round: number;
+  at: string;
+}
+
+export interface ZettelSuggestedLink {
+  target_id: number;
+  target_title: string;
+  relation: ZettelRelation | string;
+  rationale: string;
+}
+
+export interface ZettelInterviewDraft {
+  temp_id: string;
+  include: boolean;
+  title: string;
+  category: string;
+  content: string;
+  entity_tags: string;
+  importance: number;
+  suggested_links: ZettelSuggestedLink[];
+}
+
+export interface ZettelInterviewSession {
+  id: number;
+  deck: string;
+  topic: string;
+  seed_context: {
+    deck?: string;
+    topic?: string;
+    symbol?: string;
+    snippets?: string[];
+    bridge_memories?: Array<{ id: number; title: string; category: string; content: string }>;
+  };
+  turns: ZettelInterviewTurn[];
+  round_num: number;
+  max_rounds: number;
+  status: "active" | "review" | "completed" | string;
+  drafts: ZettelInterviewDraft[];
+  saved_ids: number[];
+  created_at: string;
+  updated_at: string;
 }

@@ -351,6 +351,18 @@ SUITE_BACKGROUND_JOBS: List[BackgroundJobDefinition] = [
         min_interval_sec=3600,
         max_interval_sec=86400,
     ),
+    BackgroundJobDefinition(
+        id="metis_mnemosyne_cycle",
+        app_id="metis",
+        name="Mnemosyne Engine (Closeout & Dreaming)",
+        description="Runs overnight high-temp Dream synthesis (~3–6 AM ET) and ensures daily 6 PM ET Episodic Closeout captures non-trading days too.",
+        default_enabled=True,
+        requires_local_llm=True,
+        lane="local",
+        default_interval_sec=3600,
+        min_interval_sec=900,
+        max_interval_sec=86400,
+    ),
 ]
 
 

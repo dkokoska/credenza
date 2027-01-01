@@ -51,7 +51,7 @@ def read_prebuy(
 def stage_prebuy_item(payload: PreBuyItemUpsert):
     conn = get_connection()
     try:
-        return upsert_prebuy_item(
+        res = upsert_prebuy_item(
             conn,
             symbol=payload.symbol,
             stage=payload.stage,
@@ -62,6 +62,27 @@ def stage_prebuy_item(payload: PreBuyItemUpsert):
             planned_amount=payload.planned_amount,
             notes=payload.notes,
         )
+        try:
+            from datetime import datetime, timezone
+            from zoneinfo import ZoneInfo
+            from ....core.metis_mnemosyne import log_decision_safe
+
+            sym = (payload.symbol or "").strip().upper()
+            today_et = datetime.now(timezone.utc).astimezone(ZoneInfo("America/New_York")).date().isoformat()
+            entry_txt = f" @ ${payload.target_entry:.2f}" if payload.target_entry else ""
+            log_decision_safe(
+                title=f"Staged {sym} ({payload.stage}){entry_txt}",
+                rationale=(payload.notes or f"Staged in Antechamber ({payload.stage})").strip(),
+                source="prebuy",
+                symbol=sym,
+                target_price=payload.target_entry,
+                review_days=14,
+                action_hash=f"#/stock/{sym}",
+                dedup_key=f"prebuy:{sym}:{today_et}",
+            )
+        except Exception:
+            pass
+        return res
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
     finally:

@@ -4246,6 +4246,9 @@ def test_alpha_local_video_auto_analyze_news_pulse_flip_and_signals(temp_db, mon
         conn.execute("DELETE FROM youtube_analyses WHERE video_id = 'heldVid3333'")
         conn.commit()
 
+        from app.core import metis_proactive as _mp
+        monkeypatch.setattr(_mp, "_is_us_market_day", lambda _d: True)
+
         sweep_res = ai_mod.run_stocks_local_intelligence_sweep(conn, force_refresh=True, force_news_pulse=False, max_videos=2)
         assert sweep_res["news_pulse_refreshed"] is True
         assert sweep_res["news_tone"] == "Bearish"

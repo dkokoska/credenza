@@ -30,6 +30,7 @@ interface Props {
   onNavigateHash?: (hash: string) => void;
   onOpenDebateHash?: (hash: string) => void;
   compact?: boolean;
+  comfortable?: boolean;
   dropdownMood?: boolean;
   hideMoodSelector?: boolean;
   latestSpark?: MetisNudge | null;
@@ -125,7 +126,9 @@ export const MetisMoodDropdown: React.FC<{
   engine: MetisMoodEngine;
   theme?: DeskTheme;
   align?: "left" | "right";
-}> = ({ engine, theme, align = "right" }) => {
+  size?: "default" | "studio";
+}> = ({ engine, theme, align = "right", size = "default" }) => {
+  const isStudio = size === "studio";
   const [open, setOpen] = useState(false);
   const rootRef = useRef<HTMLDivElement | null>(null);
   const { mood, soundscapeMode, soundscapeVolume, selectMood, setSoundscapeMode, setSoundscapeVolume } = engine;
@@ -157,11 +160,13 @@ export const MetisMoodDropdown: React.FC<{
         onClick={() => setOpen((v) => !v)}
         title={activeMeta.title}
         aria-expanded={open}
-        className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[10.5px] font-semibold whitespace-nowrap backdrop-blur-sm transition ${activeMeta.activeCls}`}
+        className={`inline-flex items-center gap-1 rounded-full border font-semibold whitespace-nowrap backdrop-blur-sm transition ${
+          isStudio ? "px-2.5 py-0.5 text-xs" : "px-2 py-0.5 text-[10.5px]"
+        } ${activeMeta.activeCls}`}
       >
-        <ActiveIcon className="w-3 h-3 shrink-0" />
+        <ActiveIcon className={`${isStudio ? "w-3.5 h-3.5" : "w-3 h-3"} shrink-0`} />
         <span>{activeMeta.label}</span>
-        <ChevronDown className={`w-2.5 h-2.5 opacity-80 transition ${open ? "rotate-180" : ""}`} />
+        <ChevronDown className={`${isStudio ? "w-3 h-3" : "w-2.5 h-2.5"} opacity-80 transition ${open ? "rotate-180" : ""}`} />
       </button>
 
       {open && (
@@ -194,8 +199,8 @@ export const MetisMoodDropdown: React.FC<{
                 <div className="flex items-start gap-2 min-w-0">
                   <Icon className="w-3.5 h-3.5 mt-0.5 shrink-0 text-amber-300" />
                   <div className="min-w-0">
-                    <div className="text-[11px] font-bold leading-tight">{item.label}</div>
-                    <div className="text-[9.5px] text-slate-400 leading-tight truncate">
+                    <div className={`${isStudio ? "text-xs" : "text-[11px]"} font-bold leading-tight`}>{item.label}</div>
+                    <div className={`${isStudio ? "text-[11px]" : "text-[9.5px]"} text-slate-400 leading-tight truncate`}>
                       {item.title.split("—")[1]?.trim() || item.title}
                     </div>
                   </div>
@@ -263,6 +268,7 @@ export const MetisMoodBar: React.FC<Props> = ({
   onNavigateHash,
   onOpenDebateHash,
   compact = false,
+  comfortable = false,
   dropdownMood = false,
   hideMoodSelector = false,
   latestSpark = null,
@@ -319,7 +325,13 @@ export const MetisMoodBar: React.FC<Props> = ({
     <div
       className={`shrink-0 border-t ${theme?.dividerCls ?? "border-slate-800/80"} ${
         theme?.cardBg ?? "bg-[#070d1a]/95"
-      } ${compact ? "px-2 py-1.5 space-y-1.5" : "px-2.5 py-2 space-y-1.5"}`}
+      } ${
+        comfortable
+          ? "px-3 py-2.5 space-y-2"
+          : compact
+          ? "px-2 py-1.5 space-y-1.5"
+          : "px-2.5 py-2 space-y-1.5"
+      }`}
     >
       {/* Inner Monologue Ribbon */}
       {latestSpark && (
@@ -367,7 +379,11 @@ export const MetisMoodBar: React.FC<Props> = ({
       <div
         className={`rounded-lg border ${activeMeta.borderCls} ${
           theme?.subCardBg ?? "bg-[#060a14]/90"
-        } px-2 py-1.5 flex items-start justify-between gap-1.5`}
+        } ${
+          comfortable
+            ? "px-3 py-2.5 flex items-start justify-between gap-2.5"
+            : "px-2 py-1.5 flex items-start justify-between gap-1.5"
+        }`}
       >
         {drop?.thumbnail_url && (
           <button
@@ -394,23 +410,25 @@ export const MetisMoodBar: React.FC<Props> = ({
           title={drop?.headline || DEFAULT_WHISPER[mood]}
         >
           <p
-            className={`text-[10.5px] leading-snug italic ${activeMeta.whisperCls} ${
-              expanded ? "" : "line-clamp-2"
-            }`}
+            className={`${
+              comfortable
+                ? "text-sm leading-snug font-medium"
+                : "text-[10.5px] leading-snug italic"
+            } ${activeMeta.whisperCls} ${expanded ? "" : "line-clamp-2"}`}
           >
             {drop?.headline || DEFAULT_WHISPER[mood]}
           </p>
         </button>
 
-        <div className="flex items-center gap-0.5 shrink-0 pt-0.5">
+        <div className={`flex items-center shrink-0 pt-0.5 ${comfortable ? "gap-1" : "gap-0.5"}`}>
           {drop && (
             <button
               type="button"
               onClick={() => void speakDrop(drop, { forceSpeak: true })}
               title="Read this thought aloud"
-              className="p-1 rounded text-slate-400 hover:text-amber-200 hover:bg-slate-800/80 transition"
+              className={`${comfortable ? "p-1.5 rounded-md" : "p-1 rounded"} text-slate-400 hover:text-amber-200 hover:bg-slate-800/80 transition`}
             >
-              <Volume2 className="w-3 h-3" />
+              <Volume2 className={comfortable ? "w-4 h-4" : "w-3 h-3"} />
             </button>
           )}
           {drop?.debate_hash && (
@@ -418,9 +436,9 @@ export const MetisMoodBar: React.FC<Props> = ({
               type="button"
               onClick={handleDebateClick}
               title="Debate This in Debate Desk"
-              className="p-1 rounded text-rose-300/90 hover:text-rose-200 hover:bg-rose-500/15 transition"
+              className={`${comfortable ? "p-1.5 rounded-md" : "p-1 rounded"} text-rose-300/90 hover:text-rose-200 hover:bg-rose-500/15 transition`}
             >
-              <Scale className="w-3 h-3" />
+              <Scale className={comfortable ? "w-4 h-4" : "w-3 h-3"} />
             </button>
           )}
           {drop?.action_hash && onNavigateHash && (
@@ -428,9 +446,9 @@ export const MetisMoodBar: React.FC<Props> = ({
               type="button"
               onClick={() => onNavigateHash(drop.action_hash)}
               title="Open related view"
-              className="p-1 rounded text-cyan-300/85 hover:text-cyan-200 hover:bg-cyan-500/15 transition"
+              className={`${comfortable ? "p-1.5 rounded-md" : "p-1 rounded"} text-cyan-300/85 hover:text-cyan-200 hover:bg-cyan-500/15 transition`}
             >
-              <ArrowUpRight className="w-3 h-3" />
+              <ArrowUpRight className={comfortable ? "w-4 h-4" : "w-3 h-3"} />
             </button>
           )}
           <button
@@ -438,12 +456,12 @@ export const MetisMoodBar: React.FC<Props> = ({
             disabled={busyTrigger}
             onClick={() => void triggerNow()}
             title={`Drop a fresh ${activeMeta.label} thought now`}
-            className="p-1 rounded text-amber-300/85 hover:text-amber-200 hover:bg-amber-500/15 disabled:opacity-45 transition"
+            className={`${comfortable ? "p-1.5 rounded-md" : "p-1 rounded"} text-amber-300/85 hover:text-amber-200 hover:bg-amber-500/15 disabled:opacity-45 transition`}
           >
             {busyTrigger ? (
-              <Loader2 className="w-3 h-3 animate-spin" />
+              <Loader2 className={`${comfortable ? "w-4 h-4" : "w-3 h-3"} animate-spin`} />
             ) : (
-              <Sparkles className="w-3 h-3" />
+              <Sparkles className={comfortable ? "w-4 h-4" : "w-3 h-3"} />
             )}
           </button>
         </div>

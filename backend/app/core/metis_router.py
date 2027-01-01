@@ -46,6 +46,7 @@ from .metis_db import (
     is_manual_sleep_active,
     link_nudge_thread,
     list_memories,
+    list_memory_history,
     list_nudges,
     list_pending_actions,
     manage_desk_pad,
@@ -93,6 +94,21 @@ from .metis_mood import (
     evaluate_mood_heartbeat,
     get_mood_state,
     select_ambient_mood,
+)
+from .metis_mnemosyne import (
+    build_morning_huddle,
+    build_resume_digest,
+    create_decision,
+    create_handoff,
+    delete_decision,
+    delete_dream,
+    delete_handoff,
+    evaluate_playbook_pushback,
+    get_mnemosyne_overview,
+    record_activity,
+    resolve_decision,
+    run_evening_closeout,
+    run_metis_dream,
 )
 from .metis_shows import (
     SHOW_CATALOG,
@@ -1379,6 +1395,67 @@ def metis_manage_desk_pad(payload: MetisDeskPadRequest):
         conn.close()
 
 
+class MetisDeskPadNoteSaveRequest(BaseModel):
+    title: str = ""
+    content: str = ""
+    note_id: Optional[int] = None
+    clear_pad: bool = False
+
+
+@router.get("/desk-pad/notes")
+def metis_list_desk_pad_notes(q: str = "", limit: int = 40):
+    from .metis_desk_pad_notes import list_desk_pad_notes
+
+    conn = get_connection()
+    try:
+        return {"notes": list_desk_pad_notes(conn, query=q, limit=limit)}
+    finally:
+        conn.close()
+
+
+@router.post("/desk-pad/notes")
+def metis_save_desk_pad_note(payload: MetisDeskPadNoteSaveRequest):
+    from .metis_desk_pad_notes import save_desk_pad_note
+
+    conn = get_connection()
+    try:
+        content = payload.content if (payload.content or "").strip() else str(get_desk_pad(conn).get("content") or "")
+        note = save_desk_pad_note(
+            conn,
+            title=payload.title,
+            content=content,
+            note_id=payload.note_id,
+        )
+        cleared_pad = None
+        if payload.clear_pad:
+            cleared_pad = manage_desk_pad(
+                conn,
+                action="clear",
+                updated_by="user",
+                emit_ui_command=False,
+            )
+            push_ui_command({"type": "desk_pad", "pad": cleared_pad})
+        return {"ok": True, "note": note, "pad": cleared_pad}
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    finally:
+        conn.close()
+
+
+@router.delete("/desk-pad/notes/{note_id}")
+def metis_delete_desk_pad_note(note_id: int):
+    from .metis_desk_pad_notes import delete_desk_pad_note
+
+    conn = get_connection()
+    try:
+        deleted = delete_desk_pad_note(conn, note_id)
+        if not deleted:
+            raise HTTPException(status_code=404, detail="Saved note not found.")
+        return {"ok": True, "deleted": True}
+    finally:
+        conn.close()
+
+
 class MetisListenTranscribeRequest(BaseModel):
     audio_wav_b64: str
 
@@ -2135,5 +2212,578 @@ def metis_listen_cowatch_analyze(payload: MetisCoWatchAnalyzeRequest):
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
+    finally:
+        conn.close()
+
+
+# ---------------------------------------------------------------------------
+# Mnemosyne Engine (Episodic Closeout, Async Handoffs & Grounded Dreaming)
+# ---------------------------------------------------------------------------
+
+class MnemosyneCloseoutRequest(BaseModel):
+    force: bool = True
+
+
+class MnemosyneHandoffCreateRequest(BaseModel):
+    prompt: str
+    title: str = ""
+    engine: str = "local"
+    source_channel: str = "studio"
+
+
+class MnemosyneDreamRunRequest(BaseModel):
+    force: bool = True
+    temperature: float = 1.05
+
+
+@router.get("/mnemosyne/overview")
+def metis_mnemosyne_overview():
+    conn = get_connection()
+    try:
+        return get_mnemosyne_overview(conn)
+    finally:
+        conn.close()
+
+
+@router.post("/mnemosyne/closeout")
+def metis_mnemosyne_closeout(payload: MnemosyneCloseoutRequest):
+    conn = get_connection()
+    try:
+        return run_evening_closeout(conn, force=payload.force)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    finally:
+        conn.close()
+
+
+@router.post("/mnemosyne/handoffs")
+def metis_mnemosyne_create_handoff(payload: MnemosyneHandoffCreateRequest):
+    conn = get_connection()
+    try:
+        handoff = create_handoff(
+            conn,
+            prompt=payload.prompt,
+            title=payload.title,
+            engine=payload.engine,
+            source_channel=payload.source_channel,
+            auto_start=True,
+        )
+        return {"ok": True, "handoff": handoff}
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    finally:
+        conn.close()
+
+
+@router.delete("/mnemosyne/handoffs/{handoff_id}")
+def metis_mnemosyne_delete_handoff(handoff_id: int):
+    conn = get_connection()
+    try:
+        deleted = delete_handoff(conn, handoff_id)
+        if not deleted:
+            raise HTTPException(status_code=404, detail="Handoff not found.")
+        return {"ok": True}
+    finally:
+        conn.close()
+
+
+@router.post("/mnemosyne/dreams/run")
+def metis_mnemosyne_run_dream(payload: MnemosyneDreamRunRequest):
+    conn = get_connection()
+    try:
+        return run_metis_dream(conn, force=payload.force, temperature=payload.temperature)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    finally:
+        conn.close()
+
+
+@router.delete("/mnemosyne/dreams/{dream_id}")
+def metis_mnemosyne_delete_dream(dream_id: int):
+    conn = get_connection()
+    try:
+        deleted = delete_dream(conn, dream_id)
+        if not deleted:
+            raise HTTPException(status_code=404, detail="Dream not found.")
+        return {"ok": True}
+    finally:
+        conn.close()
+
+
+class MnemosyneDecisionCreateRequest(BaseModel):
+    title: str
+    rationale: str = ""
+    source: str = "manual"
+    symbol: str = ""
+    target_price: Optional[float] = None
+    review_days: int = 14
+    review_at: Optional[str] = None
+    action_hash: str = ""
+
+
+class MnemosyneDecisionUpdateRequest(BaseModel):
+    status: Optional[str] = None
+    outcome_note: Optional[str] = None
+    snooze_days: Optional[int] = None
+
+
+class MnemosyneActivityRequest(BaseModel):
+    app_id: str
+    kind: str = "view"
+    title: str
+    detail: str = ""
+    symbol: str = ""
+    action_hash: str = ""
+
+
+@router.post("/mnemosyne/decisions")
+def metis_mnemosyne_create_decision(payload: MnemosyneDecisionCreateRequest):
+    conn = get_connection()
+    try:
+        decision = create_decision(
+            conn,
+            title=payload.title,
+            rationale=payload.rationale,
+            source=payload.source,
+            symbol=payload.symbol,
+            target_price=payload.target_price,
+            review_days=payload.review_days,
+            review_at=payload.review_at,
+            action_hash=payload.action_hash,
+        )
+        return {"ok": True, "decision": decision}
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    finally:
+        conn.close()
+
+
+@router.patch("/mnemosyne/decisions/{decision_id}")
+def metis_mnemosyne_update_decision(decision_id: int, payload: MnemosyneDecisionUpdateRequest):
+    conn = get_connection()
+    try:
+        updated = resolve_decision(
+            conn,
+            decision_id,
+            status=payload.status,
+            outcome_note=payload.outcome_note,
+            snooze_days=payload.snooze_days,
+        )
+        if not updated:
+            raise HTTPException(status_code=404, detail="Decision not found.")
+        return {"ok": True, "decision": updated}
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    finally:
+        conn.close()
+
+
+@router.delete("/mnemosyne/decisions/{decision_id}")
+def metis_mnemosyne_delete_decision(decision_id: int):
+    conn = get_connection()
+    try:
+        deleted = delete_decision(conn, decision_id)
+        if not deleted:
+            raise HTTPException(status_code=404, detail="Decision not found.")
+        return {"ok": True}
+    finally:
+        conn.close()
+
+
+@router.post("/mnemosyne/activity")
+def metis_mnemosyne_record_activity(payload: MnemosyneActivityRequest):
+    conn = get_connection()
+    try:
+        event = record_activity(
+            conn,
+            app_id=payload.app_id,
+            kind=payload.kind,
+            title=payload.title,
+            detail=payload.detail,
+            symbol=payload.symbol,
+            action_hash=payload.action_hash,
+        )
+        return {"ok": True, "recorded": event is not None, "event": event}
+    finally:
+        conn.close()
+
+
+@router.get("/mnemosyne/resume")
+def metis_mnemosyne_resume():
+    conn = get_connection()
+    try:
+        return build_resume_digest(conn)
+    finally:
+        conn.close()
+
+
+class MnemosynePushbackRequest(BaseModel):
+    text: str
+    symbol: str = ""
+
+
+@router.get("/mnemosyne/huddle")
+def metis_mnemosyne_huddle():
+    conn = get_connection()
+    try:
+        return build_morning_huddle(conn)
+    finally:
+        conn.close()
+
+
+@router.post("/mnemosyne/pushback")
+def metis_mnemosyne_pushback(payload: MnemosynePushbackRequest):
+    conn = get_connection()
+    try:
+        ctx = {"symbol": payload.symbol.strip().upper()} if payload.symbol.strip() else None
+        return evaluate_playbook_pushback(conn, payload.text, active_context=ctx)
+    finally:
+        conn.close()
+
+
+# ---------------------------------------------------------------------------
+# Mnemosyne v2: Sleep Stages, Bi-Temporal History, Semantic Index, Playbooks & Vault
+# ---------------------------------------------------------------------------
+
+class MnemosynePlaybookCreateRequest(BaseModel):
+    name: str
+    steps_markdown: str
+    description: str = ""
+    slug: str = ""
+    engine: str = "local"
+
+
+class MnemosynePlaybookUpdateRequest(BaseModel):
+    name: Optional[str] = None
+    description: Optional[str] = None
+    steps_markdown: Optional[str] = None
+    engine: Optional[str] = None
+
+
+class MnemosynePlaybookRunRequest(BaseModel):
+    target: str = ""
+    engine: Optional[str] = None
+
+
+class MnemosyneVoteRequest(BaseModel):
+    direction: str = "up"
+
+
+@router.post("/mnemosyne/briefs/run")
+def metis_mnemosyne_briefs_run(force: bool = True):
+    from .metis_sleep_v2 import run_sleep_pocket_briefs
+
+    conn = get_connection()
+    try:
+        return run_sleep_pocket_briefs(conn, force=force)
+    finally:
+        conn.close()
+
+
+@router.post("/mnemosyne/nightmares/run")
+def metis_mnemosyne_nightmares_run(force: bool = True):
+    from .metis_sleep_v2 import run_adversarial_nightmare
+
+    conn = get_connection()
+    try:
+        return run_adversarial_nightmare(conn, force=force)
+    finally:
+        conn.close()
+
+
+@router.delete("/mnemosyne/nightmares/{nightmare_id}")
+def metis_mnemosyne_nightmares_delete(nightmare_id: int):
+    from .metis_sleep_v2 import delete_nightmare
+
+    conn = get_connection()
+    try:
+        if not delete_nightmare(conn, nightmare_id):
+            raise HTTPException(status_code=404, detail="Nightmare not found.")
+        return {"ok": True}
+    finally:
+        conn.close()
+
+
+@router.post("/mnemosyne/hygiene/run")
+def metis_mnemosyne_hygiene_run(force: bool = True):
+    from .metis_sleep_v2 import run_memory_hygiene_pass
+
+    conn = get_connection()
+    try:
+        return run_memory_hygiene_pass(conn, force=force)
+    finally:
+        conn.close()
+
+
+@router.post("/mnemosyne/hygiene/{proposal_id}/approve")
+def metis_mnemosyne_hygiene_approve(proposal_id: int):
+    from .metis_sleep_v2 import approve_hygiene_proposal
+
+    conn = get_connection()
+    try:
+        res = approve_hygiene_proposal(conn, proposal_id)
+        if not res:
+            raise HTTPException(status_code=404, detail="Hygiene proposal not found.")
+        return {"ok": True, "proposal": res}
+    finally:
+        conn.close()
+
+
+@router.post("/mnemosyne/hygiene/{proposal_id}/dismiss")
+def metis_mnemosyne_hygiene_dismiss(proposal_id: int):
+    from .metis_sleep_v2 import dismiss_hygiene_proposal
+
+    conn = get_connection()
+    try:
+        res = dismiss_hygiene_proposal(conn, proposal_id)
+        if not res:
+            raise HTTPException(status_code=404, detail="Hygiene proposal not found.")
+        return {"ok": True, "proposal": res}
+    finally:
+        conn.close()
+
+
+@router.get("/mnemosyne/memories/{memory_id}/history")
+def metis_mnemosyne_memory_history(memory_id: int):
+    conn = get_connection()
+    try:
+        return {"history": list_memory_history(conn, memory_id)}
+    finally:
+        conn.close()
+
+
+@router.post("/mnemosyne/semantic/reindex")
+def metis_mnemosyne_semantic_reindex():
+    from .metis_semantic import reindex_all_memories
+
+    conn = get_connection()
+    try:
+        return reindex_all_memories(conn)
+    finally:
+        conn.close()
+
+
+@router.get("/mnemosyne/playbooks")
+def metis_mnemosyne_playbooks_list():
+    from .metis_sleep_v2 import list_playbooks
+
+    conn = get_connection()
+    try:
+        return {"playbooks": list_playbooks(conn)}
+    finally:
+        conn.close()
+
+
+@router.post("/mnemosyne/playbooks")
+def metis_mnemosyne_playbooks_create(payload: MnemosynePlaybookCreateRequest):
+    from .metis_sleep_v2 import create_playbook
+
+    conn = get_connection()
+    try:
+        return {"ok": True, "playbook": create_playbook(conn, **payload.model_dump())}
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    finally:
+        conn.close()
+
+
+@router.patch("/mnemosyne/playbooks/{playbook_id}")
+def metis_mnemosyne_playbooks_update(playbook_id: int, payload: MnemosynePlaybookUpdateRequest):
+    from .metis_sleep_v2 import update_playbook
+
+    conn = get_connection()
+    try:
+        res = update_playbook(conn, playbook_id, **payload.model_dump())
+        if not res:
+            raise HTTPException(status_code=404, detail="Playbook not found.")
+        return {"ok": True, "playbook": res}
+    finally:
+        conn.close()
+
+
+@router.delete("/mnemosyne/playbooks/{playbook_id}")
+def metis_mnemosyne_playbooks_delete(playbook_id: int):
+    from .metis_sleep_v2 import delete_playbook
+
+    conn = get_connection()
+    try:
+        if not delete_playbook(conn, playbook_id):
+            raise HTTPException(status_code=404, detail="Playbook not found.")
+        return {"ok": True}
+    finally:
+        conn.close()
+
+
+@router.post("/mnemosyne/playbooks/{slug}/run")
+def metis_mnemosyne_playbooks_run(slug: str, payload: MnemosynePlaybookRunRequest):
+    from .metis_sleep_v2 import run_playbook
+
+    conn = get_connection()
+    try:
+        return run_playbook(
+            conn,
+            slug,
+            target=payload.target,
+            engine=payload.engine,
+            source_channel="studio",
+            auto_start=True,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    finally:
+        conn.close()
+
+
+@router.post("/mnemosyne/playbooks/{playbook_id}/vote")
+def metis_mnemosyne_playbooks_vote(playbook_id: int, payload: MnemosyneVoteRequest):
+    from .metis_sleep_v2 import vote_playbook
+
+    conn = get_connection()
+    try:
+        res = vote_playbook(conn, playbook_id, payload.direction)
+        if not res:
+            raise HTTPException(status_code=404, detail="Playbook not found.")
+        return {"ok": True, "playbook": res}
+    finally:
+        conn.close()
+
+
+@router.post("/mnemosyne/vault/sync")
+def metis_mnemosyne_vault_sync():
+    from .metis_sleep_v2 import sync_mnemosyne_vault
+
+    conn = get_connection()
+    try:
+        return sync_mnemosyne_vault(conn)
+    finally:
+        conn.close()
+
+
+# ---------------------------------------------------------------------------
+# Mnemosyne v2.5: Zettelkasten Graph, Typed Links, Seeder & Interview Stage
+# ---------------------------------------------------------------------------
+
+class ZettelSeedRequest(BaseModel):
+    source: str = Field(..., min_length=1, max_length=32)
+
+
+class ZettelInterviewStartRequest(BaseModel):
+    deck: str = Field(default="mental_models", max_length=32)
+    topic: str = Field(default="", max_length=140)
+    bridge_ids: Optional[List[int]] = None
+
+
+class ZettelInterviewReplyRequest(BaseModel):
+    answer: str = Field(default="", max_length=1500)
+    add_round: bool = False
+
+
+class ZettelInterviewCommitRequest(BaseModel):
+    drafts: List[Dict[str, Any]] = Field(default_factory=list)
+
+
+@router.get("/mnemosyne/zettel/graph")
+def metis_mnemosyne_zettel_graph():
+    from .metis_zettel import build_zettel_graph
+
+    conn = get_connection()
+    try:
+        return build_zettel_graph(conn)
+    finally:
+        conn.close()
+
+
+@router.post("/mnemosyne/zettel/links/classify")
+def metis_mnemosyne_zettel_links_classify(limit: int = 15):
+    from .metis_zettel import classify_memory_links
+
+    conn = get_connection()
+    try:
+        return classify_memory_links(conn, limit=limit)
+    finally:
+        conn.close()
+
+
+@router.post("/mnemosyne/zettel/seed")
+def metis_mnemosyne_zettel_seed(payload: ZettelSeedRequest):
+    from .metis_zettel import seed_zettels_from_source
+
+    conn = get_connection()
+    try:
+        return seed_zettels_from_source(conn, payload.source)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    finally:
+        conn.close()
+
+
+@router.get("/mnemosyne/zettel/interview/decks")
+def metis_mnemosyne_zettel_interview_decks():
+    from .metis_zettel import get_interview_decks
+
+    conn = get_connection()
+    try:
+        return {"decks": get_interview_decks(conn)}
+    finally:
+        conn.close()
+
+
+@router.get("/mnemosyne/zettel/interview/recent")
+def metis_mnemosyne_zettel_interview_recent(limit: int = 10):
+    from .metis_zettel import list_recent_interviews
+
+    conn = get_connection()
+    try:
+        return {"interviews": list_recent_interviews(conn, limit=limit)}
+    finally:
+        conn.close()
+
+
+@router.post("/mnemosyne/zettel/interview/start")
+def metis_mnemosyne_zettel_interview_start(payload: ZettelInterviewStartRequest):
+    from .metis_zettel import start_zettel_interview
+
+    conn = get_connection()
+    try:
+        return {"ok": True, "interview": start_zettel_interview(conn, deck=payload.deck, topic=payload.topic, bridge_ids=payload.bridge_ids)}
+    finally:
+        conn.close()
+
+
+@router.post("/mnemosyne/zettel/interview/{interview_id}/reply")
+def metis_mnemosyne_zettel_interview_reply(interview_id: int, payload: ZettelInterviewReplyRequest):
+    from .metis_zettel import reply_zettel_interview
+
+    conn = get_connection()
+    try:
+        return {"ok": True, "interview": reply_zettel_interview(conn, interview_id, answer=payload.answer, add_round=payload.add_round)}
+    except KeyError:
+        raise HTTPException(status_code=404, detail="Interview not found.")
+    finally:
+        conn.close()
+
+
+@router.post("/mnemosyne/zettel/interview/{interview_id}/extract")
+def metis_mnemosyne_zettel_interview_extract(interview_id: int):
+    from .metis_zettel import extract_zettel_interview
+
+    conn = get_connection()
+    try:
+        return {"ok": True, "interview": extract_zettel_interview(conn, interview_id)}
+    except KeyError:
+        raise HTTPException(status_code=404, detail="Interview not found.")
+    finally:
+        conn.close()
+
+
+@router.post("/mnemosyne/zettel/interview/{interview_id}/commit")
+def metis_mnemosyne_zettel_interview_commit(interview_id: int, payload: ZettelInterviewCommitRequest):
+    from .metis_zettel import commit_zettel_drafts
+
+    conn = get_connection()
+    try:
+        return commit_zettel_drafts(conn, interview_id, payload.drafts)
+    except KeyError:
+        raise HTTPException(status_code=404, detail="Interview not found.")
     finally:
         conn.close()

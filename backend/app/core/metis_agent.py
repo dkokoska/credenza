@@ -179,8 +179,41 @@ def build_metis_system_instruction(
     user_message: str = "",
 ) -> str:
     from .metis_memory import retrieve_relevant_memories
+    from .metis_mnemosyne import (
+        format_activity_for_prompt,
+        format_due_decisions_for_prompt,
+        format_pushback_for_prompt,
+        format_recent_episodes_for_prompt,
+    )
+    from .metis_sleep_v2 import format_pocket_briefs_for_prompt
 
     alpha_unlocked = is_alpha_unlocked_in_context()
+    episodes_block = ""
+    mnemo_decisions_block = ""
+    activity_trail_block = ""
+    pushback_block = ""
+    pocket_brief_block = ""
+    try:
+        episodes_block = format_recent_episodes_for_prompt(conn, days=7)
+    except Exception:
+        episodes_block = ""
+    try:
+        mnemo_decisions_block = format_due_decisions_for_prompt(conn, limit=6)
+    except Exception:
+        mnemo_decisions_block = ""
+    try:
+        activity_trail_block = format_activity_for_prompt(conn, limit=6)
+    except Exception:
+        activity_trail_block = ""
+    if user_message:
+        try:
+            pushback_block = format_pushback_for_prompt(conn, user_message, active_context=active_context)
+        except Exception:
+            pushback_block = ""
+        try:
+            pocket_brief_block = format_pocket_briefs_for_prompt(conn, user_message, active_context=active_context)
+        except Exception:
+            pocket_brief_block = ""
     recall = retrieve_relevant_memories(
         conn,
         query_text=user_message,
@@ -197,7 +230,8 @@ def build_metis_system_instruction(
     def _fmt_mem(m: Dict[str, Any], prefix: str) -> str:
         tags = f" {{{m['entity_tags']}}}" if m.get("entity_tags") else ""
         rev = f" [review:{m['review_at']}]" if m.get("review_at") and not m.get("reviewed_at") else ""
-        return f"  {prefix} #{m['id']} [{m['category']}]{tags}{rev} {m['title']}: {m['content']}"
+        via = f" [via: {m['recalled_via']}]" if m.get("recalled_via") else ""
+        return f"  {prefix} #{m['id']} [{m['category']}]{tags}{rev}{via} {m['title']}: {m['content']}"
 
     mem_lines = [_fmt_mem(m, "*") for m in pinned_mems]
     mem_block = "\n".join(mem_lines) if mem_lines else "  (No pinned mentor memories saved yet.)"
@@ -401,11 +435,16 @@ def build_metis_system_instruction(
         f"LONG-TERM MENTOR MEMORIES (PINNED CORE):\n{mem_block}\n\n"
         f"ACTIVE REMINDERS & TO-DOS ({len(open_tasks)}):\n{task_block}\n\n"
         f"PENDING APPROVALS ({len(pending)}):\n{pending_block}\n\n"
+        + (f"\nRECENT DAILY EPISODES (LAST 7 DAYS — MNEMOSYNE):\n{episodes_block}\n" if episodes_block else "")
+        + (f"\nMNEMOSYNE DECISIONS & FOLLOW-THROUGH:\n{mnemo_decisions_block}\n" if mnemo_decisions_block else "")
         # Volatile per-turn state placed last to preserve llama.cpp / Ollama KV prefix caching
-        f"DESK PAD: {desk_pad_hint}\n"
+        + f"\nDESK PAD: {desk_pad_hint}\n"
         f"ACTIVE UI CONTEXT: {ctx_pairs or 'Credenza Suite'}\n"
         f"DESK TIMER: {timer_hint}\n"
         f"ACTIVE ARCADE GAME: {game_block}\n"
+        + (f"\nRECENT 48H SUITE ACTIVITY TRAIL:\n{activity_trail_block}\n" if activity_trail_block else "")
+        + (f"\nPLAYBOOK PUSHBACK — CHALLENGE WITH RECEIPTS:\n{pushback_block}\n" if pushback_block else "")
+        + (f"\nPRE-COMPUTED POCKET BRIEFS (SLEEP-TIME COMPUTE):\n{pocket_brief_block}\n" if pocket_brief_block else "")
         + (f"\nRECALLED CONTEXTUAL MEMORIES:\n{recalled_block}\n" if recalled_block else "")
         + (f"\nDUE DECISION REVIEWS (mention gently if relevant):\n{due_dec_block}\n" if due_dec_block else "")
         + (f"\n{live_transcript_block}\n" if live_transcript_block else "")

@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 import os
 import re
 import sqlite3
@@ -40,6 +40,76 @@ def _ma():
     return mod
 
 
+def _observed_date(d: date) -> date:
+    if d.weekday() == 5:
+        return d - timedelta(days=1)
+    if d.weekday() == 6:
+        return d + timedelta(days=1)
+    return d
+
+
+def _nth_weekday(year: int, month: int, weekday: int, n: int) -> date:
+    first = date(year, month, 1)
+    offset = (weekday - first.weekday()) % 7
+    return first + timedelta(days=offset + (n - 1) * 7)
+
+
+def _last_weekday(year: int, month: int, weekday: int) -> date:
+    if month == 12:
+        nxt = date(year + 1, 1, 1)
+    else:
+        nxt = date(year, month + 1, 1)
+    last = nxt - timedelta(days=1)
+    offset = (last.weekday() - weekday) % 7
+    return last - timedelta(days=offset)
+
+
+def _easter_sunday(year: int) -> date:
+    """Anonymous Gregorian algorithm (Meeus/Jones/Butcher) for Good Friday."""
+    a = year % 19
+    b = year // 100
+    c = year % 100
+    d = b // 4
+    e = b % 4
+    f = (b + 8) // 25
+    g = (b - f + 1) // 3
+    h = (19 * a + b - d - g + 15) % 30
+    i = c // 4
+    k = c % 4
+    l = (32 + 2 * e + 2 * i - h - k) % 7
+    m = (a + 11 * h + 22 * l) // 451
+    month = (h + l - 7 * m + 114) // 31
+    day = ((h + l - 7 * m + 114) % 31) + 1
+    return date(year, month, day)
+
+
+def _nyse_holidays(year: int) -> set[date]:
+    hols = {
+        _observed_date(date(year, 1, 1)),      # New Year's Day
+        _nth_weekday(year, 1, 0, 3),           # MLK Day
+        _nth_weekday(year, 2, 0, 3),           # Presidents' Day
+        _easter_sunday(year) - timedelta(days=2),  # Good Friday
+        _last_weekday(year, 5, 0),             # Memorial Day
+        _observed_date(date(year, 6, 19)),     # Juneteenth
+        _observed_date(date(year, 7, 4)),      # Independence Day
+        _nth_weekday(year, 9, 0, 1),           # Labor Day
+        _nth_weekday(year, 11, 3, 4),          # Thanksgiving
+        _observed_date(date(year, 12, 25)),    # Christmas
+    }
+    # If next year's Jan 1 falls on Saturday, Dec 31 of `year` is observed
+    nxt_ny = _observed_date(date(year + 1, 1, 1))
+    if nxt_ny.year == year:
+        hols.add(nxt_ny)
+    return hols
+
+
+def _is_us_market_day(d: date) -> bool:
+    """Self-contained NYSE trading day check (no dependency on app.apps.stocks)."""
+    if d.weekday() >= 5:
+        return False
+    return d not in _nyse_holidays(d.year)
+
+
 def run_metis_proactive_pulse(
     conn: sqlite3.Connection,
     *,
@@ -59,6 +129,7 @@ def run_metis_proactive_pulse(
 
     quiet = is_in_quiet_hours(cfg, now_utc=now_eff)
     today_et = et_now.strftime("%Y-%m-%d")
+    is_market_day = _is_us_market_day(et_now.date())
     created_nudges: List[Dict[str, Any]] = []
 
     # 0. Completed Desk Timer check (full suite only) + due reminders check
@@ -256,7 +327,7 @@ def run_metis_proactive_pulse(
         not force_brief
         and cfg.get("proactive_close_wrap", True)
         and not quiet
-        and et_now.weekday() <= 4
+        and is_market_day
         and past_close_time
     )
     if run_day_wrap:
@@ -277,8 +348,8 @@ def run_metis_proactive_pulse(
         except Exception:
             pass
 
-    # 1c. Portfolio Holding Guardrail Nudges
-    if not is_briefcase_standalone() and cfg.get("proactive_holding_alerts", True) and not quiet and not (force_brief and req_btype):
+    # 1c. Portfolio Holding Guardrail Nudges (market days only)
+    if not is_briefcase_standalone() and is_market_day and cfg.get("proactive_holding_alerts", True) and not quiet and not (force_brief and req_btype):
         try:
             for fl in _collect_holding_guardrails(conn)[:5]:
                 sym = str(fl["symbol"]).upper()
@@ -296,11 +367,10 @@ def run_metis_proactive_pulse(
         except Exception:
             pass
 
-    # 2. Pre-Buy Zone Nudges (quiet-hours gated + 72h per-ticker cooldown)
-    if not is_briefcase_standalone() and cfg.get("proactive_prebuy_alerts", True) and not quiet and not (force_brief and req_btype):
+    # 2. Pre-Buy Zone Nudges (market days only, quiet-hours gated, 24h cross-dedup, grouped near-entry)
+    if not is_briefcase_standalone() and is_market_day and cfg.get("proactive_prebuy_alerts", True) and not quiet and not (force_brief and req_btype):
         try:
             from ..apps.stocks.prebuy import get_prebuy_summary
-
             from ..apps.stocks.db import alpha_conn_for
 
             with alpha_conn_for(conn) as aconn:
@@ -309,8 +379,8 @@ def run_metis_proactive_pulse(
             for it in in_zone[:5]:
                 sym = str(it["symbol"]).upper()
                 if (
-                    has_recent_nudge_matching(conn, f"prebuy:{sym}:%", hours=24, now_utc=now_eff)
-                    or has_recent_nudge_matching(conn, f"prebuy_near:{sym}:%", hours=24, now_utc=now_eff)
+                    has_recent_nudge_matching(conn, f"prebuy:%{sym}%", hours=24, now_utc=now_eff)
+                    or has_recent_nudge_matching(conn, f"prebuy_near:%{sym}%", hours=24, now_utc=now_eff)
                 ):
                     continue
                 pt_sum = str(it.get("model_pt_summary") or "").strip()
@@ -330,13 +400,19 @@ def run_metis_proactive_pulse(
             near_zone = [
                 it for it in (pb.get("items") or []) if it.get("near_buy_zone") and not it.get("in_buy_zone")
             ]
-            for it in near_zone[:5]:
+            eligible_near: List[Dict[str, Any]] = []
+            for it in near_zone[:6]:
                 sym = str(it["symbol"]).upper()
                 if (
-                    has_recent_nudge_matching(conn, f"prebuy_near:{sym}:%", hours=24, now_utc=now_eff)
-                    or has_recent_nudge_matching(conn, f"prebuy:{sym}:%", hours=24, now_utc=now_eff)
+                    has_recent_nudge_matching(conn, f"prebuy_near:%{sym}%", hours=24, now_utc=now_eff)
+                    or has_recent_nudge_matching(conn, f"prebuy:%{sym}%", hours=24, now_utc=now_eff)
                 ):
                     continue
+                eligible_near.append(it)
+
+            if len(eligible_near) == 1:
+                it = eligible_near[0]
+                sym = str(it["symbol"]).upper()
                 gap_v = float(it.get("pct_to_entry") or 0.0)
                 pt_sum = str(it.get("model_pt_summary") or "").strip()
                 pt_suffix = f" {pt_sum}." if pt_sum else ""
@@ -351,11 +427,28 @@ def run_metis_proactive_pulse(
                 )
                 if nudge:
                     created_nudges.append(nudge)
+            elif len(eligible_near) >= 2:
+                syms = [str(it["symbol"]).upper() for it in eligible_near]
+                lines = [
+                    f"• {str(it['symbol']).upper()} ${float(it.get('price') or 0):.2f} vs ${float(it.get('target_entry') or 0):.2f} (+{float(it.get('pct_to_entry') or 0.0):.1f}%)"
+                    for it in eligible_near
+                ]
+                nudge = add_nudge_if_new(
+                    conn,
+                    dedup_key=f"prebuy_near:{','.join(syms)}:{today_et}",
+                    category="prebuy",
+                    severity="medium",
+                    title=f"Pre-Buy Near Entry ({len(eligible_near)}): {', '.join(syms[:4])}",
+                    body="\n".join(lines),
+                    action_hash="#/prebuy",
+                )
+                if nudge:
+                    created_nudges.append(nudge)
         except Exception:
             pass
 
-    # 2b. 2-5D Tactical Market Extreme & Stabilized Bargain Radar Nudges
-    if not is_briefcase_standalone() and cfg.get("proactive_prebuy_alerts", True) and not quiet and not (force_brief and req_btype):
+    # 2b. 2-5D Tactical Market Extreme & Stabilized Bargain Radar Nudges (market days only)
+    if not is_briefcase_standalone() and is_market_day and cfg.get("proactive_prebuy_alerts", True) and not quiet and not (force_brief and req_btype):
         try:
             from ..apps.stocks.markets import get_cached_markets_state
             from ..apps.stocks.tactical import compute_tactical_horizon, scan_bargain_radar
@@ -616,6 +709,8 @@ def run_metis_proactive_pulse(
                     now_utc=now_eff,
                 )
                 for shock in shocks[:2]:
+                    if count_nudges_matching(conn, f"sitroom_odds:%:{today_et}", category="sitroom_odds_shock") >= 3:
+                        break
                     mid = str(shock.get("market_id") or "")
                     if not mid or has_recent_nudge_matching(conn, f"sitroom_odds:{mid}:%", hours=24, now_utc=now_eff):
                         continue

@@ -15,7 +15,6 @@ import {
 } from "lucide-react";
 import { coreApi } from "../api";
 import { OPTIONAL_APP_PLUGINS } from "../plugins";
-import { APP_REGISTRY } from "../registry";
 import type { ClipItem } from "../types";
 
 const FILTER_TABS: ReadonlyArray<{ id: string; label: string }> = [
@@ -42,7 +41,7 @@ const APP_BADGE_LABELS: Record<string, string> = {
 };
 
 function getAppBadgeLabel(id: string): string {
-  return APP_BADGE_LABELS[id] ?? APP_REGISTRY.find((a) => a.id === id)?.name ?? id;
+  return APP_BADGE_LABELS[id] ?? OPTIONAL_APP_PLUGINS.find((p) => p.id === id)?.manifest.name ?? id;
 }
 
 interface ClipInboxDrawerProps {

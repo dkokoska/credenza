@@ -150,6 +150,51 @@ def parse_ritual_intent(message: str) -> Optional[Dict[str, Any]]:
             return {"ritual": "sleep", "until_hour_et": 7}
         if cmd == "wake":
             return {"ritual": "wake"}
+        if cmd == "handoff":
+            if not arg:
+                return None
+            use_gemini = bool(re.search(r"(?:^|\s)--gemini(?:\s|$)", arg, flags=re.IGNORECASE))
+            brief = re.sub(r"(?:^|\s)--gemini(?:\s|$)", " ", arg, flags=re.IGNORECASE).strip()
+            if not brief:
+                return None
+            return {"ritual": "handoff", "prompt": brief, "engine": "gemini" if use_gemini else "local"}
+        if cmd == "dream":
+            return {"ritual": "dream"}
+        if cmd == "closeout":
+            return {"ritual": "closeout"}
+        if cmd == "decide":
+            if not arg:
+                return None
+            review_days = 14
+            m_in = re.search(r"\s+in\s+(\d{1,3})\s*d(?:ays?)?\s*$", arg, flags=re.IGNORECASE)
+            title = arg
+            if m_in:
+                review_days = max(1, min(365, int(m_in.group(1))))
+                title = arg[: m_in.start()].strip()
+            if not title:
+                return None
+            return {"ritual": "decide", "title": title, "review_days": review_days}
+        if cmd == "resume":
+            return {"ritual": "resume"}
+        if cmd == "challenge":
+            if not arg:
+                return None
+            return {"ritual": "challenge", "text": arg}
+        if cmd == "huddle":
+            return {"ritual": "huddle"}
+        if cmd == "run":
+            if not arg:
+                return None
+            parts = arg.split(None, 1)
+            slug = parts[0].strip().lower()
+            target = parts[1].strip() if len(parts) > 1 else ""
+            return {"ritual": "run_playbook", "slug": slug, "target": target}
+        if cmd == "nightmare":
+            return {"ritual": "nightmare"}
+        if cmd == "briefs":
+            return {"ritual": "briefs"}
+        if cmd == "seed":
+            return {"ritual": "seed_zettel", "topic": arg}
         return None
 
     # 2. Natural language phrases (strip optional "Metis, " prefix and trailing punctuation)
@@ -226,6 +271,67 @@ def parse_ritual_intent(message: str) -> Optional[Dict[str, Any]]:
         low,
     ):
         return {"ritual": "wake"}
+
+    # Async Handoff ("Desk Memo")
+    m_ho = re.match(
+        r"^(?:go\s+look\s+into|look\s+into|leave\s+(?:me\s+)?a\s+memo\s+(?:on|about)|research\s+in\s+the\s+background\s+(?:on|about)?|hand\s*off)\s+(.+)$",
+        text,
+        flags=re.IGNORECASE,
+    )
+    if m_ho:
+        raw_brief = m_ho.group(1).strip()
+        use_gemini = bool(re.search(r"\b(?:with|using)\s+gemini\b", raw_brief, flags=re.IGNORECASE))
+        brief = re.sub(r"\s*\b(?:with|using)\s+gemini\b\s*", " ", raw_brief, flags=re.IGNORECASE).strip()
+        brief = _TRAILING_PUNCT_RE.sub("", brief).strip()
+        if len(brief) >= 4:
+            return {"ritual": "handoff", "prompt": brief, "engine": "gemini" if use_gemini else "local"}
+
+    # Decision Log
+    m_dec = re.match(
+        r"^(?:log\s+decision|track\s+decision|record\s+decision)[:\s]+(.+)$",
+        text,
+        flags=re.IGNORECASE,
+    )
+    if m_dec:
+        raw_dec = m_dec.group(1).strip()
+        review_days = 14
+        m_in = re.search(r"\s+in\s+(\d{1,3})\s*d(?:ays?)?\s*$", raw_dec, flags=re.IGNORECASE)
+        if m_in:
+            review_days = max(1, min(365, int(m_in.group(1))))
+            raw_dec = raw_dec[: m_in.start()].strip()
+        raw_dec = _TRAILING_PUNCT_RE.sub("", raw_dec).strip()
+        if raw_dec:
+            return {"ritual": "decide", "title": raw_dec, "review_days": review_days}
+
+    # Resume ("pick up where I left off")
+    if re.match(
+        r"^(?:pick\s+up\s+where\s+i\s+left\s+off|where\s+did\s+i\s+leave\s+off|what\s+was\s+i\s+working\s+on|resume\s+work)$",
+        low,
+    ):
+        return {"ritual": "resume"}
+
+    # Challenge / Pushback against saved rules
+    m_chal = re.match(
+        r"^(?:challenge\s+me\s+on|push\s+back\s+on|stress[-\s]*test|check\s+my\s+rules\s+on)\s+(.+)$",
+        text,
+        flags=re.IGNORECASE,
+    )
+    if m_chal:
+        target = _TRAILING_PUNCT_RE.sub("", m_chal.group(1).strip()).strip()
+        if target:
+            return {"ritual": "challenge", "text": target}
+
+    # Morning Huddle
+    if re.match(
+        r"^(?:(?:morning|daily|60[-\s]*(?:second|sec))\s+huddle|let'?s\s+huddle|give\s+me\s+my\s+huddle)$",
+        low,
+    ):
+        return {"ritual": "huddle"}
+
+    # Procedural Playbook runner
+    m_pb = re.match(r"^run\s+(?:the\s+)?playbook\s+([a-z0-9_-]+)(?:\s+(?:on|for)\s+(.+))?$", text, flags=re.IGNORECASE)
+    if m_pb:
+        return {"ritual": "run_playbook", "slug": m_pb.group(1).lower(), "target": (m_pb.group(2) or "").strip()}
 
     return None
 
@@ -746,6 +852,419 @@ def _handle_wake(
     return f"I'm awake — restored **{lbl}** mode and cleared manual sleep.", ["/catchup", "/dj coding", "/sleep"]
 
 
+def _handle_handoff(
+    conn: sqlite3.Connection,
+    intent: Dict[str, Any],
+    cards: Dict[str, Dict[str, Any]],
+    tool_steps: List[Dict[str, Any]],
+) -> tuple[str, List[str]]:
+    from .metis_mnemosyne import create_handoff
+
+    prompt = str(intent.get("prompt") or "").strip()
+    engine = "gemini" if intent.get("engine") == "gemini" else "local"
+    ho = create_handoff(conn, prompt=prompt, engine=engine, source_channel="chat", auto_start=True)
+    eng_label = "Gemini Cloud" if engine == "gemini" else "Local 4090"
+    add_action_card(
+        cards,
+        {
+            "id": f"mnemosyne-handoff-{ho.get('id')}",
+            "title": f"Handoff Queued · {eng_label}",
+            "subtitle": str(ho.get("title") or prompt)[:80],
+            "badge": "Memo",
+            "action_hash": "#/metis?tab=memory&sub=handoffs",
+        },
+    )
+    tool_steps.append(
+        {
+            "tool": "ritual_handoff",
+            "status": "ok",
+            "summary": f"Queued async memo #{ho.get('id')} ({eng_label})",
+            "duration_ms": 0.0,
+        }
+    )
+    return (
+        f"On it — queued a background memo on **{eng_label}**: *\"{ho.get('title') or prompt}\"*.\n\nI'll drop a notification and save the full brief under **Mnemosyne → Handoffs** as soon as it's ready.",
+        ["/dream", "/closeout", "/tasks"],
+    )
+
+
+def _handle_dream(
+    conn: sqlite3.Connection,
+    cards: Dict[str, Dict[str, Any]],
+    tool_steps: List[Dict[str, Any]],
+) -> tuple[str, List[str]]:
+    from .metis_mnemosyne import run_metis_dream
+
+    res = run_metis_dream(conn, force=True)
+    dream = res.get("dream") or {}
+    conns = dream.get("connections") or []
+    add_action_card(
+        cards,
+        {
+            "id": f"mnemosyne-dream-{dream.get('id')}",
+            "title": f"Dream · {dream.get('title') or 'New Pass'}",
+            "subtitle": f"{len(conns)} lateral connection(s) at temp {dream.get('temperature', 1.05)}",
+            "badge": "Dream",
+            "action_hash": "#/metis?tab=memory&sub=dreams",
+        },
+    )
+    tool_steps.append(
+        {
+            "tool": "ritual_dream",
+            "status": "ok",
+            "summary": f"Generated {len(conns)} dream connection(s)",
+            "duration_ms": 0.0,
+        }
+    )
+    bullets = "\n".join(f"- **{c.get('title')}** — {c.get('insight')}" for c in conns[:3])
+    return (
+        f"**{dream.get('title') or 'Dream Pass'}**\n\n{bullets or 'Dream saved.'}\n\nOpen **Mnemosyne → Dreams** to debate, hand off, or inspect source receipts.",
+        ["/closeout", "/catchup", "/tasks"],
+    )
+
+
+def _handle_closeout(
+    conn: sqlite3.Connection,
+    cards: Dict[str, Dict[str, Any]],
+    tool_steps: List[Dict[str, Any]],
+) -> tuple[str, List[str]]:
+    from .metis_mnemosyne import run_evening_closeout
+
+    res = run_evening_closeout(conn, force=True)
+    ep = res.get("episode") or {}
+    add_action_card(
+        cards,
+        {
+            "id": f"mnemosyne-episode-{ep.get('episode_date')}",
+            "title": f"Closeout · {ep.get('title') or 'Today'}",
+            "subtitle": f"Episode {ep.get('episode_date') or ''}",
+            "badge": "Episode",
+            "action_hash": "#/metis?tab=memory&sub=episodes",
+        },
+    )
+    tool_steps.append(
+        {
+            "tool": "ritual_closeout",
+            "status": "ok",
+            "summary": f"Saved episode for {ep.get('episode_date')}",
+            "duration_ms": 0.0,
+        }
+    )
+    return (
+        f"**{ep.get('title') or 'Evening Closeout'}**\n\n{ep.get('narrative') or 'Closeout saved.'}\n\nSaved to **Mnemosyne → Episodes** (rolled into my memory for the next 7 days).",
+        ["/dream", "/catchup", "/tasks"],
+    )
+
+
+def _handle_decide(
+    conn: sqlite3.Connection,
+    intent: Dict[str, Any],
+    cards: Dict[str, Dict[str, Any]],
+    tool_steps: List[Dict[str, Any]],
+) -> tuple[str, List[str]]:
+    from .metis_mnemosyne import create_decision
+
+    dec = create_decision(
+        conn,
+        title=str(intent.get("title") or "").strip(),
+        source="chat",
+        review_days=int(intent.get("review_days") or 14),
+    )
+    sym = dec.get("symbol") or ""
+    px_part = f" · entry ${dec['entry_price']:.2f}" if dec.get("entry_price") is not None else ""
+    add_action_card(
+        cards,
+        {
+            "id": f"mnemosyne-decision-{dec.get('id')}",
+            "title": f"Decision Logged · {sym or 'Suite'}",
+            "subtitle": f"Review {dec.get('review_at')}{px_part}",
+            "badge": "Decision",
+            "action_hash": "#/metis?tab=memory&sub=decisions",
+        },
+    )
+    tool_steps.append(
+        {
+            "tool": "ritual_decide",
+            "status": "ok",
+            "summary": f"Logged decision #{dec.get('id')} (review {dec.get('review_at')})",
+            "duration_ms": 0.0,
+        }
+    )
+    return (
+        f"Logged Decision Card **#{dec.get('id')}**: *{dec.get('title')}*{px_part}\n\nI'll check back on **{dec.get('review_at')}** under **Mnemosyne → Decisions**.",
+        ["/resume", "/dream", "/tasks"],
+    )
+
+
+def _handle_resume(
+    conn: sqlite3.Connection,
+    cards: Dict[str, Dict[str, Any]],
+    tool_steps: List[Dict[str, Any]],
+) -> tuple[str, List[str]]:
+    from .metis_mnemosyne import build_resume_digest
+
+    digest = build_resume_digest(conn)
+    for ev in (digest.get("recent_events") or [])[:2]:
+        if ev.get("action_hash"):
+            add_action_card(
+                cards,
+                {
+                    "id": f"resume-ev-{ev.get('id')}",
+                    "title": str(ev.get("title") or "Resume")[:70],
+                    "subtitle": f"{ev.get('app_id')} · {ev.get('kind')}",
+                    "badge": "Trail",
+                    "action_hash": str(ev["action_hash"]),
+                },
+            )
+    if digest.get("due_decisions"):
+        add_action_card(
+            cards,
+            {
+                "id": "resume-decisions",
+                "title": f"{len(digest['due_decisions'])} Decision(s) Due",
+                "subtitle": "Review live deltas & outcomes",
+                "badge": "Review",
+                "action_hash": "#/metis?tab=memory&sub=decisions",
+            },
+        )
+    tool_steps.append(
+        {
+            "tool": "ritual_resume",
+            "status": "ok",
+            "summary": f"Loaded {len(digest.get('recent_events') or [])} trail item(s) & live suite pulse",
+            "duration_ms": 0.0,
+        }
+    )
+    return str(digest.get("summary_markdown") or "Clean slate."), ["/closeout", "/dream", "/tasks"]
+
+
+def _handle_challenge(
+    conn: sqlite3.Connection,
+    intent: Dict[str, Any],
+    active_context: Optional[Dict[str, Any]],
+    cards: Dict[str, Dict[str, Any]],
+    tool_steps: List[Dict[str, Any]],
+) -> tuple[str, List[str]]:
+    from .metis_mnemosyne import evaluate_playbook_pushback
+
+    target = str(intent.get("text") or "").strip()
+    res = evaluate_playbook_pushback(conn, target, active_context=active_context)
+    flags = res.get("flags") or []
+    rules = res.get("matched_rules") or []
+    syms = res.get("symbols") or []
+
+    add_action_card(
+        cards,
+        {
+            "id": "challenge-debate",
+            "title": f"Debate: {target[:48]}",
+            "subtitle": f"{len(flags)} rule friction flag(s) found",
+            "badge": "Debate",
+            "action_hash": f"#/metis?tab=debate&mode={'stock' if syms else 'open'}&symbol={syms[0] if syms else ''}&topic={quote(target[:80])}",
+        },
+    )
+    tool_steps.append(
+        {
+            "tool": "ritual_challenge",
+            "status": "ok",
+            "summary": f"Checked rules & Playbook ({len(flags)} flag(s), {len(rules)} rule(s))",
+            "duration_ms": 0.0,
+        }
+    )
+
+    lines = [f"**Playbook Pushback Check:** *{target}*"]
+    if flags:
+        lines.append("\n**Friction Flags:**")
+        for f in flags:
+            icon = "🔴" if f["severity"] == "high" else "🟡"
+            lines.append(f"- {icon} **{f['rule_title']}:** {f['message']}")
+    else:
+        lines.append("\nNo hard rule conflicts tripped — double-check your invalidation price and opportunity cost before committing.")
+
+    if rules:
+        lines.append("\n**Matched Saved Rules:**")
+        for r in rules[:4]:
+            lines.append(f"- **{r['title']}** *({r['category']})*")
+
+    return "\n".join(lines), ["/decide " + target[:28], "/debate " + target[:28], "/resume"]
+
+
+def _handle_huddle(
+    conn: sqlite3.Connection,
+    cards: Dict[str, Dict[str, Any]],
+    tool_steps: List[Dict[str, Any]],
+) -> tuple[str, List[str]]:
+    from .metis_mnemosyne import build_morning_huddle
+
+    huddle = build_morning_huddle(conn)
+    bullets = huddle.get("bullets") or []
+    for b in bullets[:2]:
+        if b.get("action_hash"):
+            add_action_card(
+                cards,
+                {
+                    "id": str(b["id"]),
+                    "title": str(b["label"]),
+                    "subtitle": str(b["detail"])[:72],
+                    "badge": "Huddle",
+                    "action_hash": str(b["action_hash"]),
+                },
+            )
+    tool_steps.append(
+        {
+            "tool": "ritual_huddle",
+            "status": "ok",
+            "summary": f"Assembled {len(bullets)}-point 60s Morning Huddle",
+            "duration_ms": 0.0,
+        }
+    )
+    return str(huddle.get("summary_markdown") or "All quiet."), ["/resume", "/dream", "/tasks"]
+
+
+def _handle_run_playbook(
+    conn: sqlite3.Connection,
+    intent: Dict[str, Any],
+    cards: Dict[str, Dict[str, Any]],
+    tool_steps: List[Dict[str, Any]],
+) -> tuple[str, List[str]]:
+    from .metis_sleep_v2 import run_playbook
+
+    slug = str(intent.get("slug") or "").strip()
+    target = str(intent.get("target") or "").strip()
+    try:
+        res = run_playbook(conn, slug, target=target, source_channel="chat", auto_start=True)
+    except ValueError as exc:
+        return f"Couldn't run playbook: {exc}", ["/huddle", "/handoff ", "/tasks"]
+    pb = res["playbook"]
+    ho = res["handoff"]
+    add_action_card(
+        cards,
+        {
+            "id": f"playbook-ho-{ho.get('id')}",
+            "title": f"Playbook · {pb['name']}",
+            "subtitle": target or "Running in background",
+            "badge": "Playbook",
+            "action_hash": "#/metis?tab=memory&sub=handoffs",
+        },
+    )
+    tool_steps.append(
+        {
+            "tool": "ritual_run_playbook",
+            "status": "ok",
+            "summary": f"Queued playbook '{pb['slug']}' as handoff #{ho.get('id')}",
+            "duration_ms": 0.0,
+        }
+    )
+    return (
+        f"Running playbook **{pb['name']}**" + (f" on **{target}**" if target else "") + " in the background.\n\nFind the completed memo under **Mnemosyne → Handoffs**.",
+        ["/huddle", "/nightmare", "/tasks"],
+    )
+
+
+def _handle_nightmare(
+    conn: sqlite3.Connection,
+    cards: Dict[str, Dict[str, Any]],
+    tool_steps: List[Dict[str, Any]],
+) -> tuple[str, List[str]]:
+    from .metis_sleep_v2 import run_adversarial_nightmare
+
+    res = run_adversarial_nightmare(conn, force=True)
+    nm = res.get("nightmare") or {}
+    add_action_card(
+        cards,
+        {
+            "id": f"nightmare-{nm.get('id')}",
+            "title": f"Nightmare · {nm.get('title') or 'Stress Test'}",
+            "subtitle": "Open Mnemosyne → Dreams → Nightmares",
+            "badge": "Stress",
+            "action_hash": "#/metis?tab=memory&sub=dreams",
+        },
+    )
+    tool_steps.append(
+        {
+            "tool": "ritual_nightmare",
+            "status": "ok",
+            "summary": f"Generated adversarial stress-test '{nm.get('title')}'",
+            "duration_ms": 0.0,
+        }
+    )
+    return (
+        f"**Adversarial Nightmare: {nm.get('title')}**\n\n{nm.get('shock_scenario')}\n\nOpen **Mnemosyne → Dreams → Nightmares** to inspect vulnerabilities & debate mitigations.",
+        ["/debate " + str(nm.get("debate_topic") or "stress test")[:32], "/huddle", "/dream"],
+    )
+
+
+def _handle_seed_zettel(
+    conn: sqlite3.Connection,
+    intent: Dict[str, Any],
+    cards: Dict[str, Dict[str, Any]],
+    ui_commands: List[Dict[str, Any]],
+    tool_steps: List[Dict[str, Any]],
+) -> tuple[str, List[str]]:
+    topic = str(intent.get("topic") or "").strip()
+    target_hash = "#/metis?tab=memory&sub=memory&seed=" + (quote(topic) if topic else "1")
+    ui_commands.append(
+        push_ui_command({"type": "navigate_main", "hash": target_hash, "target_screen": "metis"})
+    )
+    add_action_card(
+        cards,
+        {
+            "id": "zettel-interview",
+            "title": "Zettel Interview Stage",
+            "subtitle": f"Topic: {topic}" if topic else "Pick a deck to start a 3-round session",
+            "badge": "Zettelkasten",
+            "action_hash": target_hash,
+        },
+    )
+    tool_steps.append(
+        {
+            "tool": "open_zettel_interview",
+            "args": {"topic": topic},
+            "ok": True,
+            "summary": "Opened Zettel Interview Stage",
+        }
+    )
+    msg = (
+        f"Opening the **Zettel Interview Stage**"
+        + (f" seeded with **{topic}**" if topic else "")
+        + ". Answer 3 quick rounds and I'll distill atomic slips straight into your Zettelkasten."
+    )
+    return msg, ["/huddle", "/dream"]
+
+
+def _handle_briefs(
+    conn: sqlite3.Connection,
+    cards: Dict[str, Dict[str, Any]],
+    tool_steps: List[Dict[str, Any]],
+) -> tuple[str, List[str]]:
+    from .metis_sleep_v2 import run_sleep_pocket_briefs
+
+    res = run_sleep_pocket_briefs(conn, force=False)
+    briefs = res.get("briefs") or []
+    add_action_card(
+        cards,
+        {
+            "id": "mnemosyne-briefs",
+            "title": f"{len(briefs)} Pocket Brief(s)",
+            "subtitle": "Sleep-Time pre-computed setups",
+            "badge": "Briefs",
+            "action_hash": "#/metis?tab=memory&sub=episodes",
+        },
+    )
+    tool_steps.append(
+        {
+            "tool": "ritual_briefs",
+            "status": "ok",
+            "summary": f"Loaded {len(briefs)} pocket brief(s)",
+            "duration_ms": 0.0,
+        }
+    )
+    if not briefs:
+        return "No Pocket Briefs ready yet — none of your tracked names have earnings <7d, buy-zone hits, or due decisions.", ["/huddle", "/dream"]
+    lines = ["**Pre-Computed Pocket Briefs:**"] + [f"- **{b['title']}** — {b['summary']}" for b in briefs[:4]]
+    return "\n".join(lines), ["/huddle", "/challenge ", "/resume"]
+
+
 def try_fast_path_ritual(
     conn: sqlite3.Connection,
     message: str,
@@ -785,6 +1304,28 @@ def try_fast_path_ritual(
         reply_text, quick_replies = _handle_sleep(conn, intent, cards, ui_commands, tool_steps)
     elif ritual == "wake":
         reply_text, quick_replies = _handle_wake(conn, cards, ui_commands, tool_steps)
+    elif ritual == "handoff":
+        reply_text, quick_replies = _handle_handoff(conn, intent, cards, tool_steps)
+    elif ritual == "dream":
+        reply_text, quick_replies = _handle_dream(conn, cards, tool_steps)
+    elif ritual == "closeout":
+        reply_text, quick_replies = _handle_closeout(conn, cards, tool_steps)
+    elif ritual == "decide":
+        reply_text, quick_replies = _handle_decide(conn, intent, cards, tool_steps)
+    elif ritual == "resume":
+        reply_text, quick_replies = _handle_resume(conn, cards, tool_steps)
+    elif ritual == "challenge":
+        reply_text, quick_replies = _handle_challenge(conn, intent, active_context, cards, tool_steps)
+    elif ritual == "huddle":
+        reply_text, quick_replies = _handle_huddle(conn, cards, tool_steps)
+    elif ritual == "run_playbook":
+        reply_text, quick_replies = _handle_run_playbook(conn, intent, cards, tool_steps)
+    elif ritual == "nightmare":
+        reply_text, quick_replies = _handle_nightmare(conn, cards, tool_steps)
+    elif ritual == "briefs":
+        reply_text, quick_replies = _handle_briefs(conn, cards, tool_steps)
+    elif ritual == "seed_zettel":
+        reply_text, quick_replies = _handle_seed_zettel(conn, intent, cards, ui_commands, tool_steps)
     else:
         return None
 

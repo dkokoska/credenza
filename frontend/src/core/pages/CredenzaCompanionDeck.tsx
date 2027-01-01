@@ -1389,6 +1389,7 @@ export const CredenzaCompanionDeck: React.FC<Props> = ({ hash, onNavigateHash })
                 onFocusAvatarStage={() => setLeftPaneMode("metis")}
                 onDebateStageChange={setDebateStageState}
                 debatePrefill={debatePrefill}
+                hideNudgeBanner
               />
             </section>
 

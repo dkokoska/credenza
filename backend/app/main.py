@@ -1,5 +1,5 @@
 import asyncio
-from contextlib import asynccontextmanager
+from contextlib import AsyncExitStack, asynccontextmanager
 from datetime import datetime, timezone
 import logging
 logging.getLogger("yfinance").setLevel(logging.CRITICAL)
@@ -108,15 +108,21 @@ async def lifespan(app: FastAPI):
     telegram_task = None if testing_mode else start_telegram_poller()
     backup_task = None if testing_mode else start_backup_scheduler()
     register_runtime_handles(scheduler_tasks, telegram_task, running=not testing_mode)
-    try:
-        yield
-    finally:
-        clear_runtime_handles()
-        await stop_backup_scheduler(backup_task)
-        await stop_telegram_poller(telegram_task)
-        await stop_background_scheduler(scheduler_tasks)
-        clear_firetv_sessions()
-        clear_googletv_sessions()
+    async with AsyncExitStack() as exit_stack:
+        if _MNEMOSYNE_MCP_INSTANCE is not None:
+            try:
+                await exit_stack.enter_async_context(_MNEMOSYNE_MCP_INSTANCE.session_manager.run())
+            except Exception as exc:
+                logger.warning("Mnemosyne MCP session_manager skipped: %s", exc)
+        try:
+            yield
+        finally:
+            clear_runtime_handles()
+            await stop_backup_scheduler(backup_task)
+            await stop_telegram_poller(telegram_task)
+            await stop_background_scheduler(scheduler_tasks)
+            clear_firetv_sessions()
+            clear_googletv_sessions()
 
 
 app = FastAPI(title="Credenza API", version="1.0.0", lifespan=lifespan)
@@ -244,6 +250,16 @@ def health():
     return get_health_payload()
 
 
+_MNEMOSYNE_MCP_INSTANCE = None
+try:
+    from .core.metis_mcp import create_mnemosyne_mcp_http_app, mcp as _mnemo_mcp
+
+    _MNEMOSYNE_MCP_INSTANCE = _mnemo_mcp
+    app.mount("/mcp/mnemosyne", create_mnemosyne_mcp_http_app())
+except Exception as _mcp_exc:
+    logger.warning("Mnemosyne MCP HTTP mount disabled: %s", _mcp_exc)
+
+
 FRONTEND_DIST = Path(__file__).resolve().parent.parent.parent / "frontend" / "dist"
 if FRONTEND_DIST.exists():
     assets_dir = FRONTEND_DIST / "assets"
@@ -254,7 +270,7 @@ if FRONTEND_DIST.exists():
 
     @app.get("/{full_path:path}", include_in_schema=False)
     def serve_spa(full_path: str):
-        if full_path == "api" or full_path.startswith("api/"):
+        if full_path == "api" or full_path.startswith("api/") or full_path == "mcp" or full_path.startswith("mcp/"):
             raise HTTPException(status_code=404, detail="Not found")
         if full_path:
             candidate = (_dist_root / full_path).resolve()

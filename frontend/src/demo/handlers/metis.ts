@@ -30,6 +30,15 @@ interface MetisDemoState {
   config: MetisConfig;
   timer: MetisDeskTimerState;
   desk_pad: MetisDeskPadState;
+  desk_pad_notes?: Array<{
+    id: number;
+    title: string;
+    content: string;
+    char_count: number;
+    line_count: number;
+    created_at: string;
+    updated_at: string;
+  }>;
   pending_actions: MetisPendingAction[];
   nudges: Array<{
     id: number;
@@ -1319,6 +1328,79 @@ export function handleMetisDemoRequest(req: DemoParsedRequest): unknown | undefi
       return { ok: true, pad: st.desk_pad };
     }
     return st.desk_pad;
+  }
+
+  if (path === "/api/metis/desk-pad/notes" || path.startsWith("/api/metis/desk-pad/notes/")) {
+    if (!Array.isArray(st.desk_pad_notes)) {
+      const sample = "## Weekly Check-In\n- [ ] Review watchlist strikes\n- [x] Verify **Target Lock** weights";
+      st.desk_pad_notes = [
+        {
+          id: 1,
+          title: "Weekly Check-In",
+          content: sample,
+          char_count: sample.length,
+          line_count: sample.split("\n").length,
+          created_at: nowIso(),
+          updated_at: nowIso(),
+        },
+      ];
+      saveMetisState(st);
+    }
+    if (path.startsWith("/api/metis/desk-pad/notes/") && method === "DELETE") {
+      const id = Number(path.split("/").pop());
+      const before = st.desk_pad_notes.length;
+      st.desk_pad_notes = st.desk_pad_notes.filter((n) => n.id !== id);
+      saveMetisState(st);
+      return { ok: before !== st.desk_pad_notes.length, deleted: before !== st.desk_pad_notes.length };
+    }
+    if (method === "POST") {
+      const p = body as { title?: string; content?: string; note_id?: number | null; clear_pad?: boolean };
+      const text = (p.content || "").trim() ? String(p.content) : st.desk_pad.content;
+      const derived =
+        (p.title || "").trim() ||
+        text
+          .split(/\r?\n/)
+          .map((ln) => ln.trim().replace(/^(?:#{1,6}\s+|[-*•]\s+\[[ xX]\]\s+|[-*•]\s+|>\s+)/, "").trim())
+          .find(Boolean) ||
+        "Desk Pad Note";
+      const now = nowIso();
+      let note = p.note_id ? st.desk_pad_notes.find((n) => n.id === p.note_id) : undefined;
+      if (note) {
+        note.title = derived.slice(0, 120);
+        note.content = text;
+        note.char_count = text.length;
+        note.line_count = text ? text.split("\n").length : 0;
+        note.updated_at = now;
+      } else {
+        const nextId = st.desk_pad_notes.reduce((m, n) => Math.max(m, n.id), 0) + 1;
+        note = {
+          id: nextId,
+          title: derived.slice(0, 120),
+          content: text,
+          char_count: text.length,
+          line_count: text ? text.split("\n").length : 0,
+          created_at: now,
+          updated_at: now,
+        };
+        st.desk_pad_notes.unshift(note);
+      }
+      let clearedPad: MetisDeskPadState | null = null;
+      if (p.clear_pad) {
+        st.desk_pad.content = "";
+        st.desk_pad.version += 1;
+        st.desk_pad.updated_at = now;
+        clearedPad = st.desk_pad;
+      }
+      saveMetisState(st);
+      return { ok: true, note, pad: clearedPad };
+    }
+    const q = (req.query.get("q") || "").trim().toLowerCase();
+    const list = q
+      ? st.desk_pad_notes.filter(
+          (n) => n.title.toLowerCase().includes(q) || n.content.toLowerCase().includes(q)
+        )
+      : st.desk_pad_notes;
+    return { notes: list };
   }
 
   if (path === "/api/metis/timer") {

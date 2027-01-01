@@ -120,6 +120,83 @@ const ALL_SLASH_COMMANDS: SlashCommandDef[] = [
     insertPrefix: "/mood ",
   },
   {
+    cmd: "/handoff",
+    syntax: "/handoff <brief> [--gemini]",
+    description: "Queue an async Desk Memo on Local 4090 (or pass --gemini for Cloud).",
+    example: "/handoff Compare NVDA vs AVGO catalysts and check my rules",
+    insertPrefix: "/handoff ",
+  },
+  {
+    cmd: "/dream",
+    syntax: "/dream",
+    description: "Run a high-temp grounded lateral synthesis across feeds, memories & Alpha.",
+    example: "/dream",
+    insertPrefix: "/dream",
+  },
+  {
+    cmd: "/closeout",
+    syntax: "/closeout",
+    description: "Generate today's Episodic 6 PM Closeout card combining chats, debates, todos & pick.",
+    example: "/closeout",
+    insertPrefix: "/closeout",
+  },
+  {
+    cmd: "/decide",
+    syntax: "/decide <call> [in 14d]",
+    description: "Log a Decision Card with live ticker price snapshot and a follow-up check-in date.",
+    example: "/decide Wait for NVDA under $135 before adding in 14d",
+    insertPrefix: "/decide ",
+  },
+  {
+    cmd: "/resume",
+    syntax: "/resume",
+    description: "Pick up where you left off across the last 48h trail, due decisions & live suite pulse.",
+    example: "/resume",
+    insertPrefix: "/resume",
+  },
+  {
+    cmd: "/challenge",
+    syntax: "/challenge <proposal or TICKER>",
+    description: "Run an instant Playbook & saved-rules friction check against your proposal.",
+    example: "/challenge Should I sell GOOG right now?",
+    insertPrefix: "/challenge ",
+  },
+  {
+    cmd: "/huddle",
+    syntax: "/huddle",
+    description: "Crisp 60-second Morning Huddle: movers, due decisions, overdue todos, Dream & suite pulse.",
+    example: "/huddle",
+    insertPrefix: "/huddle",
+  },
+  {
+    cmd: "/run",
+    syntax: "/run <playbook-slug> [target]",
+    description: "Dispatch a saved procedural Metis Playbook as an async Desk Memo.",
+    example: "/run earnings-prep NVDA",
+    insertPrefix: "/run ",
+  },
+  {
+    cmd: "/nightmare",
+    syntax: "/nightmare",
+    description: "Run an adversarial stress-test against live holdings and saved investing rules.",
+    example: "/nightmare",
+    insertPrefix: "/nightmare",
+  },
+  {
+    cmd: "/briefs",
+    syntax: "/briefs",
+    description: "Show Sleep-Time pre-computed Pocket Briefs for earnings, buy-zone & due decisions.",
+    example: "/briefs",
+    insertPrefix: "/briefs",
+  },
+  {
+    cmd: "/seed",
+    syntax: "/seed [topic]",
+    description: "Open the full-screen Zettel Interview Stage to turn 3 quick answers into linked atomic slips.",
+    example: "/seed NVDA",
+    insertPrefix: "/seed ",
+  },
+  {
     cmd: "/show",
     syntax: "/show <nooner|nightcap|roundtable|collector>",
     description: "Open a broadcast show directly in Metis Studio.",
@@ -283,6 +360,21 @@ export function getContextChips(activeContext?: Record<string, unknown>): Contex
       { label: "Quick /todo", prompt: "/todo " },
       { label: "Open tasks", prompt: "/tasks" },
       { label: "Morning Brief", prompt: "Good morning, Metis" },
+    ];
+  }
+
+  if (app === "metis") {
+    const isBriefcaseStandalone = import.meta.env.VITE_BRIEFCASE_STANDALONE === "true";
+    return [
+      { label: "Day Wrap", prompt: "How was our day, Metis?" },
+      {
+        label: "Spark Me",
+        prompt: "Give me a quick Spark — a sharp debate curveball, hidden portfolio angle, or wildcard insight.",
+      },
+      { label: "25m Timer", prompt: "/timer 25m Focus" },
+      isBriefcaseStandalone
+        ? { label: "Watch Hits", prompt: "Check all active Briefcase watch rule matches." }
+        : { label: "Check Stops", prompt: "/strikes" },
     ];
   }
 

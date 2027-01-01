@@ -93,6 +93,7 @@ export function useMetisController({
   );
 
   useEffect(() => {
+    if (surface === "companion") return;
     const tabId = tabIdRef.current;
     claimNudgeLeader(resolvedAudioSurface, tabId);
     const onUnload = () => releaseNudgeLeader(tabId);
@@ -103,7 +104,7 @@ export function useMetisController({
       window.removeEventListener("pagehide", onUnload);
       releaseNudgeLeader(tabId);
     };
-  }, [resolvedAudioSurface]);
+  }, [resolvedAudioSurface, surface]);
   const [config, setConfig] = useState<MetisConfig | null>(null);
   const [inQuietHours, setInQuietHours] = useState(false);
   const inQuietHoursRef = useRef(inQuietHours);
@@ -935,33 +936,41 @@ export function useMetisController({
         }
       }
 
-      // Refresh cross-tab nudge leadership on every poll
-      const isNudgeLeader = claimNudgeLeader(resolvedAudioSurface, tabIdRef.current);
-
-      // First load populates seen nudge IDs silently; later polls announce newly arrived unread nudges
+      // Companion Dock intentionally suppresses nudge delivery (visual + audio) and never steals leadership
       const curUnread = (st.nudges || []).filter((n) => !n.read);
-      if (prevUnreadNudgeIdsRef.current === null) {
-        prevUnreadNudgeIdsRef.current = new Set(curUnread.map((n) => n.id));
+      if (surface === "companion") {
+        if (prevUnreadNudgeIdsRef.current === null) {
+          prevUnreadNudgeIdsRef.current = new Set(curUnread.map((n) => n.id));
+        } else {
+          for (const n of curUnread) prevUnreadNudgeIdsRef.current.add(n.id);
+        }
       } else {
-        const fresh = curUnread.filter((n) => !prevUnreadNudgeIdsRef.current!.has(n.id));
-        for (const n of fresh) prevUnreadNudgeIdsRef.current.add(n.id);
-        if (fresh.length > 0 && !st.in_quiet_hours) {
-          const unspokenFresh = fresh.filter((n) => !hasSpokenNudgeId(n.id));
-          if (unspokenFresh.length > 0 && isNudgeLeader) {
-            markSpokenNudgeIds(unspokenFresh.map((n) => n.id));
-            const onlyTimerNudges = unspokenFresh.every((n) => n.category === "timer");
-            if (st.config?.chime_enabled && !(surface === "companion" && onlyTimerNudges)) {
-              playMetisChime("nudge", voiceVolumeRef.current);
-            }
-            if (
-              st.config?.spoken_desk_alerts &&
-              liveStatusRef.current === "idle" &&
-              !ttsSpeakingRef.current &&
-              !peerVoiceActiveRef.current
-            ) {
-              void speakTextRef.current?.(`${unspokenFresh[0].title}. ${unspokenFresh[0].body}`, {
-                messageId: `nudge-${unspokenFresh[0].id}`,
-              });
+        // Refresh cross-tab nudge leadership on every poll
+        const isNudgeLeader = claimNudgeLeader(resolvedAudioSurface, tabIdRef.current);
+
+        // First load populates seen nudge IDs silently; later polls announce newly arrived unread nudges
+        if (prevUnreadNudgeIdsRef.current === null) {
+          prevUnreadNudgeIdsRef.current = new Set(curUnread.map((n) => n.id));
+        } else {
+          const fresh = curUnread.filter((n) => !prevUnreadNudgeIdsRef.current!.has(n.id));
+          for (const n of fresh) prevUnreadNudgeIdsRef.current.add(n.id);
+          if (fresh.length > 0 && !st.in_quiet_hours) {
+            const unspokenFresh = fresh.filter((n) => !hasSpokenNudgeId(n.id));
+            if (unspokenFresh.length > 0 && isNudgeLeader) {
+              markSpokenNudgeIds(unspokenFresh.map((n) => n.id));
+              if (st.config?.chime_enabled) {
+                playMetisChime("nudge", voiceVolumeRef.current);
+              }
+              if (
+                st.config?.spoken_desk_alerts &&
+                liveStatusRef.current === "idle" &&
+                !ttsSpeakingRef.current &&
+                !peerVoiceActiveRef.current
+              ) {
+                void speakTextRef.current?.(`${unspokenFresh[0].title}. ${unspokenFresh[0].body}`, {
+                  messageId: `nudge-${unspokenFresh[0].id}`,
+                });
+              }
             }
           }
         }
@@ -2481,6 +2490,7 @@ export function useMetisController({
       return next;
     });
     await metisApi.dismissNudges({ nudge_ids: [nudgeId] });
+    window.dispatchEvent(new CustomEvent("metis-nudges-updated"));
   }, []);
 
   const rateNudge = useCallback(async (nudgeId: number, rating: 1 | -1) => {
@@ -2510,12 +2520,14 @@ export function useMetisController({
       return next;
     });
     await metisApi.dismissNudges({ read_only: true });
+    window.dispatchEvent(new CustomEvent("metis-nudges-updated"));
   }, []);
 
   const clearAllNudges = useCallback(async () => {
     setNudges([]);
     setUnreadNudgeCount(0);
     await metisApi.dismissNudges({});
+    window.dispatchEvent(new CustomEvent("metis-nudges-updated"));
   }, []);
 
   const broadcastTasksChanged = useCallback(() => {

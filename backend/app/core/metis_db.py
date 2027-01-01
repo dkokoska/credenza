@@ -43,6 +43,8 @@ DEFAULT_METIS_CONFIG: Dict[str, Any] = {
     "nightcap_hour": 21,  # 9:30 PM ET
     "proactive_weekend_shows": True,
     "proactive_close_wrap": True,
+    "closeout_telegram_enabled": False,
+    "dreaming_enabled": True,
     "close_wrap_hour": 17,    # 5 PM ET
     "proactive_prebuy_alerts": True,
     "proactive_holding_alerts": True,
@@ -424,6 +426,13 @@ def init_metis_schema(conn: sqlite3.Connection) -> None:
         conn.execute("ALTER TABLE metis_memories ADD COLUMN last_recalled_at TEXT")
     if "contradicts_id" not in mem_cols:
         conn.execute("ALTER TABLE metis_memories ADD COLUMN contradicts_id INTEGER")
+    if "valid_from" not in mem_cols:
+        conn.execute("ALTER TABLE metis_memories ADD COLUMN valid_from TEXT")
+        conn.execute("UPDATE metis_memories SET valid_from = created_at WHERE valid_from IS NULL OR valid_from = ''")
+    if "valid_to" not in mem_cols:
+        conn.execute("ALTER TABLE metis_memories ADD COLUMN valid_to TEXT")
+    if "superseded_by_id" not in mem_cols:
+        conn.execute("ALTER TABLE metis_memories ADD COLUMN superseded_by_id INTEGER")
 
     conn.executescript(
         """
@@ -449,8 +458,193 @@ def init_metis_schema(conn: sqlite3.Connection) -> None:
             summary TEXT NOT NULL DEFAULT '',
             created_at TEXT NOT NULL
         );
+
+        CREATE TABLE IF NOT EXISTS metis_episodes (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            episode_date TEXT NOT NULL UNIQUE,
+            title TEXT NOT NULL,
+            narrative TEXT NOT NULL,
+            highlights_json TEXT NOT NULL DEFAULT '[]',
+            carry_forward_json TEXT NOT NULL DEFAULT '[]',
+            pick_summary_json TEXT NOT NULL DEFAULT '{}',
+            stats_json TEXT NOT NULL DEFAULT '{}',
+            source_model TEXT NOT NULL DEFAULT '',
+            delivered_telegram INTEGER NOT NULL DEFAULT 0,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_metis_episodes_date
+            ON metis_episodes(episode_date DESC);
+
+        CREATE TABLE IF NOT EXISTS metis_handoffs (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            title TEXT NOT NULL,
+            prompt TEXT NOT NULL,
+            engine TEXT NOT NULL DEFAULT 'local',
+            status TEXT NOT NULL DEFAULT 'queued',
+            memo_markdown TEXT NOT NULL DEFAULT '',
+            summary TEXT NOT NULL DEFAULT '',
+            sources_json TEXT NOT NULL DEFAULT '[]',
+            suggested_actions_json TEXT NOT NULL DEFAULT '[]',
+            model_used TEXT NOT NULL DEFAULT '',
+            error_text TEXT NOT NULL DEFAULT '',
+            source_channel TEXT NOT NULL DEFAULT 'studio',
+            created_at TEXT NOT NULL,
+            started_at TEXT,
+            completed_at TEXT
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_metis_handoffs_created
+            ON metis_handoffs(created_at DESC);
+
+        CREATE TABLE IF NOT EXISTS metis_dreams (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            dream_date TEXT NOT NULL,
+            title TEXT NOT NULL,
+            temperature REAL NOT NULL DEFAULT 1.05,
+            connections_json TEXT NOT NULL DEFAULT '[]',
+            sampled_inputs_json TEXT NOT NULL DEFAULT '[]',
+            model_used TEXT NOT NULL DEFAULT '',
+            created_at TEXT NOT NULL
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_metis_dreams_date
+            ON metis_dreams(dream_date DESC, id DESC);
+
+        CREATE TABLE IF NOT EXISTS metis_decisions (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            title TEXT NOT NULL,
+            rationale TEXT NOT NULL DEFAULT '',
+            source TEXT NOT NULL DEFAULT 'manual',
+            symbol TEXT NOT NULL DEFAULT '',
+            entry_price REAL,
+            target_price REAL,
+            review_at TEXT NOT NULL,
+            status TEXT NOT NULL DEFAULT 'open',
+            outcome_note TEXT NOT NULL DEFAULT '',
+            action_hash TEXT NOT NULL DEFAULT '',
+            dedup_key TEXT NOT NULL DEFAULT '',
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL,
+            reviewed_at TEXT
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_metis_decisions_status_review
+            ON metis_decisions(status, review_at ASC);
+
+        CREATE INDEX IF NOT EXISTS idx_metis_decisions_dedup
+            ON metis_decisions(dedup_key);
+
+        CREATE TABLE IF NOT EXISTS metis_activity_events (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            app_id TEXT NOT NULL,
+            kind TEXT NOT NULL,
+            title TEXT NOT NULL,
+            detail TEXT NOT NULL DEFAULT '',
+            symbol TEXT NOT NULL DEFAULT '',
+            action_hash TEXT NOT NULL DEFAULT '',
+            created_at TEXT NOT NULL
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_metis_activity_created
+            ON metis_activity_events(created_at DESC);
+
+        CREATE TABLE IF NOT EXISTS metis_memory_vectors (
+            memory_id INTEGER PRIMARY KEY,
+            model TEXT NOT NULL,
+            dim INTEGER NOT NULL,
+            vector_blob BLOB NOT NULL,
+            updated_at TEXT NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS metis_memory_links (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            src_id INTEGER NOT NULL,
+            dst_id INTEGER NOT NULL,
+            score REAL NOT NULL,
+            relation TEXT NOT NULL DEFAULT 'semantic',
+            rationale TEXT NOT NULL DEFAULT '',
+            created_at TEXT NOT NULL,
+            UNIQUE(src_id, dst_id)
+        );
+
+        CREATE TABLE IF NOT EXISTS metis_zettel_interviews (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            deck TEXT NOT NULL,
+            topic TEXT NOT NULL,
+            seed_context_json TEXT NOT NULL DEFAULT '{}',
+            turns_json TEXT NOT NULL DEFAULT '[]',
+            round_num INTEGER NOT NULL DEFAULT 1,
+            max_rounds INTEGER NOT NULL DEFAULT 3,
+            status TEXT NOT NULL DEFAULT 'active',
+            drafts_json TEXT NOT NULL DEFAULT '[]',
+            saved_ids_json TEXT NOT NULL DEFAULT '[]',
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS metis_hygiene_proposals (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            kind TEXT NOT NULL,
+            source_ids_json TEXT NOT NULL DEFAULT '[]',
+            proposed_title TEXT NOT NULL DEFAULT '',
+            proposed_content TEXT NOT NULL DEFAULT '',
+            proposed_category TEXT NOT NULL DEFAULT '',
+            reason TEXT NOT NULL DEFAULT '',
+            status TEXT NOT NULL DEFAULT 'pending',
+            created_at TEXT NOT NULL,
+            resolved_at TEXT
+        );
+
+        CREATE TABLE IF NOT EXISTS metis_pocket_briefs (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            brief_date TEXT NOT NULL,
+            target_key TEXT NOT NULL UNIQUE,
+            kind TEXT NOT NULL,
+            symbol TEXT NOT NULL DEFAULT '',
+            title TEXT NOT NULL,
+            summary TEXT NOT NULL,
+            brief_markdown TEXT NOT NULL,
+            model_used TEXT NOT NULL DEFAULT '',
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS metis_nightmares (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            run_date TEXT NOT NULL,
+            title TEXT NOT NULL,
+            shock_scenario TEXT NOT NULL,
+            vulnerabilities_json TEXT NOT NULL DEFAULT '[]',
+            broken_rules_json TEXT NOT NULL DEFAULT '[]',
+            mitigations_json TEXT NOT NULL DEFAULT '[]',
+            debate_topic TEXT NOT NULL DEFAULT '',
+            model_used TEXT NOT NULL DEFAULT '',
+            created_at TEXT NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS metis_playbooks (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            slug TEXT NOT NULL UNIQUE,
+            name TEXT NOT NULL,
+            description TEXT NOT NULL DEFAULT '',
+            steps_markdown TEXT NOT NULL,
+            engine TEXT NOT NULL DEFAULT 'local',
+            run_count INTEGER NOT NULL DEFAULT 0,
+            last_run_at TEXT,
+            upvotes INTEGER NOT NULL DEFAULT 0,
+            downvotes INTEGER NOT NULL DEFAULT 0,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        );
         """
     )
+
+    # Additive migration for metis_memory_links.rationale
+    link_cols = {r["name"] for r in conn.execute("PRAGMA table_info(metis_memory_links)").fetchall()}
+    if link_cols and "rationale" not in link_cols:
+        conn.execute("ALTER TABLE metis_memory_links ADD COLUMN rationale TEXT NOT NULL DEFAULT ''")
 
     # Backfill FTS5 index for pre-existing active memories on first migration
     try:
@@ -495,6 +689,8 @@ def normalize_metis_config(raw: Any) -> Dict[str, Any]:
         "proactive_nightcap",
         "proactive_weekend_shows",
         "proactive_close_wrap",
+        "closeout_telegram_enabled",
+        "dreaming_enabled",
         "proactive_prebuy_alerts",
         "proactive_holding_alerts",
         "proactive_sports_alerts",
@@ -866,6 +1062,9 @@ def _row_to_memory(r: sqlite3.Row) -> Dict[str, Any]:
         "recall_count": int(r["recall_count"] or 0) if "recall_count" in keys else 0,
         "last_recalled_at": str(r["last_recalled_at"]) if ("last_recalled_at" in keys and r["last_recalled_at"]) else None,
         "contradicts_id": int(r["contradicts_id"]) if ("contradicts_id" in keys and r["contradicts_id"] is not None) else None,
+        "valid_from": str(r["valid_from"]) if ("valid_from" in keys and r["valid_from"]) else str(r["created_at"]),
+        "valid_to": str(r["valid_to"]) if ("valid_to" in keys and r["valid_to"]) else None,
+        "superseded_by_id": int(r["superseded_by_id"]) if ("superseded_by_id" in keys and r["superseded_by_id"] is not None) else None,
         "created_at": str(r["created_at"]),
         "updated_at": str(r["updated_at"]),
     }
@@ -900,6 +1099,15 @@ def list_memories(
     return [_row_to_memory(r) for r in rows]
 
 
+def _sync_memory_embedding_safe(conn: sqlite3.Connection, memory_id: int) -> None:
+    try:
+        from .metis_semantic import index_memory_embedding
+
+        index_memory_embedding(conn, int(memory_id))
+    except Exception:
+        pass
+
+
 def create_memory(
     conn: sqlite3.Connection,
     *,
@@ -920,7 +1128,7 @@ def create_memory(
         raise ValueError("Memory title and content are required.")
     clean_cat = (category or "preference").strip().lower()[:40] or "preference"
     clean_status = (status or "active").strip().lower()
-    if clean_status not in ("active", "pending", "dismissed"):
+    if clean_status not in ("active", "pending", "dismissed", "superseded"):
         clean_status = "active"
     imp = max(1, min(5, int(importance)))
     tags_str = _normalize_entity_tags(entity_tags)
@@ -930,9 +1138,9 @@ def create_memory(
         """
         INSERT INTO metis_memories (
             category, title, content, importance, pinned, source,
-            status, entity_tags, review_at, contradicts_id, created_at, updated_at
+            status, entity_tags, review_at, contradicts_id, valid_from, created_at, updated_at
         )
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         """,
         (
             clean_cat,
@@ -947,12 +1155,15 @@ def create_memory(
             int(contradicts_id) if contradicts_id is not None else None,
             now,
             now,
+            now,
         ),
     )
     mid = int(cur.lastrowid)
     row = conn.execute("SELECT * FROM metis_memories WHERE id = ?", (mid,)).fetchone()
     _sync_memory_fts(conn, row, mid)
     conn.commit()
+    if clean_status == "active":
+        _sync_memory_embedding_safe(conn, mid)
     return _row_to_memory(row)
 
 
@@ -979,17 +1190,60 @@ def update_memory(
     next_imp = max(1, min(5, int(importance))) if importance is not None else int(existing["importance"])
     next_pin = (1 if pinned else 0) if pinned is not None else int(existing["pinned"])
     next_status = (status.strip().lower() if status is not None else str(existing["status"] or "active"))
-    if next_status not in ("active", "pending", "dismissed"):
+    if next_status not in ("active", "pending", "dismissed", "superseded"):
         next_status = str(existing["status"] or "active")
     next_tags = _normalize_entity_tags(entity_tags) if entity_tags is not None else str(existing["entity_tags"] or "")
     next_review = (str(review_at).strip()[:32] or None) if review_at is not None else existing["review_at"]
     next_reviewed = (str(reviewed_at).strip()[:40] or None) if reviewed_at is not None else existing["reviewed_at"]
     now = datetime.now(timezone.utc).isoformat()
+
+    # Bi-temporal snapshot: archive prior active version whenever title or content changes
+    existing_keys = set(existing.keys())
+    existing_status = str(existing["status"] or "active") if "status" in existing_keys else "active"
+    content_changed = (next_title != existing["title"]) or (next_content != existing["content"])
+    next_valid_from = (str(existing["valid_from"] or existing["created_at"]) if "valid_from" in existing_keys else str(existing["created_at"]))
+    next_valid_to = (str(existing["valid_to"]) if ("valid_to" in existing_keys and existing["valid_to"]) else None)
+
+    if existing_status == "active" and content_changed and next_status == "active":
+        try:
+            conn.execute(
+                """
+                INSERT INTO metis_memories (
+                    category, title, content, importance, pinned, source,
+                    status, entity_tags, review_at, reviewed_at, contradicts_id,
+                    valid_from, valid_to, superseded_by_id, created_at, updated_at
+                )
+                VALUES (?, ?, ?, ?, 0, ?, 'superseded', ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    existing["category"],
+                    existing["title"],
+                    existing["content"],
+                    int(existing["importance"] or 3),
+                    str(existing["source"] or "user"),
+                    str(existing["entity_tags"] or "") if "entity_tags" in existing_keys else "",
+                    existing["review_at"] if "review_at" in existing_keys else None,
+                    existing["reviewed_at"] if "reviewed_at" in existing_keys else None,
+                    existing["contradicts_id"] if "contradicts_id" in existing_keys else None,
+                    next_valid_from,
+                    now,
+                    memory_id,
+                    str(existing["created_at"]),
+                    now,
+                ),
+            )
+            next_valid_from = now
+        except Exception:
+            pass
+    elif next_status == "superseded" and not next_valid_to:
+        next_valid_to = now
+
     conn.execute(
         """
         UPDATE metis_memories
         SET category = ?, title = ?, content = ?, importance = ?, pinned = ?,
-            status = ?, entity_tags = ?, review_at = ?, reviewed_at = ?, updated_at = ?
+            status = ?, entity_tags = ?, review_at = ?, reviewed_at = ?,
+            valid_from = ?, valid_to = ?, updated_at = ?
         WHERE id = ?
         """,
         (
@@ -1002,6 +1256,8 @@ def update_memory(
             next_tags,
             next_review,
             next_reviewed,
+            next_valid_from,
+            next_valid_to,
             now,
             memory_id,
         ),
@@ -1009,12 +1265,32 @@ def update_memory(
     row = conn.execute("SELECT * FROM metis_memories WHERE id = ?", (memory_id,)).fetchone()
     _sync_memory_fts(conn, row, memory_id)
     conn.commit()
+    if content_changed or next_status != existing_status:
+        _sync_memory_embedding_safe(conn, memory_id)
     return _row_to_memory(row)
+
+
+def list_memory_history(conn: sqlite3.Connection, memory_id: int) -> List[Dict[str, Any]]:
+    """Return the active memory row plus all bi-temporally superseded versions."""
+    rows = conn.execute(
+        """
+        SELECT * FROM metis_memories
+        WHERE id = ? OR superseded_by_id = ?
+        ORDER BY CASE WHEN status = 'active' THEN 0 ELSE 1 END, valid_from DESC, id DESC
+        """,
+        (int(memory_id), int(memory_id)),
+    ).fetchall()
+    return [_row_to_memory(r) for r in rows]
 
 
 def delete_memory(conn: sqlite3.Connection, memory_id: int) -> bool:
     cur = conn.execute("DELETE FROM metis_memories WHERE id = ?", (memory_id,))
     _sync_memory_fts(conn, None, memory_id)
+    try:
+        conn.execute("DELETE FROM metis_memory_vectors WHERE memory_id = ?", (int(memory_id),))
+        conn.execute("DELETE FROM metis_memory_links WHERE src_id = ? OR dst_id = ?", (int(memory_id), int(memory_id)))
+    except Exception:
+        pass
     conn.commit()
     return cur.rowcount > 0
 

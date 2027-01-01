@@ -1,4 +1,4 @@
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import json
 import re
 import sqlite3
@@ -435,21 +435,28 @@ def _emit_alpha_signal_nudges_impl(
     core_conn: sqlite3.Connection,
     pulse_res: Dict[str, Any],
     yt_res: Dict[str, Any],
+    *,
+    now_utc: Optional[datetime] = None,
 ) -> List[Dict[str, Any]]:
     cfg = get_metis_config(core_conn)
     if not cfg.get("enabled", True):
         return []
 
-    now_utc = datetime.now(timezone.utc)
+    now_utc = now_utc or datetime.now(timezone.utc)
     try:
         today_et = now_utc.astimezone(ZoneInfo("America/New_York")).strftime("%Y-%m-%d")
+        et_date = now_utc.astimezone(ZoneInfo("America/New_York")).date()
     except Exception:
         today_et = now_utc.strftime("%Y-%m-%d")
+        et_date = now_utc.date()
+    from ...core.metis_proactive import _is_us_market_day
+
+    is_market_day = _is_us_market_day(et_date)
     quiet = is_in_quiet_hours(cfg, now_utc=now_utc)
     created: List[Dict[str, Any]] = []
 
-    if pulse_res.get("tone_flipped"):
-        if not has_recent_nudge_matching(core_conn, "news_pulse_flip:%", hours=6, now_utc=now_utc):
+    if pulse_res.get("tone_flipped") and is_market_day:
+        if not has_recent_nudge_matching(core_conn, "news_pulse_flip:%", hours=12, now_utc=now_utc):
             prev_t = str(pulse_res.get("previous_tone") or "Mixed")
             new_t = str(pulse_res.get("tone") or "Mixed")
             digest = pulse_res.get("digest") or {}
@@ -473,6 +480,8 @@ def _emit_alpha_signal_nudges_impl(
             for r in conn.execute("SELECT symbol FROM portfolio_holdings WHERE shares > 0").fetchall()
         }
         if held_syms:
+            notified_syms_this_run: set[str] = set()
+            cutoff_24h = (now_utc - timedelta(hours=24)).isoformat()
             for video in yt_res.get("analyzed") or []:
                 stance = str(video.get("stance") or "Neutral")
                 if stance not in ("Bullish", "Bearish"):
@@ -480,24 +489,30 @@ def _emit_alpha_signal_nudges_impl(
                 matched = sorted({str(t).upper() for t in (video.get("tickers") or [])} & held_syms)
                 if not matched:
                     continue
-                primary_sym = matched[0]
-                # 24h per-ticker cooldown for holding_video nudges
-                try:
-                    cutoff_24h = (datetime.now(timezone.utc) - timedelta(hours=24)).isoformat()
-                    recent_vid = core_conn.execute(
-                        """
-                        SELECT 1 FROM metis_nudges
-                        WHERE category = 'holding_video'
-                          AND action_hash = ?
-                          AND created_at >= ?
-                        LIMIT 1
-                        """,
-                        (f"#/stock/{primary_sym}", cutoff_24h),
-                    ).fetchone()
-                    if recent_vid is not None:
+                # Filter out tickers already nudged earlier in this batch or within the last 24h
+                fresh_matched: List[str] = []
+                for sym in matched:
+                    if sym in notified_syms_this_run:
                         continue
-                except Exception:
-                    pass
+                    try:
+                        recent_vid = core_conn.execute(
+                            """
+                            SELECT 1 FROM metis_nudges
+                            WHERE category = 'holding_video'
+                              AND (action_hash = ? OR title LIKE ?)
+                              AND created_at >= ?
+                            LIMIT 1
+                            """,
+                            (f"#/stock/{sym}", f"%{sym}%", cutoff_24h),
+                        ).fetchone()
+                        if recent_vid is not None:
+                            continue
+                    except Exception:
+                        pass
+                    fresh_matched.append(sym)
+                if not fresh_matched:
+                    continue
+                primary_sym = fresh_matched[0]
                 severity = "high" if stance == "Bearish" else "info"
                 vid = str(video.get("video_id") or "")
                 ch_name = str(video.get("channel_name") or "YouTube")
@@ -508,12 +523,13 @@ def _emit_alpha_signal_nudges_impl(
                     dedup_key=f"yt_holding_signal:{vid}",
                     category="holding_video",
                     severity=severity,
-                    title=f"Video {stance} Signal: {', '.join(matched[:3])}",
+                    title=f"Video {stance} Signal: {', '.join(fresh_matched[:3])}",
                     body=f"{ch_name} — {v_title}: {v_sum}".strip(": "),
                     action_hash=f"#/stock/{primary_sym}",
                 )
                 if nudge:
                     created.append(nudge)
+                    notified_syms_this_run.update(fresh_matched)
 
     if created and cfg.get("telegram_enabled"):
         tg_nudges = select_telegram_nudges(created, cfg, quiet=quiet)

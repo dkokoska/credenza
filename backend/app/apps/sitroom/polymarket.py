@@ -247,6 +247,23 @@ def detect_rapid_odds_shocks(
         if best_delta is None or best_prev is None:
             continue
 
+        # Ignore negative expiry-decay drops within final 48h before market resolution
+        if best_delta < 0:
+            raw_end = str(m.get("end_date") or "").strip()
+            if raw_end:
+                try:
+                    end_txt = raw_end[:-1] + "+00:00" if raw_end.endswith("Z") else raw_end
+                    if len(end_txt) == 10 and end_txt[4] == "-":
+                        end_dt = datetime.fromisoformat(end_txt).replace(hour=23, minute=59, second=59, tzinfo=timezone.utc)
+                    else:
+                        end_dt = datetime.fromisoformat(end_txt)
+                        if end_dt.tzinfo is None:
+                            end_dt = end_dt.replace(tzinfo=timezone.utc)
+                    if (end_dt - now).total_seconds() <= 48 * 3600:
+                        continue
+                except Exception:
+                    pass
+
         shocks.append({
             "market_id": mid,
             "title": str(m.get("title") or m.get("question") or "Market"),

@@ -24,6 +24,7 @@ from .metis_db import (
     create_pending_action,
     dismiss_nudges,
     format_due_label_et,
+    get_desk_pad,
     get_metis_config,
     get_pending_action,
     is_in_quiet_hours,
@@ -1340,7 +1341,69 @@ def execute_metis_tool(
         }, f"Timer {t_state['status']}: {t_state['remaining_formatted']}{lbl_badge}"
 
     if fn == "manage_desk_pad":
+        from .metis_desk_pad_notes import (
+            get_desk_pad_note,
+            list_desk_pad_notes,
+            save_desk_pad_note,
+        )
+
         act = str(args.get("action") or "read").strip().lower()
+        if act in ("list_notes", "search_notes"):
+            query = str(args.get("query") or args.get("title") or "").strip()
+            notes = list_desk_pad_notes(conn, query=query, limit=20)
+            include_full = len(notes) <= 3
+            out_notes = [
+                {
+                    "id": n["id"],
+                    "title": n["title"],
+                    "updated_at": n["updated_at"],
+                    "preview": n["content"][:200],
+                    **({"content": n["content"]} if include_full else {}),
+                }
+                for n in notes
+            ]
+            summary = f"Found {len(notes)} saved Desk Pad note(s)" + (f" matching '{query}'" if query else "")
+            return {"ok": True, "notes": out_notes, "count": len(notes)}, summary
+
+        if act == "read_note":
+            raw_nid = args.get("note_id")
+            note = None
+            if raw_nid is not None and str(raw_nid).strip().isdigit():
+                note = get_desk_pad_note(conn, int(str(raw_nid).strip()))
+            else:
+                q = str(args.get("query") or args.get("title") or "").strip()
+                matches = list_desk_pad_notes(conn, query=q, limit=1)
+                note = matches[0] if matches else None
+            if not note:
+                return {"ok": False, "error": "Saved note not found."}, "Saved Desk Pad note not found"
+            return {"ok": True, "note": note}, f"Read saved note: {note['title']}"
+
+        if act == "save_note":
+            raw_content = args.get("content")
+            content = str(raw_content) if (raw_content is not None and str(raw_content).strip()) else str(get_desk_pad(conn).get("content") or "")
+            raw_nid = args.get("note_id")
+            note_id = int(str(raw_nid).strip()) if (raw_nid is not None and str(raw_nid).strip().isdigit()) else None
+            try:
+                note = save_desk_pad_note(
+                    conn,
+                    title=str(args.get("title") or ""),
+                    content=content,
+                    note_id=note_id,
+                )
+            except ValueError as exc:
+                return {"ok": False, "error": str(exc)}, str(exc)
+            add_action_card(
+                cards,
+                {
+                    "id": f"metis-desk-pad-note-{note['id']}",
+                    "title": "Saved Desk Pad Note",
+                    "subtitle": note["title"],
+                    "badge": "Saved Note",
+                    "action_hash": "#/metis",
+                },
+            )
+            return {"ok": True, "note": note}, f"Saved Desk Pad note: {note['title']}"
+
         pad_state = manage_desk_pad(
             conn,
             action=act,

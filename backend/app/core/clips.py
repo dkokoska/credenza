@@ -334,6 +334,20 @@ def create_clip(
     conn.commit()
     row = conn.execute("SELECT * FROM core_clips WHERE id = ?", (int(cur.lastrowid),)).fetchone()
     assert row is not None
+    try:
+        from .metis_mnemosyne import record_activity
+
+        record_activity(
+            conn,
+            app_id=suggested_app or "clips",
+            kind="clip",
+            title=f"Clipped: {clean_title[:90]}",
+            detail=domain,
+            action_hash="#/reel/inbox" if suggested_app == "reel" else "",
+            dedupe_minutes=2,
+        )
+    except Exception:
+        pass
     return _row_to_clip(row)
 
 

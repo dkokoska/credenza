@@ -45,6 +45,25 @@ import type {
   MetisOrpheusProbeResponse,
   MetisTtsStatus,
   MetisVrmStatus,
+  MnemosyneOverviewResponse,
+  MetisEpisode,
+  MetisDecision,
+  MetisActivityEvent,
+  CrossSuitePulse,
+  MetisHandoff,
+  MetisDream,
+  MorningHuddleResponse,
+  PlaybookPushbackResponse,
+  MetisPocketBrief,
+  MetisNightmare,
+  MetisHygieneProposal,
+  MetisPlaybook,
+  MetisSemanticStatus,
+  ZettelGraphResponse,
+  ZettelInterviewDeck,
+  ZettelInterviewDraft,
+  ZettelInterviewSession,
+  ZettelSeedResult,
 } from "./types";
 
 export const metisApi = {
@@ -870,5 +889,250 @@ export const metisApi = {
       method: "POST",
       timeoutMs: 40_000,
       body: JSON.stringify(payload),
+    }),
+
+  getMnemosyneOverview: () =>
+    request<MnemosyneOverviewResponse>("/api/metis/mnemosyne/overview", {
+      noCache: true,
+    }),
+
+  runMnemosyneCloseout: (force = true) =>
+    request<{ ok: boolean; skipped?: boolean; episode?: MetisEpisode }>(
+      "/api/metis/mnemosyne/closeout",
+      {
+        method: "POST",
+        timeoutMs: 100_000,
+        body: JSON.stringify({ force }),
+      }
+    ),
+
+  createMnemosyneHandoff: (payload: {
+    prompt: string;
+    title?: string;
+    engine?: "local" | "gemini";
+    source_channel?: string;
+  }) =>
+    request<{ ok: boolean; handoff: MetisHandoff }>("/api/metis/mnemosyne/handoffs", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+
+  deleteMnemosyneHandoff: (handoffId: number) =>
+    request<{ ok: boolean }>(`/api/metis/mnemosyne/handoffs/${handoffId}`, {
+      method: "DELETE",
+    }),
+
+  runMnemosyneDream: (payload?: { force?: boolean; temperature?: number }) =>
+    request<{ ok: boolean; skipped?: boolean; dream?: MetisDream }>(
+      "/api/metis/mnemosyne/dreams/run",
+      {
+        method: "POST",
+        timeoutMs: 110_000,
+        body: JSON.stringify({
+          force: payload?.force ?? true,
+          temperature: payload?.temperature ?? 1.05,
+        }),
+      }
+    ),
+
+  deleteMnemosyneDream: (dreamId: number) =>
+    request<{ ok: boolean }>(`/api/metis/mnemosyne/dreams/${dreamId}`, {
+      method: "DELETE",
+    }),
+
+  createMnemosyneDecision: (payload: {
+    title: string;
+    rationale?: string;
+    source?: string;
+    symbol?: string;
+    target_price?: number | null;
+    review_days?: number;
+    review_at?: string;
+    action_hash?: string;
+  }) =>
+    request<{ ok: boolean; decision: MetisDecision }>("/api/metis/mnemosyne/decisions", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+
+  resolveMnemosyneDecision: (
+    decisionId: number,
+    payload: {
+      status?: "open" | "played_out" | "changed_mind" | "archived";
+      outcome_note?: string;
+      snooze_days?: number;
+    }
+  ) =>
+    request<{ ok: boolean; decision: MetisDecision }>(
+      `/api/metis/mnemosyne/decisions/${decisionId}`,
+      {
+        method: "PATCH",
+        body: JSON.stringify(payload),
+      }
+    ),
+
+  deleteMnemosyneDecision: (decisionId: number) =>
+    request<{ ok: boolean }>(`/api/metis/mnemosyne/decisions/${decisionId}`, {
+      method: "DELETE",
+    }),
+
+  recordMnemosyneActivity: (payload: {
+    app_id: string;
+    kind?: string;
+    title: string;
+    detail?: string;
+    symbol?: string;
+    action_hash?: string;
+  }) =>
+    request<{ ok: boolean; recorded: boolean; event?: MetisActivityEvent }>(
+      "/api/metis/mnemosyne/activity",
+      {
+        method: "POST",
+        body: JSON.stringify(payload),
+      }
+    ),
+
+  getMnemosyneResume: () =>
+    request<{
+      recent_events: MetisActivityEvent[];
+      due_decisions: MetisDecision[];
+      cross_suite: CrossSuitePulse;
+      summary_markdown: string;
+    }>("/api/metis/mnemosyne/resume", { noCache: true }),
+
+  getMnemosyneHuddle: () =>
+    request<MorningHuddleResponse>("/api/metis/mnemosyne/huddle", { noCache: true }),
+
+  checkMnemosynePushback: (payload: { text: string; symbol?: string }) =>
+    request<PlaybookPushbackResponse>("/api/metis/mnemosyne/pushback", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+
+  runMnemosyneBriefs: (force = true) =>
+    request<{ ok: boolean; created: number; briefs: MetisPocketBrief[] }>(
+      `/api/metis/mnemosyne/briefs/run?force=${force ? "true" : "false"}`,
+      { method: "POST", timeoutMs: 120_000 }
+    ),
+
+  runMnemosyneNightmare: (force = true) =>
+    request<{ ok: boolean; nightmare?: MetisNightmare }>(
+      `/api/metis/mnemosyne/nightmares/run?force=${force ? "true" : "false"}`,
+      { method: "POST", timeoutMs: 110_000 }
+    ),
+
+  deleteMnemosyneNightmare: (nightmareId: number) =>
+    request<{ ok: boolean }>(`/api/metis/mnemosyne/nightmares/${nightmareId}`, {
+      method: "DELETE",
+    }),
+
+  runMnemosyneHygiene: (force = true) =>
+    request<{ ok: boolean; created: number; proposals: MetisHygieneProposal[] }>(
+      `/api/metis/mnemosyne/hygiene/run?force=${force ? "true" : "false"}`,
+      { method: "POST", timeoutMs: 90_000 }
+    ),
+
+  approveHygieneProposal: (proposalId: number) =>
+    request<{ ok: boolean; proposal: MetisHygieneProposal }>(
+      `/api/metis/mnemosyne/hygiene/${proposalId}/approve`,
+      { method: "POST" }
+    ),
+
+  dismissHygieneProposal: (proposalId: number) =>
+    request<{ ok: boolean; proposal: MetisHygieneProposal }>(
+      `/api/metis/mnemosyne/hygiene/${proposalId}/dismiss`,
+      { method: "POST" }
+    ),
+
+  reindexMnemosyneSemantics: () =>
+    request<{ ok: boolean; indexed: number; links: number; status?: MetisSemanticStatus; reason?: string }>(
+      "/api/metis/mnemosyne/semantic/reindex",
+      { method: "POST", timeoutMs: 120_000 }
+    ),
+
+  createMnemosynePlaybook: (payload: {
+    name: string;
+    steps_markdown: string;
+    description?: string;
+    engine?: "local" | "gemini";
+  }) =>
+    request<{ ok: boolean; playbook: MetisPlaybook }>("/api/metis/mnemosyne/playbooks", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+
+  deleteMnemosynePlaybook: (playbookId: number) =>
+    request<{ ok: boolean }>(`/api/metis/mnemosyne/playbooks/${playbookId}`, {
+      method: "DELETE",
+    }),
+
+  runMnemosynePlaybook: (slug: string, payload?: { target?: string; engine?: "local" | "gemini" }) =>
+    request<{ ok: boolean; playbook: MetisPlaybook; handoff: MetisHandoff }>(
+      `/api/metis/mnemosyne/playbooks/${encodeURIComponent(slug)}/run`,
+      { method: "POST", body: JSON.stringify(payload || {}) }
+    ),
+
+  voteMnemosynePlaybook: (playbookId: number, direction: "up" | "down") =>
+    request<{ ok: boolean; playbook: MetisPlaybook }>(
+      `/api/metis/mnemosyne/playbooks/${playbookId}/vote`,
+      { method: "POST", body: JSON.stringify({ direction }) }
+    ),
+
+  syncMnemosyneVault: () =>
+    request<{ ok: boolean; vault_dir: string; files_written: number; synced_at?: string; error?: string }>(
+      "/api/metis/mnemosyne/vault/sync",
+      { method: "POST" }
+    ),
+
+  getMemoryHistory: (memoryId: number) =>
+    request<{ history: MetisMemory[] }>(`/api/metis/mnemosyne/memories/${memoryId}/history`),
+
+  getZettelGraph: () =>
+    request<ZettelGraphResponse>("/api/metis/mnemosyne/zettel/graph"),
+
+  classifyZettelLinks: (limit = 15) =>
+    request<{ ok: boolean; classified: number; examined?: number; model_used?: string; note?: string }>(
+      `/api/metis/mnemosyne/zettel/links/classify?limit=${limit}`,
+      { method: "POST", timeoutMs: 120_000 }
+    ),
+
+  seedZettels: (source: "alpha" | "clips" | "debates" | "cogworks") =>
+    request<ZettelSeedResult>("/api/metis/mnemosyne/zettel/seed", {
+      method: "POST",
+      body: JSON.stringify({ source }),
+      timeoutMs: 120_000,
+    }),
+
+  getZettelInterviewDecks: () =>
+    request<{ decks: ZettelInterviewDeck[] }>("/api/metis/mnemosyne/zettel/interview/decks"),
+
+  startZettelInterview: (payload: { deck: string; topic?: string; bridge_ids?: number[] }) =>
+    request<{ ok: boolean; interview: ZettelInterviewSession }>(
+      "/api/metis/mnemosyne/zettel/interview/start",
+      { method: "POST", body: JSON.stringify(payload), timeoutMs: 90_000 }
+    ),
+
+  replyZettelInterview: (interviewId: number, payload: { answer: string; add_round?: boolean }) =>
+    request<{ ok: boolean; interview: ZettelInterviewSession }>(
+      `/api/metis/mnemosyne/zettel/interview/${interviewId}/reply`,
+      { method: "POST", body: JSON.stringify(payload), timeoutMs: 120_000 }
+    ),
+
+  extractZettelInterview: (interviewId: number) =>
+    request<{ ok: boolean; interview: ZettelInterviewSession }>(
+      `/api/metis/mnemosyne/zettel/interview/${interviewId}/extract`,
+      { method: "POST", timeoutMs: 120_000 }
+    ),
+
+  commitZettelDrafts: (interviewId: number, drafts: ZettelInterviewDraft[]) =>
+    request<{
+      ok: boolean;
+      saved_memories: MetisMemory[];
+      links_created: number;
+      interview: ZettelInterviewSession;
+    }>(`/api/metis/mnemosyne/zettel/interview/${interviewId}/commit`, {
+      method: "POST",
+      body: JSON.stringify({ drafts }),
+      timeoutMs: 60_000,
     }),
 };

@@ -1,6 +1,7 @@
 import React, { Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AlphaLockGate } from "./apps/stocks/components/AlphaLockGate";
 import { coreApi } from "./core/api";
+import { metisApi } from "./core/metis/api";
 import { Sidebar } from "./core/components/Sidebar";
 import { MobileBottomNav } from "./core/components/MobileBottomNav";
 import { MetisGlobalWidget } from "./core/components/MetisGlobalWidget";
@@ -421,6 +422,38 @@ export function App() {
   const ActiveAppComponent = routeManifest.Component;
   const isAlphaLocked = Boolean(alphaLock?.enabled && !alphaLock.unlocked);
   const alphaLockPending = routeManifest.id === "stocks" && alphaLock === null;
+
+  // Debounced cross-suite 48h activity trail for Metis Mnemosyne
+  useEffect(() => {
+    if (import.meta.env.VITE_DEMO_MODE === "true") return;
+    if (isPopout || route.isSystem || route.isCompanion || route.isTotem || route.isMetis || route.isBriefing) {
+      return;
+    }
+    const appId = route.appId || "";
+    if (!appId || (appId === "stocks" && (isAlphaLocked || alphaLockPending))) return;
+
+    const cleanHash = (hash || "").split("?")[0];
+    const stockMatch = cleanHash.match(/^#\/stock\/([A-Za-z0-9.-]{1,10})$/i);
+    const symbol = stockMatch ? stockMatch[1].toUpperCase() : "";
+    const title = symbol
+      ? `Viewed ${symbol}`
+      : `${routeManifest?.name || appId}${route.tab && route.tab !== routeManifest?.defaultTab ? ` · ${route.tab}` : ""}`;
+
+    const timer = window.setTimeout(() => {
+      void metisApi
+        .recordMnemosyneActivity({
+          app_id: appId,
+          kind: "view",
+          title,
+          symbol,
+          action_hash: cleanHash || routeManifest?.defaultHash || "#/",
+        })
+        .catch(() => {
+          // Non-fatal background telemetry
+        });
+    }, 2500);
+    return () => window.clearTimeout(timer);
+  }, [hash, route, routeManifest, isAlphaLocked, alphaLockPending, isPopout]);
   const cleanStandaloneHash = hash.trim().toLowerCase().split("?")[0];
   const surfaceZoom = useSurfaceZoom(route.isCompanion ? "dock" : "main");
 

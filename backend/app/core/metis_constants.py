@@ -381,17 +381,29 @@ METIS_TOOLS: List[Dict[str, Any]] = [
     },
     {
         "name": "manage_desk_pad",
-        "description": "Read, append to, prepend to, replace, or clear the Credenza Companion Dock Desk Pad (shared scratchpad). Use 'read' to inspect what is currently written on the Desk Pad, 'append' or 'prepend' to leave notes/reminders/lists without erasing existing text, 'replace' to rewrite the whole pad, or 'clear' to empty it.",
+        "description": "Read, append to, prepend to, replace, or clear the Credenza Desk Pad (shared live scratchpad), or save/list/search/read named Desk Pad Saved Notes snapshots.",
         "parameters": {
             "type": "OBJECT",
             "properties": {
                 "action": {
                     "type": "STRING",
-                    "description": "One of: 'read', 'append', 'prepend', 'replace', 'clear'.",
+                    "description": "One of: 'read', 'append', 'prepend', 'replace', 'clear', 'save_note', 'list_notes', 'read_note'.",
                 },
                 "content": {
                     "type": "STRING",
-                    "description": "Text to append, prepend, or replace the Desk Pad with.",
+                    "description": "Text to append, prepend, replace the Desk Pad with, or save as a snapshot note (optional for 'save_note' — defaults to live Desk Pad).",
+                },
+                "title": {
+                    "type": "STRING",
+                    "description": "Optional note title when saving ('save_note') or matching ('read_note').",
+                },
+                "note_id": {
+                    "type": "INTEGER",
+                    "description": "Optional numeric Saved Note ID for 'read_note' or updating an existing note with 'save_note'.",
+                },
+                "query": {
+                    "type": "STRING",
+                    "description": "Optional search keyword for 'list_notes' or 'read_note'.",
                 },
             },
             "required": ["action"],

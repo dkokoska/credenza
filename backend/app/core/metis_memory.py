@@ -116,11 +116,25 @@ def retrieve_relevant_memories(
         except Exception:
             pass
 
+    # Optional CPU semantic vector boost (hybrid FTS5 + BGE-small cosine recall)
+    sem_bonus: Dict[int, float] = {}
+    if query_text.strip():
+        try:
+            from .metis_semantic import semantic_search_memories
+
+            for sm in semantic_search_memories(
+                conn, query_text, alpha_unlocked=alpha_unlocked, limit=12, min_score=0.35
+            ):
+                sem_bonus[int(sm["id"])] = float(sm.get("semantic_score") or 0.0) * 5.0
+        except Exception:
+            pass
+
     scored: List[tuple[float, Dict[str, Any]]] = []
     for m in candidates:
         mid = int(m["id"])
         score = float(m.get("importance") or 3) * 0.45
         score += fts_bonus.get(mid, 0.0) * 1.4
+        score += sem_bonus.get(mid, 0.0)
 
         haystack_tokens = set(_tokenize(f"{m.get('title', '')} {m.get('content', '')} {m.get('category', '')}"))
         overlap = len(q_tokens & haystack_tokens)
@@ -155,6 +169,53 @@ def retrieve_relevant_memories(
 
     scored.sort(key=lambda pair: pair[0], reverse=True)
     recalled = [m for _s, m in scored[:dynamic_limit]]
+
+    # 1-hop associative Zettelkasten recall: surface up to 2 strongly linked neighbors
+    if query_text.strip() and recalled:
+        try:
+            has_links = conn.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='metis_memory_links' LIMIT 1"
+            ).fetchone()
+            if has_links is not None:
+                seen_ids = {int(m["id"]) for m in pinned} | {int(m["id"]) for m in recalled}
+                anchor_ids = [int(m["id"]) for m in recalled[:5]]
+                placeholders = ",".join("?" for _ in anchor_ids)
+                link_rows = conn.execute(
+                    f"""
+                    SELECT src_id, dst_id, score, relation
+                    FROM metis_memory_links
+                    WHERE score >= 0.62 AND (src_id IN ({placeholders}) OR dst_id IN ({placeholders}))
+                    ORDER BY CASE WHEN relation != 'semantic' THEN 0 ELSE 1 END, score DESC
+                    LIMIT 12
+                    """,
+                    anchor_ids + anchor_ids,
+                ).fetchall()
+                added_hops = 0
+                for lr in link_rows:
+                    if added_hops >= 2:
+                        break
+                    s_id, d_id = int(lr["src_id"]), int(lr["dst_id"])
+                    if s_id in anchor_ids and d_id not in seen_ids:
+                        nbr_id, via_id = d_id, s_id
+                    elif d_id in anchor_ids and s_id not in seen_ids:
+                        nbr_id, via_id = s_id, d_id
+                    else:
+                        continue
+                    nbr_row = conn.execute(
+                        "SELECT * FROM metis_memories WHERE id = ? AND status = 'active' LIMIT 1",
+                        (nbr_id,),
+                    ).fetchone()
+                    if not nbr_row:
+                        continue
+                    nbr_mem = _row_to_memory(nbr_row)
+                    if not alpha_unlocked and nbr_mem.get("category") in ALPHA_LOCKED_MEMORY_CATEGORIES:
+                        continue
+                    nbr_mem["recalled_via"] = f"{lr['relation']} #{via_id}"
+                    recalled.append(nbr_mem)
+                    seen_ids.add(nbr_id)
+                    added_hops += 1
+        except Exception:
+            pass
 
     if bump_stats and recalled:
         _bump_recall_stats(conn, [int(m["id"]) for m in recalled])

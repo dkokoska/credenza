@@ -4,11 +4,11 @@ import {
   ArrowRight,
   Bell,
   BookmarkPlus,
+  Brain,
   Check,
   CheckCircle2,
   ChevronDown,
   ChevronUp,
-  Compass,
   Copy,
   Download,
   ExternalLink,
@@ -16,9 +16,11 @@ import {
   EyeOff,
   FileText,
   Gamepad2,
+  GitBranch,
   Globe,
   Headphones,
   HelpCircle,
+  Link2,
   ListTodo,
   Loader2,
   Mail,
@@ -79,6 +81,8 @@ import type {
 } from "../metis/types";
 import { FormattedMarkdown } from "./FormattedMarkdown";
 import { MetisDebateDeck } from "./MetisDebateDeck";
+import { MetisMnemosynePanel } from "./MetisMnemosynePanel";
+import { MetisMorningHuddleCard } from "./MetisMorningHuddleCard";
 import { MetisNoonerDeck } from "./MetisNoonerDeck";
 import { MetisPhrasesPopover } from "./MetisPhrasesPopover";
 import { MetisTasksTab } from "./MetisTasksTab";
@@ -161,7 +165,9 @@ interface Props {
   onFocusAvatarStage?: () => void;
   onDebateStageChange?: (state: DebateStageState | null) => void;
   onActiveTabChange?: (tab: MetisTab) => void;
+  onOpenZettelInterview?: (opts?: { topic?: string; deck?: string; bridgeIds?: number[] }) => void;
   debatePrefill?: DebatePrefill | null;
+  hideNudgeBanner?: boolean;
 }
 
 const IS_STANDALONE_ALPHA = import.meta.env.VITE_ALPHA_STANDALONE === "true";
@@ -180,7 +186,9 @@ export const MetisWorkspacePanel: React.FC<Props> = ({
   onFocusAvatarStage,
   onDebateStageChange,
   onActiveTabChange,
+  onOpenZettelInterview,
   debatePrefill = null,
+  hideNudgeBanner = false,
 }) => {
   const isStage = variant === "stage";
   const [activeTab, setActiveTab] = useState<MetisTab>("chat");
@@ -196,6 +204,30 @@ export const MetisWorkspacePanel: React.FC<Props> = ({
 
   // Memory & capture local state
   const [editingMemId, setEditingMemId] = useState<number | null>(null);
+  const [expandedMemId, setExpandedMemId] = useState<number | null>(null);
+  const [memGraphEdges, setMemGraphEdges] = useState<
+    Array<{ src_id: number; dst_id: number; score: number; relation: string; rationale: string }>
+  >([]);
+  const [memHistoryById, setMemHistoryById] = useState<
+    Record<number, Array<{ id: number; status?: string; content: string; valid_from?: string | null; created_at: string }>>
+  >({});
+  const toggleExpandMemory = async (memId: number) => {
+    if (expandedMemId === memId) {
+      setExpandedMemId(null);
+      return;
+    }
+    setExpandedMemId(memId);
+    try {
+      const [g, h] = await Promise.all([
+        metisApi.getZettelGraph(),
+        metisApi.getMemoryHistory(memId),
+      ]);
+      setMemGraphEdges(g.edges || []);
+      setMemHistoryById((prev) => ({ ...prev, [memId]: h.history || [] }));
+    } catch {
+      // non-blocking
+    }
+  };
   const [memCat, setMemCat] = useState(
     IS_STANDALONE_BRIEFCASE ? "analysis_rule" : "investing_rule"
   );
@@ -206,6 +238,7 @@ export const MetisWorkspacePanel: React.FC<Props> = ({
   const [nudgeFilter, setNudgeFilter] = useState<"all" | "alerts" | "sparks">("all");
   const [sparkBusy, setSparkBusy] = useState(false);
   const [expandedNudgeIds, setExpandedNudgeIds] = useState<Record<number, boolean>>({});
+  const [localDebatePrefill, setLocalDebatePrefill] = useState<DebatePrefill | null>(null);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const [capturingKey, setCapturingKey] = useState<string | null>(null);
 
@@ -1108,6 +1141,13 @@ export const MetisWorkspacePanel: React.FC<Props> = ({
       ? 0.22
       : 0.56;
 
+  const noonerBannerVisible = Boolean(
+    noonerLatest?.ready_unplayed &&
+      noonerLatest.edition &&
+      noonerBannerDismissed !== noonerLatest.edition.edition_date &&
+      activeTab === "chat"
+  );
+
   return (
     <div
       className={
@@ -1348,20 +1388,6 @@ export const MetisWorkspacePanel: React.FC<Props> = ({
                 </button>
               )}
 
-              <button
-                type="button"
-                onClick={() => void controller.toggleTabListen()}
-                title="Listen to Chrome tab or desktop audio (local faster-whisper transcription)"
-                className={`inline-flex items-center gap-1 rounded-lg border font-semibold transition px-2 py-1 text-xs ${
-                  controller.tabListenActive
-                    ? "bg-cyan-500/20 border-cyan-400/55 text-cyan-200 animate-pulse"
-                    : `${cls.badge} ${cls.textMuted} hover:text-cyan-200`
-                }`}
-              >
-                <Headphones className="w-3.5 h-3.5" />
-                <span className="hidden xl:inline">Co-Watch</span>
-              </button>
-
               <div
                 className={`inline-flex items-center gap-1 rounded-lg border px-1.5 py-1 ${cls.badge}`}
                 title={`Metis voice volume: ${Math.round(controller.voiceVolume * 100)}%`}
@@ -1575,7 +1601,7 @@ export const MetisWorkspacePanel: React.FC<Props> = ({
                 }`}
               >
                 <MoreHorizontal className="w-3.5 h-3.5" />
-                {controller.unreadNudgeCount > 0 && (
+                {!hideNudgeBanner && controller.unreadNudgeCount > 0 && (
                   <span className="absolute -top-1 -right-1 h-2.5 w-2.5 rounded-full bg-cyan-400 ring-2 ring-[#070b14]" />
                 )}
               </button>
@@ -1640,8 +1666,8 @@ export const MetisWorkspacePanel: React.FC<Props> = ({
                     }`}
                   >
                     <span className="inline-flex items-center gap-2 font-medium">
-                      <Bell className="w-3.5 h-3.5 text-amber-400" />
-                      Memory &amp; Nudges
+                      <Brain className="w-3.5 h-3.5 text-amber-400" />
+                      Mnemosyne
                     </span>
                     {controller.unreadNudgeCount > 0 && (
                       <span className="px-1.5 rounded-full bg-cyan-500/20 text-cyan-200 text-[10px] font-bold tabular-nums">
@@ -1810,16 +1836,13 @@ export const MetisWorkspacePanel: React.FC<Props> = ({
         )
       )}
 
-      {noonerLatest?.ready_unplayed &&
-        noonerLatest.edition &&
-        noonerBannerDismissed !== noonerLatest.edition.edition_date &&
-        activeTab === "chat" && (
+      {noonerBannerVisible && noonerLatest?.edition && (
           <div className="shrink-0 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-400/45 bg-amber-950/35 backdrop-blur-md px-3 py-2 text-xs">
             <div className="flex items-center gap-2 min-w-0">
               <Sun className="w-4 h-4 text-amber-300 shrink-0" />
               <div className="min-w-0">
-                <div className="font-bold text-amber-200 truncate">The Nooner is Ready</div>
-                <div className="text-[11px] text-amber-100/80 truncate">{noonerLatest.edition.headline}</div>
+                <div className="text-sm font-bold text-amber-200 truncate">The Nooner is Ready</div>
+                <div className="text-xs text-amber-100/80 truncate">{noonerLatest.edition.headline}</div>
               </div>
             </div>
             <div className="flex items-center gap-1.5 shrink-0">
@@ -1901,9 +1924,9 @@ export const MetisWorkspacePanel: React.FC<Props> = ({
                 : [{ id: "arcade" as const, label: "Arcade", title: "Arcade", icon: Gamepad2, badge: 0, overdue: false }]),
               {
                 id: "memory",
-                label: "Memory",
-                title: "Memory & Nudges",
-                icon: Bell,
+                label: "Mnemosyne",
+                title: "Mnemosyne — Episodes, Handoffs, Dreams & Memory",
+                icon: Brain,
                 badge: controller.unreadNudgeCount,
                 overdue: false,
               },
@@ -2212,10 +2235,11 @@ export const MetisWorkspacePanel: React.FC<Props> = ({
           )}
 
           {(() => {
-            const unread = controller.nudges.filter((n) => !n.read);
+            if (hideNudgeBanner) return null;
+            const unread = controller.nudges.filter((n) => !n.read && !n.dismissed);
             if (unread.length === 0) return null;
             return (
-              <div className={`rounded-xl border border-cyan-500/35 px-3 py-2 space-y-1.5 shrink-0 ${isStage ? "bg-cyan-950/35 backdrop-blur-md" : "bg-cyan-950/20"}`}>
+              <div className={`rounded-xl border border-cyan-500/35 px-3 py-2 space-y-2 shrink-0 ${isStage ? "bg-cyan-950/35 backdrop-blur-md" : "bg-cyan-950/20"}`}>
                 <div className={`flex items-center justify-between gap-2 ${isStage ? "text-sm" : "text-[11px]"}`}>
                   <span className="font-bold text-cyan-300 inline-flex items-center gap-1.5">
                     <Bell className={isStage ? "w-4 h-4" : "w-3 h-3"} />
@@ -2240,99 +2264,139 @@ export const MetisWorkspacePanel: React.FC<Props> = ({
                 </div>
                 {unread.slice(0, 3).map((n) => {
                   const isExpanded = Boolean(expandedNudgeIds[n.id]);
+                  const isTaskNudge = Boolean(n.action_hash?.startsWith("task:"));
+                  const canOpen = Boolean(n.action_hash && !isTaskNudge && onNavigateMain);
                   return (
                     <div
                       key={n.id}
-                      className={`flex items-start justify-between gap-2 rounded-lg bg-slate-950/65 border border-cyan-500/25 px-2.5 py-2 ${isStage ? "text-sm" : "text-[11px]"}`}
+                      className={`flex flex-col gap-2 rounded-lg bg-slate-950/65 border border-cyan-500/25 px-3 py-2.5 ${isStage ? "text-sm" : "text-[11px]"}`}
                     >
-                      <button
-                        type="button"
-                        onClick={() =>
-                          setExpandedNudgeIds((prev) => ({ ...prev, [n.id]: !prev[n.id] }))
-                        }
-                        className="min-w-0 flex-1 text-left"
-                        title={isExpanded ? "Collapse nudge" : "Expand full nudge"}
-                      >
-                        <div className="flex items-center gap-1.5">
-                          <span className="font-semibold text-slate-100 truncate">{n.title}</span>
-                          <span className={`${isStage ? "text-xs" : "text-[10px]"} text-slate-500 shrink-0`}>
-                            {fmtNudgeAgo(n.created_at)}
-                          </span>
-                          {isExpanded ? (
-                            <ChevronUp className="w-3.5 h-3.5 text-slate-400 shrink-0" />
-                          ) : (
-                            <ChevronDown className="w-3.5 h-3.5 text-slate-400 shrink-0" />
-                          )}
-                        </div>
-                        <div className={`${isStage ? "text-sm" : "text-[11px]"} text-slate-300 ${isExpanded ? "mt-1.5" : "line-clamp-2"}`}>
-                          {isExpanded ? (
-                            <FormattedMarkdown
-                              content={n.body}
-                              size="compact"
-                              isLight={Boolean(theme?.isLight)}
-                              onNavigateHash={onNavigateMain}
-                            />
-                          ) : (
-                            n.body
-                          )}
-                        </div>
-                      </button>
-                      <div className="flex items-center gap-1 shrink-0">
-                        <button
-                          type="button"
-                          onClick={() => void handleTaskNudgeAction(n.id, n.action_hash || "", "done")}
-                          title="Mark done & clear nudge"
-                          className="rounded bg-emerald-500/15 border border-emerald-500/40 text-emerald-200 px-1.5 py-0.5 text-[10px] font-semibold hover:bg-emerald-500/25"
-                        >
-                          Done
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => void handleTaskNudgeAction(n.id, n.action_hash || "", "1h")}
-                          title="Snooze 1h into Tasks"
-                          className="rounded bg-amber-500/15 border border-amber-500/40 text-amber-200 px-1.5 py-0.5 text-[10px] font-semibold hover:bg-amber-500/25"
-                        >
-                          1h
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => void handleTaskNudgeAction(n.id, n.action_hash || "", "tomorrow")}
-                          title="Snooze to tomorrow 9am"
-                          className="rounded bg-slate-900 border border-slate-700 text-slate-300 px-1.5 py-0.5 text-[10px] hover:text-white"
-                        >
-                          Tmrw
-                        </button>
+                      <div className="flex items-start justify-between gap-3">
                         <button
                           type="button"
                           onClick={() =>
-                            void (n.thread_id ? handleOpenNudgeThread(n) : handleAskAboutNudge(n))
+                            setExpandedNudgeIds((prev) => ({ ...prev, [n.id]: !prev[n.id] }))
                           }
-                          className={`rounded bg-violet-500/25 border border-violet-500/45 text-violet-100 font-semibold ${
-                            isStage ? "px-2.5 py-1 text-xs" : "px-1.5 py-0.5 text-[10px]"
-                          }`}
+                          className="min-w-0 flex-1 text-left space-y-1"
+                          title={isExpanded ? "Collapse nudge" : "Expand full nudge"}
                         >
-                          {n.thread_id ? "View" : "Ask"}
+                          <div className="flex items-start flex-wrap gap-x-2 gap-y-0.5">
+                            <span className="font-semibold text-slate-100 leading-snug">{n.title}</span>
+                            <span className={`inline-flex items-center gap-0.5 ${isStage ? "text-xs" : "text-[10px]"} text-slate-500 shrink-0 mt-0.5`}>
+                              {fmtNudgeAgo(n.created_at)}
+                              {isExpanded ? (
+                                <ChevronUp className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                              ) : (
+                                <ChevronDown className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                              )}
+                            </span>
+                          </div>
+                          <div className={`${isStage ? "text-[13px]" : "text-[11px]"} text-slate-300 leading-snug ${isExpanded ? "mt-1.5" : "line-clamp-2"}`}>
+                            {isExpanded ? (
+                              <FormattedMarkdown
+                                content={n.body}
+                                size="compact"
+                                isLight={Boolean(theme?.isLight)}
+                                onNavigateHash={onNavigateMain}
+                              />
+                            ) : (
+                              n.body
+                            )}
+                          </div>
                         </button>
-                        {n.action_hash && !n.action_hash.startsWith("task:") && onNavigateMain && (
-                          <button
-                            type="button"
-                            onClick={() => {
-                              void controller.markNudgeRead(n.id);
-                              onNavigateMain(n.action_hash);
-                            }}
-                            className={`${isStage ? "text-xs" : "text-[10px]"} text-cyan-300 underline`}
-                          >
-                            Open
-                          </button>
-                        )}
                         <button
                           type="button"
                           onClick={() => void controller.dismissNudge(n.id)}
                           title="Dismiss nudge"
-                          className="p-0.5 text-slate-500 hover:text-rose-300"
+                          className="p-1 -mr-1 -mt-0.5 rounded-md text-slate-500 hover:text-rose-300 hover:bg-rose-500/10 shrink-0 transition"
                         >
-                          <X className={isStage ? "w-4 h-4" : "w-3 h-3"} />
+                          <X className={isStage ? "w-4 h-4" : "w-3.5 h-3.5"} />
                         </button>
+                      </div>
+
+                      <div className="flex items-center justify-between gap-3 pt-1.5 border-t border-slate-800/70">
+                        <div className="flex items-center flex-wrap gap-2.5">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              void (n.thread_id ? handleOpenNudgeThread(n) : handleAskAboutNudge(n))
+                            }
+                            className={`rounded-md bg-violet-500/20 hover:bg-violet-500/30 border border-violet-500/45 text-violet-100 font-semibold transition ${
+                              isStage ? "px-2.5 py-1 text-xs" : "px-2 py-0.5 text-[10.5px]"
+                            }`}
+                          >
+                            {n.thread_id ? "View Thread" : "Ask Metis"}
+                          </button>
+                          {canOpen && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                void controller.markNudgeRead(n.id);
+                                onNavigateMain?.(n.action_hash);
+                              }}
+                              className={`inline-flex items-center gap-1 rounded-md border border-cyan-500/35 bg-cyan-500/10 hover:bg-cyan-500/20 text-cyan-200 font-semibold transition ${
+                                isStage ? "px-2.5 py-1 text-xs" : "px-2 py-0.5 text-[10.5px]"
+                              }`}
+                            >
+                              Open
+                              <ArrowRight className={isStage ? "w-3 h-3" : "w-2.5 h-2.5"} />
+                            </button>
+                          )}
+                          {isTaskNudge && (
+                            <>
+                              <button
+                                type="button"
+                                onClick={() => void handleTaskNudgeAction(n.id, n.action_hash || "", "done")}
+                                title="Mark done & clear nudge"
+                                className="rounded-md bg-emerald-500/15 border border-emerald-500/40 text-emerald-200 px-2 py-0.5 text-[10.5px] font-semibold hover:bg-emerald-500/25 transition"
+                              >
+                                Done
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => void handleTaskNudgeAction(n.id, n.action_hash || "", "1h")}
+                                title="Snooze 1h into Tasks"
+                                className="rounded-md bg-amber-500/15 border border-amber-500/40 text-amber-200 px-2 py-0.5 text-[10.5px] font-semibold hover:bg-amber-500/25 transition"
+                              >
+                                1h
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => void handleTaskNudgeAction(n.id, n.action_hash || "", "tomorrow")}
+                                title="Snooze to tomorrow 9am"
+                                className="rounded-md bg-slate-900 border border-slate-700 text-slate-300 px-2 py-0.5 text-[10.5px] hover:text-white transition"
+                              >
+                                Tmrw
+                              </button>
+                            </>
+                          )}
+                        </div>
+                        <div className="inline-flex items-center gap-1.5 shrink-0">
+                          <button
+                            type="button"
+                            onClick={() => void controller.rateNudge(n.id, 1)}
+                            title={n.category.startsWith("spark_") ? "More Sparks like this" : "More like this"}
+                            className={`p-1 rounded-md border transition ${
+                              n.user_rating === 1
+                                ? "border-emerald-400/60 bg-emerald-500/20 text-emerald-200"
+                                : "border-slate-700/80 bg-slate-900/70 text-slate-400 hover:text-emerald-300"
+                            }`}
+                          >
+                            <ThumbsUp className={isStage ? "w-3.5 h-3.5" : "w-3 h-3"} />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => void controller.rateNudge(n.id, -1)}
+                            title={n.category.startsWith("spark_") ? "Fewer Sparks like this" : "Fewer like this"}
+                            className={`p-1 rounded-md border transition ${
+                              n.user_rating === -1
+                                ? "border-rose-400/60 bg-rose-500/20 text-rose-200"
+                                : "border-slate-700/80 bg-slate-900/70 text-slate-400 hover:text-rose-300"
+                            }`}
+                          >
+                            <ThumbsDown className={isStage ? "w-3.5 h-3.5" : "w-3 h-3"} />
+                          </button>
+                        </div>
                       </div>
                     </div>
                   );
@@ -2351,157 +2415,34 @@ export const MetisWorkspacePanel: React.FC<Props> = ({
           >
             {isStage && controller.messages.length === 0 && controller.liveTurns.length === 0 && !controller.chatLoading && (
               externalAvatarStage ? (
-                (() => {
-                  const hr = new Date().getHours();
-                  const greeting = hr < 12 ? "Good morning" : hr < 18 ? "Good afternoon" : "Good evening";
-                  const pendingMemCount = controller.pendingMemories.length;
-                  const unreadCount = controller.unreadNudgeCount;
-                  const launchCards = [
-                    {
-                      title: "Morning Brief",
-                      desc: "Tape, portfolio pulse, Briefcase alerts & open tasks",
-                      icon: Sun,
-                      accent: "text-amber-300",
-                      border: "hover:border-amber-400/45",
-                      onClick: () =>
-                        void handleSendChat(
-                          "Give me my Morning Brief: market tape, Alpha portfolio status, top Briefcase escalations, and open tasks."
-                        ),
-                    },
-                    {
-                      title: "Alpha Book & Antechamber",
-                      desc: "Check stops, trim watches & near-entry setups",
-                      icon: Compass,
-                      accent: "text-emerald-300",
-                      border: "hover:border-emerald-400/45",
-                      onClick: () =>
-                        void handleSendChat(
-                          "Check my Alpha portfolio for near-stop or trim risks and list any Antechamber names near buy zone."
-                        ),
-                    },
-                    {
-                      title: "Briefcase Escalations",
-                      desc: "Top theater shifts, odds movers & watch hits",
-                      icon: ShieldAlert,
-                      accent: "text-rose-300",
-                      border: "hover:border-rose-400/45",
-                      onClick: () =>
-                        void handleSendChat(
-                          "Summarize the top Briefcase theater escalations, convergence alerts, and active watch rule matches right now."
-                        ),
-                    },
-                    noonerLatest?.edition
-                      ? {
-                          title: "Play Latest Show",
-                          desc: noonerLatest.edition.headline || "Open Broadcast Shows rundown",
-                          icon: Play,
-                          accent: "text-cyan-300",
-                          border: "hover:border-cyan-400/45",
-                          onClick: () => {
-                            setActiveTab("nooner");
-                            setNoonerAutoPlayNonce((n) => n + 1);
-                          },
-                        }
-                      : {
-                          title: "Start a Debate",
-                          desc: "Stress-test a stock thesis or geopolitical scenario",
-                          icon: Scale,
-                          accent: "text-rose-300",
-                          border: "hover:border-rose-400/45",
-                          onClick: () => setActiveTab("debate"),
-                        },
-                  ];
-                  return (
-                    <div className="h-full flex flex-col items-center justify-center px-5 py-8">
-                      <div className="w-full max-w-xl space-y-5">
-                        <div className="text-center space-y-1.5">
-                          <h2 className="text-xl font-bold tracking-tight text-slate-100">
-                            {greeting}. What are we working on?
-                          </h2>
-                          <div className="flex flex-wrap items-center justify-center gap-2 text-[11px] text-slate-400">
-                            {controller.openTaskCount > 0 && (
-                              <button
-                                type="button"
-                                onClick={() => setActiveTab("tasks")}
-                                className="px-2 py-0.5 rounded-full border border-emerald-500/30 bg-emerald-500/10 text-emerald-200 hover:bg-emerald-500/20 tabular-nums transition"
-                              >
-                                {controller.openTaskCount} open task{controller.openTaskCount === 1 ? "" : "s"}
-                              </button>
-                            )}
-                            {pendingMemCount > 0 && (
-                              <button
-                                type="button"
-                                onClick={() => setActiveTab("memory")}
-                                className="px-2 py-0.5 rounded-full border border-amber-500/35 bg-amber-500/10 text-amber-200 hover:bg-amber-500/20 tabular-nums transition"
-                              >
-                                {pendingMemCount} pending memor{pendingMemCount === 1 ? "y" : "ies"}
-                              </button>
-                            )}
-                            {unreadCount > 0 && (
-                              <button
-                                type="button"
-                                onClick={() => setActiveTab("memory")}
-                                className="px-2 py-0.5 rounded-full border border-cyan-500/30 bg-cyan-500/10 text-cyan-200 hover:bg-cyan-500/20 tabular-nums transition"
-                              >
-                                {unreadCount} unread nudge{unreadCount === 1 ? "" : "s"}
-                              </button>
-                            )}
-                            {noonerLatest?.ready_unplayed && (
-                              <button
-                                type="button"
-                                onClick={() => setActiveTab("nooner")}
-                                className="px-2 py-0.5 rounded-full border border-amber-400/40 bg-amber-500/15 text-amber-200 hover:bg-amber-500/25 transition"
-                              >
-                                Nooner ready
-                              </button>
-                            )}
-                          </div>
-                        </div>
+                <div className="h-full flex flex-col items-center justify-center px-5 py-8">
+                  <div className="w-full max-w-2xl space-y-6">
+                    <MetisMorningHuddleCard
+                      controller={controller}
+                      onNavigateMain={onNavigateMain}
+                      onOpenMnemosyne={() => setActiveTab("memory")}
+                      onPrefillChat={(txt) => {
+                        setChatInput(txt);
+                        chatTextareaRef.current?.focus();
+                      }}
+                    />
 
-                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                          {launchCards.map((card) => {
-                            const Icon = card.icon;
-                            return (
-                              <button
-                                key={card.title}
-                                type="button"
-                                disabled={controller.chatLoading}
-                                onClick={card.onClick}
-                                className={`text-left rounded-xl border border-slate-800/90 bg-[#091122]/85 hover:bg-slate-900/90 ${card.border} p-3.5 transition space-y-1.5 disabled:opacity-45 group`}
-                              >
-                                <div className="flex items-center justify-between gap-2">
-                                  <span className="inline-flex items-center gap-1.5 text-xs font-bold text-slate-100">
-                                    <Icon className={`w-3.5 h-3.5 ${card.accent} shrink-0`} />
-                                    {card.title}
-                                  </span>
-                                  <ArrowRight className="w-3.5 h-3.5 text-slate-600 group-hover:text-cyan-300 transition shrink-0" />
-                                </div>
-                                <p className="text-[11px] text-slate-400 leading-snug line-clamp-2">
-                                  {card.desc}
-                                </p>
-                              </button>
-                            );
-                          })}
-                        </div>
-
-                        <div className="flex flex-wrap justify-center gap-1.5">
-                          {contextChips.map((chip) => (
-                            <button
-                              key={chip.label}
-                              type="button"
-                              disabled={controller.chatLoading}
-                              onClick={() => void handleSendChat(chip.prompt)}
-                              className="px-2.5 py-1 rounded-full border border-slate-800 bg-slate-950/70 text-slate-400 hover:text-cyan-200 hover:border-cyan-500/35 text-[11px] font-medium transition disabled:opacity-45"
-                              title={chip.prompt}
-                            >
-                              {chip.label}
-                            </button>
-                          ))}
-                        </div>
-                      </div>
+                    <div className="flex flex-wrap justify-center gap-2.5">
+                      {contextChips.map((chip) => (
+                        <button
+                          key={chip.label}
+                          type="button"
+                          disabled={controller.chatLoading}
+                          onClick={() => void handleSendChat(chip.prompt)}
+                          className="px-4 py-2 rounded-full border border-slate-700/90 bg-slate-950/80 text-slate-200 hover:text-cyan-200 hover:border-cyan-400/50 hover:bg-slate-900/90 text-sm font-medium transition disabled:opacity-45"
+                          title={chip.prompt}
+                        >
+                          {chip.label}
+                        </button>
+                      ))}
                     </div>
-                  );
-                })()
+                  </div>
+                </div>
               ) : (
                 <div className="h-full flex flex-col items-center justify-end text-center px-4 pb-3">
                   <div className="flex flex-wrap justify-center gap-1.5 max-w-lg">
@@ -3302,7 +3243,7 @@ export const MetisWorkspacePanel: React.FC<Props> = ({
           onStageStateChange={onDebateStageChange}
           externalAvatarStage={externalAvatarStage}
           isStage={isStage}
-          prefill={debatePrefill}
+          prefill={localDebatePrefill ?? debatePrefill}
         />
       )}
 
@@ -3321,8 +3262,23 @@ export const MetisWorkspacePanel: React.FC<Props> = ({
         />
       )}
 
-      {/* TAB 3: MEMORY & NUDGES */}
+      {/* TAB 3: MNEMOSYNE (Episodes, Handoffs, Dreams & Memory/Nudges) */}
       {activeTab === "memory" && (
+        <MetisMnemosynePanel
+          controller={controller}
+          isStage={isStage}
+          cls={cls}
+          onNavigateMain={onNavigateMain}
+          onOpenZettelInterview={onOpenZettelInterview}
+          onStartDebate={(topic) => {
+            setLocalDebatePrefill({
+              mode: "open",
+              topic,
+              seq: Date.now(),
+            });
+            setActiveTab("debate");
+          }}
+          memoryChildren={
         <div className="flex-1 min-h-0 overflow-y-auto space-y-3 pr-1">
           {/* Proactive Nudges */}
           <div className={`rounded-xl border ${cls.border} ${cls.sub} p-3.5 space-y-2.5`}>
@@ -3530,34 +3486,32 @@ export const MetisWorkspacePanel: React.FC<Props> = ({
                         >
                           Tmrw
                         </button>
-                        {n.category.startsWith("spark_") && (
-                          <div className="inline-flex items-center gap-1">
-                            <button
-                              type="button"
-                              onClick={() => void controller.rateNudge(n.id, 1)}
-                              title="More Sparks like this"
-                              className={`p-1 rounded border transition ${
-                                n.user_rating === 1
-                                  ? "border-emerald-400/60 bg-emerald-500/20 text-emerald-200"
-                                  : "border-slate-700 bg-slate-900/70 text-slate-400 hover:text-emerald-300"
-                              }`}
-                            >
-                              <ThumbsUp className="w-3 h-3" />
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => void controller.rateNudge(n.id, -1)}
-                              title="Fewer Sparks like this"
-                              className={`p-1 rounded border transition ${
-                                n.user_rating === -1
-                                  ? "border-rose-400/60 bg-rose-500/20 text-rose-200"
-                                  : "border-slate-700 bg-slate-900/70 text-slate-400 hover:text-rose-300"
-                              }`}
-                            >
-                              <ThumbsDown className="w-3 h-3" />
-                            </button>
-                          </div>
-                        )}
+                        <div className="inline-flex items-center gap-1">
+                          <button
+                            type="button"
+                            onClick={() => void controller.rateNudge(n.id, 1)}
+                            title={n.category.startsWith("spark_") ? "More Sparks like this" : "More like this"}
+                            className={`p-1 rounded border transition ${
+                              n.user_rating === 1
+                                ? "border-emerald-400/60 bg-emerald-500/20 text-emerald-200"
+                                : "border-slate-700 bg-slate-900/70 text-slate-400 hover:text-emerald-300"
+                            }`}
+                          >
+                            <ThumbsUp className="w-3 h-3" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => void controller.rateNudge(n.id, -1)}
+                            title={n.category.startsWith("spark_") ? "Fewer Sparks like this" : "Fewer like this"}
+                            className={`p-1 rounded border transition ${
+                              n.user_rating === -1
+                                ? "border-rose-400/60 bg-rose-500/20 text-rose-200"
+                                : "border-slate-700 bg-slate-900/70 text-slate-400 hover:text-rose-300"
+                            }`}
+                          >
+                            <ThumbsDown className="w-3 h-3" />
+                          </button>
+                        </div>
                         {n.action_hash && onNavigateMain && !n.action_hash.startsWith("task:") && (
                           <button
                             type="button"
@@ -3800,8 +3754,64 @@ export const MetisWorkspacePanel: React.FC<Props> = ({
                         onNavigateHash={onNavigateMain}
                       />
                     </div>
+                    {expandedMemId === m.id && (() => {
+                      const nbrs = memGraphEdges.filter((e) => e.src_id === m.id || e.dst_id === m.id);
+                      const hist = memHistoryById[m.id] || [];
+                      return (
+                        <div className="mt-2 pt-2 border-t border-slate-800/80 space-y-2 text-[10.5px]">
+                          <div className="space-y-1">
+                            <div className="inline-flex items-center gap-1 font-bold uppercase tracking-wider text-cyan-300 text-[9.5px]">
+                              <Link2 className="w-3 h-3" /> Connected Zettels ({nbrs.length})
+                            </div>
+                            {nbrs.length === 0 ? (
+                              <div className="text-slate-500">No linked neighbors yet.</div>
+                            ) : (
+                              <div className="flex flex-wrap gap-1">
+                                {nbrs.slice(0, 6).map((e, ei) => {
+                                  const oid = e.src_id === m.id ? e.dst_id : e.src_id;
+                                  const other = controller.memories.find((x) => x.id === oid);
+                                  return (
+                                    <span
+                                      key={ei}
+                                      title={e.rationale || `${e.relation} (${e.score.toFixed(2)})`}
+                                      className="rounded-full border border-slate-700 bg-slate-900/90 px-2 py-0.5 text-[9.5px] text-slate-200"
+                                    >
+                                      <span className="text-cyan-300 font-semibold">{e.relation}</span> → #{oid}{" "}
+                                      {other ? other.title.slice(0, 22) : ""} ({e.score.toFixed(2)})
+                                    </span>
+                                  );
+                                })}
+                              </div>
+                            )}
+                          </div>
+                          {hist.length > 1 && (
+                            <div className="space-y-1">
+                              <div className="font-bold uppercase tracking-wider text-amber-300 text-[9.5px]">
+                                History ({hist.length} versions)
+                              </div>
+                              {hist.map((hv) => (
+                                <div key={hv.id} className="rounded bg-slate-900/80 border border-slate-800 px-2 py-1 text-[10px] text-slate-300">
+                                  <span className="font-mono uppercase text-[9px] text-slate-400 mr-1.5">
+                                    {hv.status} · {String(hv.valid_from || hv.created_at).slice(0, 10)}
+                                  </span>
+                                  {hv.content.slice(0, 140)}
+                                </div>
+                              ))}
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })()}
                   </div>
                   <div className="flex items-center gap-1 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => void toggleExpandMemory(m.id)}
+                      className={`p-1 ${expandedMemId === m.id ? "text-[#38bdf8]" : "text-slate-500 hover:text-cyan-300"}`}
+                      title="Links & History"
+                    >
+                      <GitBranch className="w-3.5 h-3.5" />
+                    </button>
                     <button
                       type="button"
                       onClick={() => handleStartEditMemory(m)}
@@ -3833,6 +3843,8 @@ export const MetisWorkspacePanel: React.FC<Props> = ({
             </div>
           </div>
         </div>
+          }
+        />
       )}
 
       {/* TAB 4: COMMS & RULES */}

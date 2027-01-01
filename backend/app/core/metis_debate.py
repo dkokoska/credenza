@@ -353,6 +353,21 @@ def save_verdict_to_memory(
         )
         conn.commit()
 
+    try:
+        from .metis_mnemosyne import create_decision
+
+        create_decision(
+            conn,
+            title=f"Debate: {clean_title}"[:150],
+            rationale=headline or watch or topic,
+            source="debate",
+            review_days=14,
+            action_hash="#/metis?tab=debate",
+            dedup_key=f"debate:{debate_id}" if debate_id is not None else "",
+        )
+    except Exception:
+        pass
+
     return {"ok": True, "memory": mem, "debate_id": debate_id}
 
 

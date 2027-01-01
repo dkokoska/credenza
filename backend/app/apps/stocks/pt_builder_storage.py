@@ -176,6 +176,25 @@ def publish_custom_pt(
     )
     _evict_ticker_caches(conn, sym)
     conn.commit()
+    try:
+        from datetime import datetime, timezone
+        from zoneinfo import ZoneInfo
+        from ...core.metis_mnemosyne import log_decision_safe
+
+        today_et = datetime.now(timezone.utc).astimezone(ZoneInfo("America/New_York")).date().isoformat()
+        rationale = (inputs.thesis_note or inputs.haircut_note or f"Published custom Target Lock PT ${preview.final_base_pt:.2f}").strip()
+        log_decision_safe(
+            title=f"Target Lock {sym}: Base PT ${preview.final_base_pt:.2f}",
+            rationale=rationale,
+            source="target_lock",
+            symbol=sym,
+            target_price=preview.final_base_pt,
+            review_days=30,
+            action_hash=f"#/pt-builder?symbol={sym}",
+            dedup_key=f"target_lock:{sym}:{today_et}",
+        )
+    except Exception:
+        pass
     return _ptb().load_pt_builder_context(conn, sym, live_refresh=False)
 
 

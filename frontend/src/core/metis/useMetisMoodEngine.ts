@@ -246,10 +246,13 @@ export function useMetisMoodEngine({
         setMood(res.mood);
       }
       if (Array.isArray(res.catalog) && res.catalog.length > 0) setCatalog(res.catalog);
-      if (res.latest) {
-        const incoming = res.latest;
-        setLatestDrop((prev) => (!prev || incoming.id >= prev.id ? incoming : prev));
-      }
+      const recentList = Array.isArray(res.recent) ? res.recent : [];
+      const recentIds = new Set(recentList.map((d) => d.id));
+      setLatestDrop((prev) => {
+        if (!res.latest) return null;
+        if (!prev || !recentIds.has(prev.id)) return res.latest;
+        return res.latest.id >= prev.id ? res.latest : prev;
+      });
     } catch {
       // non-fatal
     }
@@ -312,6 +315,7 @@ export function useMetisMoodEngine({
       }
     };
     const onConfigUpdated = () => void loadState();
+    const onNudgesUpdated = () => void loadState();
     const onFocusOrVisible = () => {
       if (document.visibilityState === "visible" && Date.now() >= localMoodLockUntilRef.current) {
         void loadState();
@@ -320,12 +324,14 @@ export function useMetisMoodEngine({
 
     window.addEventListener("metis-mood-updated", onLocalMood);
     window.addEventListener("metis-config-updated", onConfigUpdated);
+    window.addEventListener("metis-nudges-updated", onNudgesUpdated);
     window.addEventListener("focus", onFocusOrVisible);
     document.addEventListener("visibilitychange", onFocusOrVisible);
     ch?.addEventListener("message", onChannelMsg);
     return () => {
       window.removeEventListener("metis-mood-updated", onLocalMood);
       window.removeEventListener("metis-config-updated", onConfigUpdated);
+      window.removeEventListener("metis-nudges-updated", onNudgesUpdated);
       window.removeEventListener("focus", onFocusOrVisible);
       document.removeEventListener("visibilitychange", onFocusOrVisible);
       ch?.removeEventListener("message", onChannelMsg);
@@ -447,10 +453,13 @@ export function useMetisMoodEngine({
       const confirmedMood = res.mood || nextMood;
       setMood(confirmedMood);
       if (Array.isArray(res.catalog) && res.catalog.length > 0) setCatalog(res.catalog);
-      if (res.latest) {
-        const incoming = res.latest;
-        setLatestDrop((prev) => (!prev || incoming.id >= prev.id ? incoming : prev));
-      }
+      const recentList = Array.isArray(res.recent) ? res.recent : [];
+      const recentIds = new Set(recentList.map((d) => d.id));
+      setLatestDrop((prev) => {
+        if (!res.latest) return null;
+        if (!prev || !recentIds.has(prev.id)) return res.latest;
+        return res.latest.id >= prev.id ? res.latest : prev;
+      });
       localMoodLockUntilRef.current = Date.now() + 2500;
       broadcastMoodChanged(confirmedMood, { latest: res.latest ?? null, confirmed: true });
     } catch {

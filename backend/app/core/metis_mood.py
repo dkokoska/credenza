@@ -227,6 +227,41 @@ def _parse_iso(iso_str: str) -> Optional[datetime]:
         return None
 
 
+def _filter_dismissed_nudge_drops(
+    conn: sqlite3.Connection,
+    drops: List[Dict[str, Any]],
+) -> List[Dict[str, Any]]:
+    """Exclude mood drops referencing dismissed or deleted metis_nudges rows."""
+    if not drops:
+        return []
+    drop_nudge_ids: Dict[int, int] = {}
+    for idx, d in enumerate(drops):
+        dk = str(d.get("dedup_key") or "")
+        raw_id = ""
+        if dk.startswith("nudge:"):
+            raw_id = dk[6:]
+        elif dk.startswith("wr_nudge:"):
+            raw_id = dk[9:]
+        if raw_id.isdigit():
+            drop_nudge_ids[idx] = int(raw_id)
+    if not drop_nudge_ids or not _safe_table_exists(conn, "metis_nudges"):
+        return drops
+    ids = sorted(set(drop_nudge_ids.values()))
+    ph = ",".join("?" for _ in ids)
+    active_ids = {
+        int(r["id"])
+        for r in conn.execute(
+            f"SELECT id FROM metis_nudges WHERE id IN ({ph}) AND dismissed = 0",
+            ids,
+        ).fetchall()
+    }
+    return [
+        d
+        for idx, d in enumerate(drops)
+        if idx not in drop_nudge_ids or drop_nudge_ids[idx] in active_ids
+    ]
+
+
 def get_mood_state(conn: sqlite3.Connection) -> Dict[str, Any]:
     """Return active ambient mood, catalog, latest drop, and recent drops."""
     init_metis_mood_schema(conn)
@@ -235,9 +270,9 @@ def get_mood_state(conn: sqlite3.Connection) -> Dict[str, Any]:
     if mood not in _MOOD_MAP:
         mood = "calm"
     rows = conn.execute(
-        "SELECT * FROM metis_mood_drops ORDER BY id DESC LIMIT 8"
+        "SELECT * FROM metis_mood_drops ORDER BY id DESC LIMIT 24"
     ).fetchall()
-    recent = [_row_to_drop(r) for r in rows]
+    recent = _filter_dismissed_nudge_drops(conn, [_row_to_drop(r) for r in rows])[:8]
     return {
         "mood": mood,
         "catalog": list(MOOD_CATALOG),
@@ -699,7 +734,7 @@ def _pick_lively_drop(
                 f"""
                 SELECT id, category, title, body, action_hash
                 FROM metis_nudges
-                WHERE dismissed = 0 AND category IN ({ph})
+                WHERE dismissed = 0 AND read = 0 AND category IN ({ph})
                 ORDER BY id DESC LIMIT 10
                 """,
                 allowed_cats,
@@ -819,7 +854,7 @@ def _pick_war_room_drop(
                 """
                 SELECT id, category, severity, title, action_hash
                 FROM metis_nudges
-                WHERE dismissed = 0 AND severity IN ('critical', 'high')
+                WHERE dismissed = 0 AND read = 0 AND severity IN ('critical', 'high')
                   AND category IN ('sitroom_homeland', 'sitroom_watch', 'sitroom_flashpoint', 'sitroom_odds_shock')
                 ORDER BY id DESC LIMIT 5
                 """

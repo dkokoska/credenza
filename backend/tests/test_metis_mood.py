@@ -341,3 +341,42 @@ def test_lively_prioritizes_nudges_and_rotates_youtube_with_movers(monkeypatch):
     d_skip = metis_mood.evaluate_mood_heartbeat(conn, force=False, mood_override="lively")
     assert d_skip["dropped"] is False
     conn.close()
+
+
+def test_get_mood_state_filters_dismissed_nudge_drops():
+    conn = _make_conn()
+    metis_mood.init_metis_mood_schema(conn)
+
+    # Seed two nudges (one lively, one war_room) and three drops
+    conn.execute(
+        "INSERT INTO metis_nudges (id, category, severity, title, body, action_hash, read, dismissed, dedup_key, created_at) "
+        "VALUES (101, 'prebuy', 'medium', 'Pre-Buy Near Entry: HPE', 'Body', '#/stock/HPE', 0, 0, 'pb:hpe', '2027-01-01T15:00:00+00:00'), "
+        "       (102, 'sitroom_homeland', 'critical', 'Grid Alert', 'Body', '#/sitroom/domestic', 0, 0, 'hl:grid', '2027-01-01T16:00:00+00:00')"
+    )
+    conn.execute(
+        "INSERT INTO metis_mood_drops (mood, kind, headline, spoken_text, dedup_key, action_hash, debate_hash, chime_kind, speak_allowed, created_at) "
+        "VALUES ('lively', 'stock_move', 'FCX is up 13.0%', 'FCX up', 'stk:FCX', '#/stock/FCX', '', 'mood_lively', 1, '2027-01-01T14:00:00+00:00'), "
+        "       ('lively', 'prebuy', 'Pre-Buy Near Entry: HPE', 'HPE', 'nudge:101', '#/stock/HPE', '', 'mood_lively', 1, '2027-01-01T15:05:00+00:00'), "
+        "       ('war_room', 'critical_alert', 'ALERT: Grid Alert', 'Grid', 'wr_nudge:102', '#/sitroom/domestic', '', 'mood_war_room', 1, '2027-01-01T16:05:00+00:00')"
+    )
+    conn.commit()
+
+    # While both nudges are active, wr_nudge:102 is latest
+    st = metis_mood.get_mood_state(conn)
+    assert st["latest"]["dedup_key"] == "wr_nudge:102"
+    assert [d["dedup_key"] for d in st["recent"]] == ["wr_nudge:102", "nudge:101", "stk:FCX"]
+
+    # Dismissing wr_nudge:102 promotes nudge:101
+    conn.execute("UPDATE metis_nudges SET dismissed = 1 WHERE id = 102")
+    conn.commit()
+    st2 = metis_mood.get_mood_state(conn)
+    assert st2["latest"]["dedup_key"] == "nudge:101"
+    assert [d["dedup_key"] for d in st2["recent"]] == ["nudge:101", "stk:FCX"]
+
+    # Dismissing nudge:101 falls back to the non-nudge drop stk:FCX
+    conn.execute("UPDATE metis_nudges SET dismissed = 1 WHERE id = 101")
+    conn.commit()
+    st3 = metis_mood.get_mood_state(conn)
+    assert st3["latest"]["dedup_key"] == "stk:FCX"
+    assert [d["dedup_key"] for d in st3["recent"]] == ["stk:FCX"]
+    conn.close()

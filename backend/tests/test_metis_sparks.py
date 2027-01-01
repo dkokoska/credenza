@@ -146,3 +146,148 @@ def test_sparks_router_endpoints_and_count_helper(tmp_path, monkeypatch):
         assert prefs.json()["prefs"]["spark_curiosity"]["upvotes"] == 1
     finally:
         conn.close()
+
+
+def test_us_market_day_holiday_gating_and_grouped_prebuy(tmp_path, monkeypatch):
+    from datetime import date
+    from app.core import metis_proactive
+
+    # New Year's Day 2027 (Fri) is closed; Mon Jan 4 is open; Good Friday 2027-03-26 is closed
+    assert metis_proactive._is_us_market_day(date(2027, 1, 1)) is False
+    assert metis_proactive._is_us_market_day(date(2027, 1, 2)) is False  # Sat
+    assert metis_proactive._is_us_market_day(date(2027, 1, 4)) is True   # Mon
+    assert metis_proactive._is_us_market_day(date(2027, 3, 26)) is False  # Good Friday
+
+    conn = _setup_core(tmp_path, monkeypatch)
+    try:
+        import app.apps.stocks.prebuy as prebuy_mod
+
+        fake_pb = {
+            "items": [
+                {"symbol": "HPE", "price": 20.1, "target_entry": 20.0, "pct_to_entry": 0.5, "near_buy_zone": True, "in_buy_zone": False},
+                {"symbol": "MSFT", "price": 410.0, "target_entry": 405.0, "pct_to_entry": 1.2, "near_buy_zone": True, "in_buy_zone": False},
+                {"symbol": "PSX", "price": 132.0, "target_entry": 130.0, "pct_to_entry": 1.5, "near_buy_zone": True, "in_buy_zone": False},
+            ]
+        }
+        monkeypatch.setattr(prebuy_mod, "get_prebuy_summary", lambda *a, **kw: fake_pb)
+        monkeypatch.setattr(metis_proactive, "_collect_holding_guardrails", lambda c: [])
+
+        # Holiday (2027-01-01 16:30 UTC / 11:30 ET) -> zero prebuy nudges
+        res_hol = metis_proactive.run_metis_proactive_pulse(
+            conn, now_utc=datetime(2027, 1, 1, 16, 30, tzinfo=timezone.utc)
+        )
+        assert not any(n["category"] == "prebuy" for n in res_hol["nudges"])
+
+        # Open Monday (2027-01-04 16:30 UTC / 11:30 ET) -> 1 grouped nudge covering all 3 tickers
+        res_open = metis_proactive.run_metis_proactive_pulse(
+            conn, now_utc=datetime(2027, 1, 4, 16, 30, tzinfo=timezone.utc)
+        )
+        pb_nudges = [n for n in res_open["nudges"] if n["category"] == "prebuy"]
+        assert len(pb_nudges) == 1
+        assert "Pre-Buy Near Entry (3):" in pb_nudges[0]["title"]
+        assert all(s in pb_nudges[0]["body"] for s in ("HPE", "MSFT", "PSX"))
+
+        # Subsequent tick same day does not re-emit any of the 3
+        res_repeat = metis_proactive.run_metis_proactive_pulse(
+            conn, now_utc=datetime(2027, 1, 4, 17, 0, tzinfo=timezone.utc)
+        )
+        assert not any(n["category"] == "prebuy" for n in res_repeat["nudges"])
+    finally:
+        conn.close()
+
+
+def test_polymarket_expiry_decay_filter(tmp_path, monkeypatch):
+    import json
+    from app.apps.sitroom import polymarket
+
+    conn = _setup_core(tmp_path, monkeypatch)
+    try:
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS sitroom_snapshot_cache (
+                cache_key TEXT PRIMARY KEY,
+                payload_json TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            )
+            """
+        )
+        now = datetime(2027, 1, 1, 14, 0, tzinfo=timezone.utc)
+        markets = [
+            {
+                "id": "m_decay",
+                "title": "Israeli airspace closed by Jan 2?",
+                "theater": "iran_me",
+                "source": "Polymarket",
+                "yes_prob": 16.0,
+                "volume_24h": 40000.0,
+                "end_date": (now + timedelta(hours=12)).isoformat(),
+            },
+            {
+                "id": "m_spike",
+                "title": "Missile strike before Jan 2?",
+                "theater": "iran_me",
+                "source": "Polymarket",
+                "yes_prob": 52.0,
+                "volume_24h": 40000.0,
+                "end_date": (now + timedelta(hours=12)).isoformat(),
+            },
+        ]
+        history = [
+            {"ts": (now - timedelta(minutes=20)).isoformat(), "probs": {"m_decay": 44.0, "m_spike": 28.0}},
+            {"ts": (now - timedelta(minutes=5)).isoformat(), "probs": {"m_decay": 30.0, "m_spike": 40.0}},
+        ]
+        conn.execute(
+            "INSERT INTO sitroom_snapshot_cache VALUES ('polymarket_markets', ?, ?)",
+            (json.dumps(markets), now.isoformat()),
+        )
+        conn.execute(
+            "INSERT INTO sitroom_snapshot_cache VALUES ('polymarket_odds_history', ?, ?)",
+            (json.dumps(history), now.isoformat()),
+        )
+        conn.commit()
+
+        shocks = polymarket.detect_rapid_odds_shocks(
+            conn, min_delta_pts=10.0, min_volume_24h=10000.0, window_minutes=60, now_utc=now
+        )
+        ids = [s["market_id"] for s in shocks]
+        assert "m_decay" not in ids  # negative drop within 48h expiry suppressed
+        assert "m_spike" in ids      # upward spike near expiry still alerts!
+    finally:
+        conn.close()
+
+
+def test_alpha_digest_same_tick_video_dedup_and_holiday_pulse_skip(tmp_path, monkeypatch):
+    import sqlite3
+    from app.apps.stocks import ai_digests
+
+    core_conn = _setup_core(tmp_path, monkeypatch)
+    alpha_conn = sqlite3.connect(":memory:")
+    alpha_conn.row_factory = sqlite3.Row
+    alpha_conn.execute("CREATE TABLE portfolio_holdings (symbol TEXT, shares REAL)")
+    alpha_conn.execute("INSERT INTO portfolio_holdings VALUES ('AVGO', 10), ('ORCL', 5)")
+    alpha_conn.commit()
+    try:
+        pulse_res = {"tone_flipped": True, "previous_tone": "Bearish", "tone": "Mixed", "digest": {"summary": "Holiday shift"}}
+        yt_res = {
+            "analyzed": [
+                {"video_id": "v1", "title": "AVGO Bull", "channel_name": "Ch1", "stance": "Bullish", "tickers": ["AVGO"]},
+                {"video_id": "v2", "title": "AVGO & ORCL Bull", "channel_name": "Ch2", "stance": "Bullish", "tickers": ["AVGO", "ORCL"]},
+            ]
+        }
+        # On New Year's Day (holiday): news_pulse skipped; AVGO video #1 fires; video #2 only covers ORCL (not duplicate AVGO)
+        created = ai_digests._emit_alpha_signal_nudges_impl(
+            alpha_conn,
+            core_conn,
+            pulse_res,
+            yt_res,
+            now_utc=datetime(2027, 1, 1, 16, 10, tzinfo=timezone.utc),
+        )
+        cats = [n["category"] for n in created]
+        assert "news_pulse" not in cats
+        vid_nudges = [n for n in created if n["category"] == "holding_video"]
+        assert len(vid_nudges) == 2
+        assert vid_nudges[0]["title"] == "Video Bullish Signal: AVGO"
+        assert vid_nudges[1]["title"] == "Video Bullish Signal: ORCL"
+    finally:
+        alpha_conn.close()
+        core_conn.close()
