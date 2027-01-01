@@ -32,6 +32,7 @@ def _is_allowed_url(raw_url: object) -> bool:
 def _isolate_test_environment(tmp_path, monkeypatch):
     """Isolate app SQLite DBs & Photos vault, disable lifespan daemons, and fail-fast outbound HTTP."""
     monkeypatch.setenv("CREDENZA_TESTING", "1")
+    monkeypatch.setenv("METIS_DISABLE_EMBEDDINGS", "1")
 
     monkeypatch.setattr(database, "DB_PATH", tmp_path / "core_default.db")
     monkeypatch.setattr(stocks_db, "ALPHA_DB_PATH", None)
