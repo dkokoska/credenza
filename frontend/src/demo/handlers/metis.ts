@@ -1650,6 +1650,138 @@ export function handleMetisDemoRequest(req: DemoParsedRequest): unknown | undefi
     return { ok: true, nudge, prefs: {} };
   }
 
+  if (path === "/api/metis/mnemosyne/huddle" && method === "GET") {
+    return {
+      date_et: "2027-01-01",
+      greeting: "Good morning — here's your 60-second suite pulse.",
+      latest_episode: null,
+      latest_dream: null,
+      due_decisions: [],
+      recent_memos: [],
+      open_tasks: {
+        open_count: st.tasks.filter((t) => t.status === "open").length,
+        overdue_count: 0,
+        top_items: st.tasks.filter((t) => t.status === "open").slice(0, 3),
+      },
+      alpha_movers: [
+        { symbol: "NVDA", price: 142.8, change_pct: 2.1 },
+        { symbol: "MSFT", price: 438.4, change_pct: 1.2 },
+        { symbol: "AVGO", price: 214.6, change_pct: -0.6 },
+      ],
+      buy_zone_count: 3,
+      cross_suite: {},
+      bullets: [
+        {
+          id: "b-macro",
+          kind: "macro",
+          label: "AI Diffusion 64.2 · AI Credit 56.4",
+          detail: "Broadening enterprise adoption with selective private credit spreads (HY OAS 3.56%).",
+          tone: "cyan",
+          action_hash: "#/macro",
+        },
+        {
+          id: "b-alpha",
+          kind: "market",
+          label: "3 Watchlist Names Near Buy Zone",
+          detail: "NVDA (+2.1%), MSFT (+1.2%), and AVGO (-0.6%) leading active thesis setups.",
+          tone: "emerald",
+          action_hash: "#/portfolio",
+        },
+        {
+          id: "b-briefcase",
+          kind: "intel",
+          label: "Briefcase Watch Calm",
+          detail: "Zero high-severity multi-stream convergence anomalies across tracked theaters.",
+          tone: "amber",
+          action_hash: "#/sitroom/desk",
+        },
+        {
+          id: "b-zettel",
+          kind: "memory",
+          label: "Zettelkasten · 2 Links Ready to Review",
+          detail: "Connect your semiconductor cycle notes to recent hyperscaler CapEx memos.",
+          tone: "violet",
+          action_hash: "#/metis?tab=mnemosyne",
+        },
+      ],
+      spoken_script: "Good morning. AI Diffusion sits at 64.2, AI Credit is selective at 56.4, three watchlist names are near your buy zone, and Briefcase reports calm skies.",
+      summary_markdown: "**AI Diffusion:** 64.2 · **AI Credit:** 56.4 · **Buy Zone:** 3 names · **Briefcase:** Calm.",
+    };
+  }
+
+  if (path === "/api/metis/mood/state" || path === "/api/metis/mood/set" || path === "/api/metis/mood/heartbeat") {
+    const moodVal = ((body as { mood?: string })?.mood || "lively") as "quiet" | "calm" | "lively" | "on_duty";
+    const drop = {
+      id: 101,
+      mood: moodVal,
+      kind: "market_move",
+      headline: "Macro Desk: AI Diffusion holds 64.2 as enterprise SaaS rev accelerates",
+      spoken_text: "Quick note — AI Diffusion is holding at 64.2 with enterprise monetization catching up.",
+      dedup_key: "demo:mood:101",
+      action_hash: "#/macro",
+      debate_hash: "#/metis?tab=debate&mode=topic&topic=Is%20enterprise%20AI%20monetization%20catching%20up%20to%20CapEx",
+      chime_kind: "soft",
+      speak_allowed: false,
+      created_at: nowIso(),
+    };
+    return {
+      mood: moodVal,
+      catalog: [
+        { id: "quiet", label: "Quiet", tagline: "Silent until invoked", accent: "#64748b", cooldown_minutes: 0, tts_speed_mult: 1.0, auto_speak: false },
+        { id: "calm", label: "Calm", tagline: "Occasional reflections & quotes", accent: "#38bdf8", cooldown_minutes: 45, tts_speed_mult: 0.96, auto_speak: false },
+        { id: "lively", label: "Lively", tagline: "Movers, uploads & news nudges", accent: "#d4a853", cooldown_minutes: 20, tts_speed_mult: 1.04, auto_speak: true },
+        { id: "on_duty", label: "On Duty", tagline: "Focused alerts & briefs", accent: "#10b981", cooldown_minutes: 15, tts_speed_mult: 1.02, auto_speak: true },
+      ],
+      latest: drop,
+      recent: [drop],
+      dropped: false,
+    };
+  }
+
+  if (path === "/api/metis/avatar/vrm/status") {
+    return { available: false, has_vrm: false, url: null };
+  }
+
+  if (path === "/api/metis/desk-pad/notes" && method === "GET") {
+    return {
+      notes: [
+        {
+          id: 1,
+          title: "Weekly Macro & Credit Checklist",
+          content_md: "- Verify HY OAS vs. 4.0% threshold\n- Review BDC P/NAV dispersion\n- Check hyperscaler CapEx guidance",
+          updated_at: nowIso(),
+          created_at: nowIso(),
+        },
+        {
+          id: 2,
+          title: "Q1 Valuation Guardrails",
+          content_md: "- Keep core sleeve drift inside ±3%\n- Require ≥20% margin of safety on cyclicals",
+          updated_at: nowIso(),
+          created_at: nowIso(),
+        },
+      ],
+    };
+  }
+  if (path === "/api/metis/desk-pad/notes" && method === "POST") {
+    const p = (body || {}) as { title?: string; content_md?: string };
+    return { note: { id: Date.now(), title: p.title || "Untitled Note", content_md: p.content_md || "", updated_at: nowIso(), created_at: nowIso() } };
+  }
+  if (path.startsWith("/api/metis/desk-pad/notes/") && (method === "PUT" || method === "PATCH")) {
+    const p = (body || {}) as { title?: string; content_md?: string };
+    return { note: { id: Number(path.split("/").pop()) || 1, title: p.title || "Note", content_md: p.content_md || "", updated_at: nowIso(), created_at: nowIso() } };
+  }
+  if (path.startsWith("/api/metis/desk-pad/notes/") && method === "DELETE") {
+    return { ok: true };
+  }
+
+  if (path === "/api/metis/zettel/graph" && method === "GET") {
+    return { nodes: [], edges: [], stats: { note_count: 0, link_count: 0 } };
+  }
+  if (path === "/api/metis/mnemosyne/episodes") return { episodes: [] };
+  if (path === "/api/metis/mnemosyne/decisions") return { decisions: [] };
+  if (path === "/api/metis/mnemosyne/dreams") return { dreams: [] };
+  if (path === "/api/metis/mnemosyne/handoffs") return { handoffs: [] };
+
   if (path === "/api/live/save-transcript") {
     return { thread_id: 1, message_id: 1 };
   }

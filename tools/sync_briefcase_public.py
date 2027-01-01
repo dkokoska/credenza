@@ -187,7 +187,7 @@ FIRECRAWL_API_KEY=
 BRIEFCASE_README_MD = r"""<div align="center">
   <img src="frontend/public/briefcase-icon-192.png" width="84" height="84" alt="Briefcase Tactical Globe logo" />
   <h1>Briefcase — OSINT &amp; Global Intelligence Terminal</h1>
-  <p><strong>Local-first tactical Command Map, multi-stream convergence radar, persistent investigation dossiers, Active Theater SitReps, Homeland Watch, and optional local or cloud AI briefings.</strong></p>
+  <p><strong>Local-first tactical Command Map, multi-stream convergence radar, persistent investigation dossiers, Active Theater SitReps, Homeland Watch, and Mnemosyne v2.5 local or cloud AI briefings.</strong></p>
 
   <p>
     <a href="https://github.com/dkokoska/briefcase/actions/workflows/ci.yml"><img src="https://github.com/dkokoska/briefcase/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
@@ -221,7 +221,7 @@ BRIEFCASE_README_MD = r"""<div align="center">
 | **Homeland Watch &amp; Local Safety** | Ground-Truth vs. Social Chatter corroboration, FEMA disaster declarations, DHS NTAS bulletins, CISA ICS advisories, Federal Directives dossier analysis, and ZIP/state-scoped NWS active alerts |
 | **OSINT Wire &amp; Video Briefings** | Curated RSS feeds with **OPML import/export** and local fallback support, corroborated event cluster briefs, and YouTube Atom video feeds with on-demand AI executive summaries |
 | **Threat Cross-Check Calibration** | Four-pillar calibration comparing OSINT media intensity, prediction market odds, macro proxy spreads, and hard physical telemetry (State Dept, ReliefWeb, GDACS, CISA KEV, IODA) |
-| **Whisper Agent &amp; Scoped Metis** | Tool-grounded OSINT analyst plus scoped **Metis** assistant (memory, reminders/tasks, web search &amp; scrape, optional Gmail/Telegram comms) |
+| **Whisper Agent &amp; Scoped Metis** | Tool-grounded OSINT analyst plus scoped **Metis** (**Mnemosyne v2.5** — dedicated `metis.db`, bi-temporal memory, Zettelkasten knowledge graph, 4-stage sleep consolidation, Desk Pad Markdown, unified tool routing, reminders/tasks, web search &amp; scrape, optional Gmail/Telegram comms) |
 | **Dark-Native Terminal UX** | **15 dark themes**, surface zoom scaling, **`/` or `Ctrl+J`** Quick Jump, `g m/d/c/t/h/n/v/w/s` chords, **`?`** Shortcuts sheet, installable PWA with service worker, and optional **`BRIEFCASE_ACCESS_TOKEN`** gate |
 
 ---
@@ -332,8 +332,9 @@ npm run dev
 ## Configuration &amp; Data
 
 All data stays strictly on your machine:
-- **`briefcase.db`** — System Settings (AI model preferences, dark theme, optional API keys, scheduler intervals), custom theaters, RSS feeds, watch rules, investigation dossiers, cached briefs, and Metis state.
-- **`BRIEFCASE_DATA_DIR`** — optional env var to store `briefcase.db` in a dedicated directory (used by Docker at `/data`).
+- **`briefcase.db`** — System Settings (AI model preferences, dark theme, optional API keys, scheduler intervals), custom theaters, RSS feeds, watch rules, investigation dossiers, and cached briefs.
+- **`metis.db`** — dedicated **Mnemosyne v2.5** memory store (episodes, Zettelkasten notes/links, Desk Pad notes, debates &amp; rituals).
+- **`BRIEFCASE_DATA_DIR`** — optional env var to store all SQLite files in a dedicated directory (used by Docker at `/data`).
 - **`BRIEFCASE_ACCESS_TOKEN`** — optional env var to lock `/api/*` behind a Bearer token / HTTP-only session cookie prompt when hosting on a VPS or reverse proxy.
 
 Copy `.env.example` to `.env` if you prefer setting optional keys via environment variables instead of the **System Settings** UI. Every API key is optional — Briefcase works out of the box with zero cloud keys.

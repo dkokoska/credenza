@@ -51,7 +51,7 @@ export const MetisMorningHuddleCard: React.FC<Props> = ({
     };
   }, []);
 
-  if (!huddle || huddle.bullets.length === 0) return null;
+  if (!huddle || !Array.isArray(huddle.bullets) || huddle.bullets.length === 0) return null;
 
   const isDismissed = dismissedDate === huddle.date_et;
 

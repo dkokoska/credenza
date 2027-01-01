@@ -6,9 +6,9 @@
 [![Python 3.11+](https://img.shields.io/badge/Python-3.11%2B-3776AB.svg)](backend/requirements.txt)
 [![React 18 + Vite](https://img.shields.io/badge/React-18-61DAFB.svg)](frontend/package.json)
 
-**Local-first personal command center:** 9 focused dark-mode apps built on **FastAPI**, **SQLite**, and **React + TypeScript + Tailwind CSS** — unified by **Metis** (suite-wide AI chief-of-staff with Live Voice & Reminders), local **Ollama / Gemma 4** routing, **The Credenza Chronicle** suite front page, and a dual-monitor **Companion Deck** (`#/companion`). Zero cloud accounts, zero telemetry, and all data kept locally on your machine.
+**Local-first personal command center:** 10 focused dark-mode apps built on **FastAPI**, **SQLite**, and **React + TypeScript + Tailwind CSS** — unified by **Metis** (suite-wide AI chief-of-staff powered by **Mnemosyne v2.5**: bi-temporal memory, Zettelkasten knowledge graph, 4-stage sleep consolidation, two-voice debates & Live Voice), local **Ollama / Gemma 4** routing, **The Credenza Chronicle** suite front page, and a dual-monitor **Companion Deck** (`#/companion`). Zero cloud accounts, zero telemetry, and all data kept locally on your machine.
 
-> **Try it in your browser:** Launch the **[Live Interactive Demo](https://dkokoska.github.io/credenza/)** (runs the full 9-app suite, Front Page, Companion Deck, Target Lock, Parlor puzzles, and Metis 100% client-side on synthetic sample data with zero install).
+> **Try it in your browser:** Launch the **[Live Interactive Demo](https://dkokoska.github.io/credenza/)** (runs the full 10-app suite, Front Page, Metis Studio, Companion Deck, Target Lock, Reel, and Parlor puzzles 100% client-side on synthetic sample data with zero install).
 
 ![The Credenza Chronicle front page synthesizing markets, world theaters, tonight's kitchen plan, streaming queue, and active travel](docs/screenshots/00-chronicle-hero.png)
 
@@ -18,18 +18,19 @@
 
 | App | Domain | Works Out of the Box (Keyless) | Optional AI / API Enhancements |
 |---|---|---|---|
-| **Alpha** | Quantitative Equity Terminal | S&P 500 screening & Quant Heatmap, multi-factor composite scoring, multi-anchor Price Target engine, 23×5 Opening Tape, Endgame scenarios, 2–5D Tactical Outlook & Bargain Radar, 1W–1Y OHLCV charts, technical S/R levels, SEC EDGAR Form 4 & 10-Q/10-K filings, multi-tranche Antechamber, Portfolio P&L w/ next dividend dates, Closed Trades scorecard & Alpha Lock w/ trusted LAN devices | Local LLM / Gemini Living Day Brief (morning + intraday check-ins), background GPU 10-Q/10-K analyzer, memos, copilot, YouTube video & AI News Pulse triage |
+| **Alpha** | Quantitative Equity Terminal | S&P 500 screening & Quant Heatmap, multi-factor composite scoring, multi-anchor Price Target engine, **6-pillar Macro Horizon** (Street-calibrated Pillars 1–5 + Labor & Wages), **AI Private Credit Monitor** (SEC EDGAR BDC X-ray, 10-Q mark-to-par parser, Borrower Mini Dossier & Track Borrower probe), **AI Diffusion Monitor**, 23×5 Opening Tape, Endgame scenarios, 2–5D Tactical Outlook & Bargain Radar, 1W–1Y OHLCV charts, technical S/R levels, SEC EDGAR Form 4 & 10-Q/10-K filings, multi-tranche Antechamber, Portfolio P&L w/ next dividend dates, Closed Trades scorecard, Wave 4 context tooltips & Alpha Lock w/ trusted LAN devices | Local LLM / Gemini Living Day Brief (morning + intraday check-ins), background GPU 10-Q/10-K analyzer, memos, copilot, YouTube video & AI News Pulse triage |
 | **Briefcase** | Global Conflict & OSINT Tracker | Interactive Leaflet tactical map, 5-hub situation flow (Global, Theaters, Flashpoints, Domestic + Local & Campus tab, OSINT Wires), live Stage 2 telemetry (ADS-B military flights, USGS seismic, NASA EONET, NOAA SWPC, IODA blackouts, Federal Register EO/OFAC/BIS, Kalshi/Polymarket odds), Lemmy/Mastodon/HN Domestic Chatter, Cross-Check triangulation & market proxy impact | Local LLM / Gemini Living 2-Minute PDB (`+ Check-In` / `Reset Baseline`) & theater SitRep regeneration |
 | **Bullpen** | Roto Draft & Statcast Lab | Blended preseason projections, 5×5 Roto auction dollars, live Snake / NFBC Draft Champions board, Statcast Breakout Radar & Scratch Pad | Gemini draft-room advisor & YouTube transcript breakdowns |
 | **Chef** | Recipe Vault & Kitchen Companion | Full-text FTS5 search across bulk GitHub / Kaggle / JSON / URL recipe imports, pantry staples & grocery lists, What's for Dinner smart filters, editorial **Curated Lists** matching, editable Quick Add & tablet-friendly Cook Mode | Local Ollama + FLUX Schnell batch dish photography & Gemini meal-pitch / recipe builder |
 | **Darkroom** | Photo Archive, Studio & AI Lab | Configurable local vault root, RAW/HEIC/MP4 support, multi-axis sort & loupe viewer, parallel move-tracking vault rescan, 60fps non-destructive canvas recipes, offline GPS reverse geocoding, keyless Esri/OSM Photo Map, perceptual `dHash` & blur/blank culling, Wi-Fi QR phone drop & Takeout importer | Local Gemma 4 E4B Vision/OCR, local Face Indexer & burst picker, Nano Banana 2.1 AI Lab, Wayfinder scrapbooks, Parlor photo packs & Tube TV cast |
 | **Parlor** | Couch Puzzles & 2-Device Wi-Fi Play | 7 real-time 2-device Wi-Fi games (**Connections**, **Crosswords** w/ picture packs, **Spectrum**, **Sudoku**, **Trivia Duel**, **Word Hunt**, **Wordle**) | Gemini Custom Theme Studio & spoiler-free Game Master coach |
+| **Reel** | YouTube Inbox, Queue & Audio Studio | Chronological subscription inbox with custom folders & Shorts filter, mobile Queue-first UX, sticky **Screen-Off Audio Mode** (range-capped streaming + Media Session), SponsorBlock, PWA Share Target & cross-app Send-to-Reel | On-demand AI Briefs, transcript chapters, Telegram URL auto-queue & Metis Zettelkasten/Debate handoff |
 | **Sidequest** | Full Game Hub, Steam Atlas & Video Zone | Steam library & wishlist sync, bulk backlog organizer, interactive world maps, glowing pins, crafting trees, quests, achievement/patch/PCGamingWiki specs & **Curated Lists** | Twitch/IGDB time-to-beat & critic enrichment, Video Zone (1080p HLS Steam trailers, YouTube creators, Twitch live/clips) & spoiler-free Guide Agent |
 | **Tube** | Streaming Hub & Living Room Remotes | TVMaze discovery, live ESPN favorite-team tickers & GameCenter, editorial **Curated Lists**, queue/backlog manager & Fire TV (ADB) / Google TV remotes | TMDB catalog, US In Theaters, watch-provider tags & Watch Agent |
 | **Wayfinder** | U.S. Vacation & Attractions Planner | Multi-day itinerary builder, OSRM route geometry & Leaflet maps, Open-Meteo climate/forecast, MLB/MiLB/ESPN game finder & `.ics` export | Google Places, Ticketmaster live events & Gemini Live Voice |
 
 ### Suite Platform Layer
-- **Metis Mentor & Reminders (Sidebar & `#/companion`):** Suite-wide AI Chief-of-Staff with SSE token streaming, Reminders & To-Dos (`new reminder - "..."` zero-LLM quick capture, due nudges, Dock Tasks toggle), Daily Briefing Hub (`The Credenza Chronicle`), `"Metis"` / `"Good morning, Metis"` / `"How was our day, Metis"` wake triggers, Gemini Live Voice, synced Desk timers, and optional Gmail (IMAP/SMTP or OAuth2) + Telegram Bot comms.
+- **Metis Studio (`#/metis`) & Mnemosyne v2.5:** Dedicated `metis.db` chief-of-staff with **bi-temporal episodic memory**, CPU semantic recall, **Zettelkasten knowledge graph** + interactive Zettel Interview stage, 4-stage sleep consolidation & dreaming, Markdown **Desk Pad** with Saved Notes, **two-voice Debate Desk**, **Mood Engine**, Morning Huddle, unified tool routing/pruning, Reminders & To-Dos (`new reminder - "..."` zero-LLM quick capture), Gemini Live Voice, synced Desk timers, and optional Gmail (IMAP/SMTP or OAuth2) + Telegram Bot comms.
 - **Credenza Companion Deck (`#/companion`):** Secondary-display experience (tuned for ultrawide docks) featuring Desk Fallback (clock, weather, synced timer, portfolio/sports tickers, Ask AI), 24/7 Live Video Hub (incl. Sidequest Gaming streams/trailers), lossless Spotify Music cockpit, panoramic Darkroom Frame, and live Sidequest companion map.
 - **Local AI & Unified Scheduler:** Native **Ollama** adapter (supporting models such as **Gemma 4 E4B**) with per-app local/cloud routing, two-lane fast/batch-GPU scheduling, and SQLite-persisted job telemetry across restarts.
 
@@ -110,6 +111,18 @@
       <img src="docs/screenshots/09-wayfinder.png" alt="Wayfinder Itinerary Map" />
     </td>
   </tr>
+  <tr>
+    <td width="50%" valign="top">
+      <strong>Reel — YouTube Inbox, Queue &amp; Audio Studio</strong><br/>
+      <sub>Chronological subscription inbox, custom folders, Shorts filter, mobile Queue-first UX &amp; sticky Screen-Off Audio Mode</sub><br/><br/>
+      <img src="docs/screenshots/11-reel.png" alt="Reel YouTube Inbox and Queue" />
+    </td>
+    <td width="50%" valign="top">
+      <strong>Metis Studio — Mnemosyne v2.5 &amp; Morning Huddle</strong><br/>
+      <sub>Bi-temporal memory, Zettelkasten graph, two-voice Debate Desk, Mood Engine &amp; Markdown Desk Pad</sub><br/><br/>
+      <img src="docs/screenshots/12-metis-studio.png" alt="Metis Studio and Mnemosyne v2.5" />
+    </td>
+  </tr>
 </table>
 
 ### Dual-Monitor Companion Deck & Metis Mentor (`#/companion`)
@@ -165,7 +178,7 @@ cd ../backend
 uvicorn app.main:app --host 0.0.0.0 --port 8080
 ```
 
-Then open **http://127.0.0.1:8080/** in your browser. All SQLite databases (`stockpicker.db`, `alpha.db`, `chef.db`, `photos.db`, `trips.db`, `games.db`, `sidequest.db`, `metis.db`) initialize automatically on first launch with sample seed data.
+Then open **http://127.0.0.1:8080/** in your browser. All SQLite databases (`stockpicker.db`, `alpha.db`, `chef.db`, `photos.db`, `trips.db`, `games.db`, `sidequest.db`, `reel.db`, `metis.db`) initialize automatically on first launch with sample seed data.
 
 ### Linux / Ubuntu Server Deployment & Migration Notes
 
@@ -194,7 +207,7 @@ Every app runs keyless out of the box. You can optionally add personal API keys 
 
 | Setting | Used For |
 |---|---|
-| `GEMINI_API_KEY` | All 9 app AI Agents, Metis suite mentor & Live Voice, Alpha briefs/copilots, Briefcase PDBs, Chef meal pitch, Darkroom AI Lab & Vision, Parlor custom themed puzzles, and Sidequest AI guide |
+| `GEMINI_API_KEY` | All 10 app AI Agents, Metis Studio (Mnemosyne v2.5) & Live Voice, Alpha briefs/copilots, Briefcase PDBs, Chef meal pitch, Darkroom AI Lab & Vision, Parlor custom themed puzzles, Reel AI Briefs, and Sidequest AI guide |
 | `OLLAMA` (`#/system`) | Optional local LLM routing (e.g., Gemma 4 E4B) for offline chat, Darkroom Vision/OCR, Chef recipe parsing, Alpha YouTube/News triage & Briefcase SitReps |
 | `TMDB_API_KEY` | Tube streaming provider filters, US *In Theaters*, Coming Soon movies, and cast/trailer enrichment |
 | `GOOGLE_PLACES_API_KEY` | Wayfinder museum, restaurant, and landmark discovery |
@@ -210,13 +223,13 @@ credenza/
 │   ├── app/
 │   │   ├── main.py          # FastAPI entrypoint, lifespan SQLite init, SPA serving
 │   │   ├── core/            # Shared settings, SQLite helpers, Metis mentor, plugin loader & Live Voice
-│   │   └── apps/            # stocks, sitroom, baseball, chef, photos, games, sidequest, watchroom, trips
+│   │   └── apps/            # stocks, sitroom, baseball, chef, photos, games, reel, sidequest, watchroom, trips
 │   ├── tests/               # pytest unit & FastAPI integration tests
 │   └── requirements.txt
 ├── frontend/
 │   ├── src/
 │   │   ├── core/            # Collapsible sidebar, registry, Metis UI, Companion Deck, System Settings
-│   │   └── apps/            # 9 React + Tailwind app modules (lazy-loaded chunks)
+│   │   └── apps/            # 10 React + Tailwind app modules (lazy-loaded chunks)
 │   └── package.json
 ├── docs/screenshots/        # README UI screenshots
 ├── .github/workflows/ci.yml # GitHub Actions CI (pytest + TypeScript/Vite build)

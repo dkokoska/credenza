@@ -100,6 +100,8 @@ ALPHA_SCREENSHOT_FILES: tuple[str, ...] = (
     "03-alpha-target-lock.png",
     "04-alpha-screening.png",
     "05-alpha-portfolio.png",
+    "06-alpha-ai-credit.png",
+    "07-alpha-ai-diffusion.png",
 )
 
 SECRET_PATTERN = re.compile(
@@ -199,7 +201,7 @@ def _isolate_test_environment(tmp_path, monkeypatch):
 ALPHA_README_MD = r"""<div align="center">
   <img src="frontend/public/alpha-icon-192.png" width="84" height="84" alt="Alpha Electric Cobalt Split Prism logo" />
   <h1>Alpha — Equity Research &amp; Portfolio Terminal</h1>
-  <p><strong>Local-first quantitative equity screener, GARP/technical scoring engine, portfolio manager, Target Lock valuation workbench, SEC filing analyzer, Endgame retirement simulator, and optional AI mentor.</strong></p>
+  <p><strong>Local-first quantitative equity screener, GARP/technical scoring engine, portfolio manager, Target Lock valuation workbench, 6-pillar Macro Horizon, AI Private Credit &amp; AI Diffusion monitors, SEC filing analyzer, Endgame simulator, and Mnemosyne v2.5 AI mentor.</strong></p>
 
   <p>
     <a href="https://github.com/dkokoska/alpha-two/actions/workflows/ci.yml"><img src="https://github.com/dkokoska/alpha-two/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
@@ -231,11 +233,12 @@ ALPHA_README_MD = r"""<div align="center">
 | **Target Lock (PT Builder)** | Multi-method Bear / Base / Bull valuation workbench with peer overrides, cyclical haircuts, margin-of-safety discounts, and calibration audit queue |
 | **Research Tearsheets** | Export Stock Detail and Target Lock briefs as **Markdown (`.md`)**, copy to clipboard, or **Print / Save PDF** |
 | **Pre-Buy Antechamber** | Stage setups with target entry, stop loss, R/R asymmetry, and buy-zone tracking before committing capital |
-| **Macro Horizon & Filings** | Macro regime quadrant & divergences, Market Pulse / extended hours tape, and **SEC Form 4 / 10-Q / 10-K** analysis |
+| **Macro Horizon & Filings** | **6-pillar Macro Horizon** (Street-calibrated Pillars 1–5 + Labor & Wages), macro regime quadrant & divergences, Market Pulse / extended hours tape, and **SEC Form 4 / 10-Q / 10-K** analysis |
+| **AI Private Credit & Diffusion** | **SEC EDGAR BDC X-ray**, live 10-Q mark-to-par parser, Borrower Mini Dossier modal (XBRL financials + Form D), 3-part entrant gate & Track Borrower probe, plus **AI Diffusion Monitor** scoring |
 | **Endgame Simulator** | Retirement drawdown, Roth/IRMAA guardrails, Social Security claiming matrix, and scenario comparison |
 | **Alpha Academy** | Built-in formula explanations, Ticker Lab, and metric explainers wired directly from Stock Detail |
-| **Optional Local & Cloud AI** | On-demand AI memos, portfolio audits, and **Metis** mentor with Live Voice (`Ctrl+K`). Works with local **Ollama / llama-server** (strict privacy mode) or **Gemini 4** (`gemini-helium`, `gemini-4-hydrogen`, `gemini-4-neon`, `gemini-4-carbon`, `gemini-4-live`) |
-| **Dark-Native Terminal UX** | **15 dark themes**, mobile-ready PWA layout, **`/` or `Ctrl+J`** Quick Jump, `g h/p/s/t/a/e/m/n` chords, and **`?`** Keyboard Shortcuts sheet |
+| **Optional Local & Cloud AI** | On-demand AI memos, portfolio audits, and **Metis** (**Mnemosyne v2.5** — dedicated `metis.db`, bi-temporal memory, Zettelkasten knowledge graph, 4-stage sleep consolidation, Desk Pad Markdown, two-voice debates, unified routing & Live Voice via `Ctrl+K`). Works with local **Ollama / llama-server** or **Gemini 4** |
+| **Dark-Native Terminal UX** | **15 dark themes**, Wave 4 InfoTooltip context hints, mobile-ready PWA layout, **`/` or `Ctrl+J`** Quick Jump, `g h/p/s/t/a/e/m/n` chords, and **`?`** Keyboard Shortcuts sheet |
 
 ---
 
@@ -264,6 +267,18 @@ ALPHA_README_MD = r"""<div align="center">
       <strong>Portfolio Manager &amp; Rebalancer</strong><br/>
       <sub>Sleeves, target-weight allocation drift, cash guardrails, Playbook swap simulator, CSV import/export &amp; SQLite backup</sub><br/><br/>
       <img src="docs/screenshots/05-alpha-portfolio.png" alt="Alpha Portfolio Manager and Rebalancer" />
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top">
+      <strong>AI Private Credit Monitor</strong><br/>
+      <sub>SEC EDGAR BDC X-ray, live 10-Q mark-to-par parser, Borrower Mini Dossier modal &amp; emerging entrants probe</sub><br/><br/>
+      <img src="docs/screenshots/06-alpha-ai-credit.png" alt="Alpha AI Private Credit Monitor" />
+    </td>
+    <td width="50%" valign="top">
+      <strong>AI Diffusion Monitor</strong><br/>
+      <sub>Real-economy adoption telemetry, sector exposure scoring &amp; white-collar labor pulse</sub><br/><br/>
+      <img src="docs/screenshots/07-alpha-ai-diffusion.png" alt="Alpha AI Diffusion Monitor" />
     </td>
   </tr>
 </table>
@@ -342,7 +357,8 @@ npm run dev
 All data stays strictly on your machine:
 - **`alpha.db`** — watchlist, scoring history, portfolio holdings, transactions, Target Lock custom PTs, Pre-Buy items, Endgame plans, and cached AI briefs.
 - **`alpha_core.db`** — System Settings (AI model preferences, dark theme, scheduler intervals, optional API keys, PIN lock).
-- **`ALPHA_DATA_DIR`** — optional env var to store both SQLite files in a single directory (used by Docker at `/data`).
+- **`metis.db`** — dedicated **Mnemosyne v2.5** memory store (episodes, Zettelkasten notes/links, Desk Pad notes, debates & rituals).
+- **`ALPHA_DATA_DIR`** — optional env var to store all SQLite files in a single directory (used by Docker at `/data`).
 
 Copy `.env.example` to `.env` if you prefer setting optional keys via environment variables instead of the **System Settings** UI. Every API key is optional — Alpha works out of the box with zero cloud keys.
 
